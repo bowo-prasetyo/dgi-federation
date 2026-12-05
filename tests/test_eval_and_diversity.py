@@ -1,0 +1,58 @@
+from pathlib import Path
+
+from dgi.cli import main
+from dgi.config import build_federation, load_config
+from dgi.diversity import describe
+from dgi.eval import ARMS, run_eval, to_markdown
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_eval_report_shape(fed, tasks):
+    report = run_eval(fed, tasks)
+    assert set(report["summary"]) == set(ARMS)
+    for arm in ARMS:
+        s = report["summary"][arm]
+        assert s["tasks"] == len(tasks)
+        assert s["correct"] + s["wrong_but_accepted"] + s["abstained"] == len(tasks)
+    assert report["ledger"]["replay_verified"]
+    assert report["uses_mock_provider"]
+    md = to_markdown(report)
+    assert "Mock providers in use" in md and "federation" in md
+
+
+def test_correlated_federation_is_flagged_and_measured(tasks):
+    """Spec §16.4 scenario 5: one model family behind 'independent' nodes."""
+    diverse = run_eval(build_federation(load_config(ROOT / "configs/genesis-mock.toml"), tasks), tasks)
+    corr_fed = build_federation(load_config(ROOT / "configs/correlated-mock.toml"), tasks)
+    correlated = run_eval(corr_fed, tasks)
+
+    phi_d = diverse["error_correlation"]["hypothesis_vs_derivation"]
+    phi_c = correlated["error_correlation"]["hypothesis_vs_derivation"]
+    assert phi_c > phi_d
+
+    info = describe(corr_fed.registry.state.nodes.values())
+    ac = next(p for p in info["pairs"] if {p["a"], p["b"]} == {"node-a", "node-c"})
+    assert ac["same_operator"] and ac["same_model_family"] and ac["shared_known_ancestors"]
+    assert any("node-a/node-c are not independent" in w for w in info["warnings"])
+
+
+def test_code_tasks_skipped_when_execution_disabled(mock_config, tasks):
+    from dataclasses import replace
+
+    cfg = replace(mock_config, allow_code_execution=False)
+    report = run_eval(build_federation(cfg, tasks), tasks)
+    assert report["skipped_tasks"] == [t.task_id for t in tasks if t.kind == "code"]
+    assert report["summary"]["single"]["tasks"] == len(tasks) - len(report["skipped_tasks"])
+
+
+def test_cli_roundtrip(tmp_path, capsys):
+    cfg, bench = str(ROOT / "configs/genesis-mock.toml"), str(ROOT / "benchmarks/phase1-smoke.jsonl")
+    state = tmp_path / "state"
+    assert main(["run", "--config", cfg, "--tasks", bench, "--task-id", "math-005", "--state-dir", str(state)]) == 0
+    assert main(["verify-ledger", "--state-dir", str(state), "--network-id", "dgi-local-mock"]) == 0
+    assert "OK:" in capsys.readouterr().out
+    assert main(["verify-ledger", "--state-dir", str(state), "--network-id", "wrong-network"]) == 1
+    out = tmp_path / "out"
+    assert main(["eval", "--config", cfg, "--tasks", bench, "--out", str(out)]) == 0
+    assert (out / "report.json").exists() and (out / "report.md").exists()

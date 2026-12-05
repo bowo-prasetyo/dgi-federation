@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dgi-federation"
+version = "0.1.0.dev0"
+description = "Distributed General Intelligence Federation - Phase 1 three-node intelligence prototype"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42",
+    "jsonschema>=4.20",
+    "sympy>=1.12",
+    # Used by the objective code-verification adapter.
+    "pytest>=8",
+]
+
+[project.optional-dependencies]
+# Real model providers. The mock provider needs none of these.
+anthropic = ["anthropic>=0.70"]
+
+[project.scripts]
+dgi = "dgi.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+dgi = ["py.typed", "schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

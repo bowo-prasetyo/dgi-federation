@@ -1,0 +1,67 @@
+# Three-node genesis federation using deterministic MOCK providers.
+# Runs offline with no model calls. Use it to exercise the pipeline, the
+# ledger and the metrics. Mock results say nothing about real models.
+#
+# Rates are integers in per-mille (spec §8.8: integer units).
+
+network_id = "dgi-local-mock"
+# Derive keys from public seeds so runs are reproducible. DEV ONLY.
+deterministic_keys = true
+
+[verification]
+# Code tasks execute candidate solutions. Safe here: mock answers are fixtures
+# from the task file. See src/dgi/verification/code_pytest.py before enabling
+# this for real models.
+allow_code_execution = true
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-alpha-large"
+family = "alpha"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["alpha-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+seed = "a"
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-beta-medium"
+family = "beta"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["beta-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 300
+correlation = 800
+review_skill = 700
+seed = "b"
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-3"
+role = "synthesis"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-gamma-large"
+family = "gamma"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["gamma-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+seed = "c"
