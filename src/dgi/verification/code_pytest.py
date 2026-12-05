@@ -11,6 +11,7 @@ Firecracker) before pointing this at untrusted models or the public network.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,9 +49,22 @@ def run_tests(solution: str, tests: str, *, module_name: str = "solution", label
             )
         except subprocess.TimeoutExpired:
             return CheckResult("failed", method, f"timed out after {TIMEOUT_SECONDS}s")
-        tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or [""]
+        summary = _summary(proc.stdout + proc.stderr)
         if proc.returncode == 0:
-            return CheckResult("passed", method, tail[0])
+            return CheckResult("passed", method, summary)
         if proc.returncode in (1, 2):  # tests failed / collection error (e.g. syntax error in solution)
-            return CheckResult("failed", method, tail[0])
-        return CheckResult("error", method, f"pytest exited with {proc.returncode}: {tail[0]}")
+            return CheckResult("failed", method, summary)
+        return CheckResult("error", method, f"pytest exited with {proc.returncode}: {summary}")
+
+
+_DURATION = re.compile(r"\s+in\s+[0-9.]+s(\s+\([0-9:]+\))?")
+
+
+def _summary(output: str) -> str:
+    """Pytest's final summary line without the wall-clock duration.
+
+    The detail goes into a signed synthesis record, so it must not depend on
+    how fast the machine is: ``"1 passed in 0.01s"`` becomes ``"1 passed"``.
+    """
+    lines = output.strip().splitlines()
+    return _DURATION.sub("", lines[-1]).strip("= ").strip() if lines else ""
