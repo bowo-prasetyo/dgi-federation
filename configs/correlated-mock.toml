@@ -1,0 +1,62 @@
+# Same as genesis-mock.toml, except node C runs a model from the SAME family
+# as node A, under the SAME operator. This is the "apparent diversity" case
+# from spec §4.3 / §16.4 scenario 5: the diversity metadata must flag it, and
+# the hypothesis-vs-derivation error correlation should rise.
+
+network_id = "dgi-local-mock-correlated"
+deterministic_keys = true
+
+[verification]
+allow_code_execution = true
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-alpha-large"
+family = "alpha"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["alpha-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+seed = "a"
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-beta-medium"
+family = "beta"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["beta-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 300
+correlation = 800
+review_skill = 700
+seed = "b"
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-1"
+role = "synthesis"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-alpha-distilled"
+family = "alpha"
+provider = "mock"
+lineage_status = "partial"
+known_ancestors = ["alpha-base", "mock-alpha-large"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+seed = "c"

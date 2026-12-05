@@ -1,0 +1,94 @@
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi verify-ledger``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .config import build_federation, load_config
+from .registry import LocalRegistry, RegistryError
+from .tasks import load_tasks
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    selected = [t for t in tasks if t.task_id in set(args.task_id)] if args.task_id else tasks
+    if not selected:
+        print("no matching tasks", file=sys.stderr)
+        return 2
+    fed = build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None)
+    for task in selected:
+        result = fed.workflow.run(task)
+        print(json.dumps({"workflow_id": result.workflow_id, "checkpoints": result.checkpoint_ids,
+                          "record": result.record}, indent=2, ensure_ascii=False))
+    fed.registry.verify_log()
+    print(f"ledger height {fed.registry.height}, head {fed.registry.state.head_hash}", file=sys.stderr)
+    return 0
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    from .eval import run_eval, to_markdown
+
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    fed = build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None)
+    report = run_eval(fed, tasks, progress=lambda t: print(f"  {t}", file=sys.stderr))
+    md = to_markdown(report)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "report.md").write_text(md, encoding="utf-8")
+        print(f"wrote {out / 'report.json'} and {out / 'report.md'}", file=sys.stderr)
+    print(md)
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    path = Path(args.state_dir) / "registry.jsonl"
+    if not path.exists():
+        print(f"no registry at {path}", file=sys.stderr)
+        return 2
+    try:
+        reg = LocalRegistry(args.network_id, path)  # loading replays and re-validates every entry
+        reg.verify_log()
+    except RegistryError as e:
+        print(f"INVALID: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: {reg.height} entries, {len(reg.state.nodes)} nodes, {len(reg.state.checkpoints)} checkpoints, "
+          f"head {reg.state.head_hash}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("run", help="run the three-node workflow on tasks")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True, help="JSONL task file")
+    p.add_argument("--task-id", action="append", help="task id to run (repeatable; default: all)")
+    p.add_argument("--state-dir", help="persist keys, ledger and artifacts here (default: in memory)")
+    p.set_defaults(func=_cmd_run)
+
+    p = sub.add_parser("eval", help="compare the federation against single-model baselines")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True)
+    p.add_argument("--out", help="directory for report.json and report.md")
+    p.add_argument("--state-dir")
+    p.set_defaults(func=_cmd_eval)
+
+    p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
+    p.add_argument("--state-dir", required=True)
+    p.add_argument("--network-id", required=True)
+    p.set_defaults(func=_cmd_verify)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

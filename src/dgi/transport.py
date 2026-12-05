@@ -1,0 +1,77 @@
+"""Node-to-node messaging.
+
+Phase 1 uses an in-process bus so the workflow is reproducible and testable.
+The envelope format and checks are the ones a network transport will keep:
+every message is signed by the sender's node key, the sender must be an Active
+registered node, and each message id is accepted once (spec §6.1, §8.10).
+Routine messages are never written to the registry (spec §6.1).
+"""
+
+from __future__ import annotations
+
+import secrets
+from typing import Any, Callable
+
+from .keys import KeyPair, verify
+from .registry import LocalRegistry
+
+MESSAGE_PURPOSE = "message"
+
+Handler = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+class TransportError(Exception):
+    pass
+
+
+class LocalBus:
+    def __init__(self, registry: LocalRegistry) -> None:
+        self.registry = registry
+        self._handlers: dict[str, Handler] = {}
+        self._seen: set[str] = set()
+        self.log: list[dict[str, Any]] = []  # delivered envelopes, for audit/debugging
+
+    def attach(self, node_id: str, handler: Handler) -> None:
+        self._handlers[node_id] = handler
+
+    @staticmethod
+    def envelope(network_id: str, key: KeyPair, sender: str, recipient: str, kind: str,
+                 payload: dict[str, Any], sent_at: int) -> dict[str, Any]:
+        body = {
+            "kind": kind,
+            "msg_id": secrets.token_hex(16),
+            "network_id": network_id,
+            "payload": payload,
+            "recipient": recipient,
+            "sender": sender,
+            "sent_at": sent_at,
+        }
+        return {"body": body, "signature": key.sign(network_id, MESSAGE_PURPOSE, body)}
+
+    def _check(self, env: dict[str, Any]) -> dict[str, Any]:
+        body = env.get("body", {})
+        if body.get("network_id") != self.registry.network_id:
+            raise TransportError("message for another network")
+        sender = body.get("sender", "")
+        if not self.registry.is_active(sender):
+            raise TransportError(f"sender {sender} is not an Active node")
+        if not verify(self.registry.public_key(sender), self.registry.network_id, MESSAGE_PURPOSE, body, env.get("signature", "")):
+            raise TransportError("bad message signature")
+        if body["msg_id"] in self._seen:
+            raise TransportError("replayed message")
+        self._seen.add(body["msg_id"])
+        return body
+
+    def request(self, env: dict[str, Any]) -> dict[str, Any]:
+        """Deliver a signed request and return the recipient's signed reply envelope."""
+        body = self._check(env)
+        handler = self._handlers.get(body["recipient"])
+        if handler is None:
+            raise TransportError(f"no route to {body['recipient']}")
+        self.log.append(env)
+        reply = handler(body)
+        reply_body = self._check(reply)
+        if reply_body["recipient"] != body["sender"] or reply_body["sender"] != body["recipient"]:
+            raise TransportError("reply routing mismatch")
+        self.log.append(reply)
+        return reply_body

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/verification_record.schema.json",
+  "title": "DGI synthesis / verification record (spec §4.5-4.7)",
+  "description": "Content of a research_synthesis artifact. Diversity metadata is descriptive and carries no score (spec §4.6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id", "status", "accepted_answer", "accepted_from", "objective_checks",
+    "review", "derivation_agrees", "dissent", "diversity", "limitations", "method_reference"
+  ],
+  "properties": {
+    "task_id": {"type": "string"},
+    "status": {"enum": ["proposed", "under_review", "supported", "reproduced", "disputed", "refuted", "inconclusive"]},
+    "accepted_answer": {"type": ["string", "null"]},
+    "accepted_from": {"enum": ["hypothesis", "derivation", null]},
+    "objective_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject", "method", "outcome", "detail"],
+        "properties": {
+          "subject": {"enum": ["hypothesis", "derivation"]},
+          "method": {"type": "string"},
+          "outcome": {"enum": ["passed", "failed", "error", "not_applicable", "skipped"]},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["verdict", "concerns"],
+      "properties": {
+        "verdict": {"enum": ["accept", "reject", "unclear"]},
+        "concerns": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "derivation_agrees": {"type": ["boolean", "null"]},
+    "dissent": {"type": "array", "items": {"type": "string"}},
+    "diversity": {
+      "type": "object",
+      "required": ["pairs"],
+      "properties": {
+        "pairs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["a", "b", "same_operator", "same_model_family", "same_provider", "shared_known_ancestors", "lineage_unknown", "shared_infrastructure"]
+          }
+        }
+      }
+    },
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "method_reference": {"type": "string"}
+  }
+}

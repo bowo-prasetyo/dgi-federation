@@ -1,0 +1,59 @@
+"""Objective verification adapters.
+
+``check`` dispatches on the task's ``verifier.type``. Agreement between models
+is never an objective check: tasks with ``type = "none"`` return
+``not_applicable`` and the workflow cannot mark them supported (spec §4.5).
+"""
+
+from __future__ import annotations
+
+from ..tasks import Task
+from . import math_sympy
+from .base import CheckResult
+from .code_pytest import run_tests
+
+__all__ = ["CheckResult", "check", "answers_equivalent"]
+
+
+def check(task: Task, answer: str | None, *, allow_code_execution: bool) -> CheckResult:
+    v = task.verifier
+    vtype = v.get("type", "none")
+    if answer is None or not str(answer).strip():
+        return CheckResult("failed", f"{vtype}", "no answer produced")
+    if vtype == "sympy_antiderivative":
+        return math_sympy.check_antiderivative(answer, v["integrand"], v.get("variable", "x"))
+    if vtype == "sympy_roots":
+        return math_sympy.check_roots(answer, v["equation"], v.get("variable", "x"))
+    if vtype == "sympy_equivalent":
+        return math_sympy.check_equivalent(answer, v["expression"])
+    if vtype == "pytest":
+        if not allow_code_execution:
+            return CheckResult("skipped", "pytest:visible-tests", "code execution disabled by configuration")
+        return run_tests(answer, v["tests"], module_name=v.get("module", "solution"))
+    if vtype == "none":
+        return CheckResult("not_applicable", "none", "no objective verification method for this task")
+    return CheckResult("error", vtype, f"unknown verifier type {vtype!r}")
+
+
+def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
+    """Whether two candidate answers agree. ``None`` means agreement cannot be determined.
+
+    Agreement is recorded as a signal; it is never treated as evidence of truth.
+    """
+    if a is None or b is None:
+        return None
+    vtype = task.verifier.get("type", "none")
+    var = task.verifier.get("variable", "x")
+    if vtype == "sympy_antiderivative":
+        return math_sympy.answers_equivalent(a, b, up_to_constant=True, variable=var)
+    if vtype == "sympy_roots":
+        return math_sympy.answers_equivalent(a, b, as_set=True, variable=var)
+    if vtype == "sympy_equivalent":
+        return math_sympy.answers_equivalent(a, b)
+    if vtype == "pytest":
+        return None  # two programs cannot be compared for equivalence in general
+    return _normalize(a) == _normalize(b)
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.lower().strip().rstrip(".").split())

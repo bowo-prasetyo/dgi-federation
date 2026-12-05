@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e .
+      - name: Unit and integration tests
+        run: python -m pytest
+      - name: Mock evaluation smoke run
+        run: |
+          dgi eval --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/mock
+          dgi eval --config configs/correlated-mock.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/correlated
+      - name: Persisted ledger round trip
+        run: |
+          dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl --task-id math-005 --state-dir .dgi > /dev/null
+          dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
+      - name: Upload evaluation reports
+        if: matrix.python-version == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mock-eval-reports
+          path: eval-results/

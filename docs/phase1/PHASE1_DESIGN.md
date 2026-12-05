@@ -1,0 +1,135 @@
+# Phase 1 Design: Three-Node Intelligence Prototype
+
+**Status:** Implemented as a reference prototype (`src/dgi/`)
+**Spec:** [DGI Architecture & System Design Specification v0.3](../architecture/DGI_Architecture_System_Design_Specification_v0.3.md), §19 Phase 1
+
+## 1. Purpose
+
+Phase 1 tests the riskiest assumption in the spec before any blockchain, governance or token work starts:
+
+> Do several independently operated, diverse AI nodes, combined with objective verification, produce better results than a single model given the same compute?
+
+Everything in this phase serves that question. The constitutional plane is reduced to a local, hash-chained registry (the spec allows a "mock or local registry" here), so the ledger interface exists and is exercised, but no consensus is built.
+
+## 2. Success criterion, made measurable
+
+The spec's Phase 1 criterion ("useful collaborative intelligence with verifiable provenance") is turned into an evaluation with four arms that use the same task set:
+
+| Arm | What it is | Model calls per task |
+|---|---|---|
+| `single` | Node A's model, one answer, always accepted | 1 |
+| `self_consistency_3` | Node A's model, three samples, majority vote | 3 |
+| `verified_best_of_3` | Node A's model, first of up to three samples that passes the objective check, else abstain | ≤ 3 |
+| `federation` | The three-node workflow below | 3 |
+
+Metrics: accuracy, **precision** (correct ÷ accepted), coverage, **wrong-but-accepted** count, and model calls.
+
+How to read the result:
+
+- `federation` vs `single` mixes two effects: verification and diversity.
+- `federation` vs `verified_best_of_3` isolates **model diversity**. If the federation does not beat this arm, diversity added nothing on that task set, whatever the absolute numbers say.
+- **Error correlation** (phi coefficient between the hypothesis node's and the derivation node's raw errors), compared with same-model sample-to-sample correlation, measures how independent the nodes actually are (spec §4.3).
+
+Mock providers make the pipeline and the metrics testable offline. **Mock numbers say nothing about real models.** The real experiment is `configs/live.example.toml` on a larger task set.
+
+## 3. Workflow
+
+```
+cp1 hypothesis (node A) ──┬──> cp3 adversarial review (node B) ──┐
+                          │                                      ├──> cp4 synthesis (node C)
+cp2 derivation (node C) ──┴──────────────────────────────────────┘
+```
+
+1. **Hypothesis.** Node C, which coordinates, sends a signed request over the bus. Node A answers, signs the artifact and signs a checkpoint for it.
+2. **Independent derivation.** Node C solves the task *before* it reads the hypothesis. Its checkpoint has no parent, so the provenance graph shows the independence.
+3. **Adversarial review.** Node B checks the hypothesis artifact's signature and integrity, then reviews it. The verdict is recorded as an opinion, not as evidence.
+4. **Objective verification.** Node C runs the task's verifier on both answers.
+5. **Synthesis.** Deterministic code on node C applies the status rules and signs a `research_synthesis` artifact whose parents are cp1–cp3.
+
+Each artifact is signed only by the node that produced it. A signature means "this node produced this under this provenance". It never means "this is correct" (spec §8.13).
+
+## 4. Status rules (spec §4.7)
+
+| Hypothesis check | Derivation check | Status | Accepted answer |
+|---|---|---|---|
+| passed | passed | `reproduced` | hypothesis |
+| passed | not passed | `supported` | hypothesis |
+| failed | passed | `refuted` | derivation (flagged as not reviewed) |
+| failed | not passed | `refuted` | none |
+| no objective check | answers agree | `inconclusive` | none |
+| no objective check | answers differ | `disputed` | none |
+
+Rules that always hold:
+
+- **Model agreement never yields `supported`** (spec §1.3 "no consensus-as-truth"). Agreement without an objective check gives `inconclusive`, with that limitation stated.
+- Reviewer disagreement with the objective result is kept in `dissent`. It is never discarded.
+- Partial-coverage checks (visible tests) are disclosed in `limitations`.
+- A provider error, or a reply served by a different model than the registered one (for example a provider-side fallback), is recorded as a limitation.
+- Diversity relationships (same operator, family, provider, ancestry, infrastructure; unknown lineage) are recorded descriptively, with **no score** (spec §4.6).
+
+## 5. Objective verification adapters
+
+| Verifier | Method | Coverage |
+|---|---|---|
+| `sympy_antiderivative` | differentiate the answer, compare with the integrand | complete |
+| `sympy_roots` | substitute each root; compare with `solveset` for completeness | complete |
+| `sympy_equivalent` | symbolic difference simplifies to zero | complete |
+| `pytest` | run visible tests against the candidate module | **partial** (hidden tests used for scoring only) |
+| `none` | none; general-reasoning tasks | n/a |
+
+Safety notes:
+
+- SymPy's parser evaluates Python. Model output is restricted to a character allow-list and allow-listed identifiers before it is parsed (`verification/math_sympy.py`).
+- Code verification runs model-written code in a subprocess with CPU, memory and time limits, an isolated interpreter and a minimal environment. **That is not a security sandbox.** It is off by default (`allow_code_execution = false`) and should run inside a container before real models are used.
+
+## 6. Identity, provenance and the local registry
+
+- **Keys:** Ed25519. Signatures are domain-separated by protocol version, network id and purpose, so a signature cannot be replayed across networks or across operation types (spec §8.10, §13.8).
+- **Canonical form:** sorted keys, compact separators, UTF-8, **no floats** (integer units, spec §8.8).
+- **Provenance ids:** the content hash of the model or runtime record, so a material change produces a new id (spec §5.7). The registry rejects a restart whose provenance differs from the registration.
+- **Registry** (`registry.py`): an append-only JSONL log. Each entry commits to the previous entry's hash. Loading replays and re-validates every entry. It implements:
+  - `registerNode` (operator signature plus node proof-of-possession; an operator id is bound to its first key) and `activateNode`;
+  - `recordCheckpoint`, with the rules of spec §8.14: no self-reference, parents must already exist (which rules out cycles and future references), same workflow, parent sequence lower than child, every participant signs exactly once, signers must be Active, participant provenance must match registration, signer sequences strictly increase, authorization epoch and height may not be in the future;
+  - replay protection through unique operation ids and per-signer sequences.
+- **Transport** (`transport.py`): an in-process bus with signed envelopes. Only Active registered senders are accepted, each message id is accepted once, and routine messages are never written to the registry (spec §6.1).
+
+## 7. Deliberately out of scope for Phase 1
+
+| Item | Phase | Note |
+|---|---|---|
+| BFT consensus, validators, finality | 2 | The registry is single-writer. `finality_status` is always `local_mock`. |
+| Capability enforcement, gateways, revocation, quotas | 3–4 | The capability **schema** exists (`schemas/capability_grant.schema.json`), including `consistency_class`. |
+| Suspension, reinstatement, exit, key rotation | 2 | |
+| Network transport and discovery | 3 | |
+| Artifact replication and availability challenges | 4 | Integrity is checked on every read; availability is only "present in the local store". |
+| Governance, Presidium, economics | 5–6 | |
+
+## 8. Repository layout
+
+```
+src/dgi/
+  canonical.py      canonical JSON + content hashes
+  keys.py           Ed25519 keys, domain-separated signatures
+  provenance.py     model / runtime / node provenance records
+  artifacts.py      content-addressed store, signed artifact envelopes
+  registry.py       local hash-chained registry (mock constitutional plane)
+  transport.py      signed in-process message bus
+  node.py           federation node: produce + sign artifacts and checkpoints
+  workflow.py       hypothesis -> derivation -> review -> verification -> synthesis
+  diversity.py      descriptive verification-diversity metadata
+  verification/     SymPy and pytest adapters
+  providers/        mock, Anthropic (SDK), OpenAI-compatible (stdlib HTTP)
+  eval/             four-arm evaluation harness, metrics, markdown report
+  schemas/          JSON Schemas (checkpoint, capability grant, registration, verification record)
+  cli.py            dgi run | eval | verify-ledger
+configs/            genesis-mock, correlated-mock, live.example
+benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
+tests/              unit, integration and adversarial tests
+```
+
+## 9. Next steps
+
+1. Run `configs/live.example.toml` with three genuinely different model families on a larger benchmark (at least 100 tasks per kind) and publish the four-arm table and the error correlations.
+2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
+3. Put the code verifier inside a container sandbox before running untrusted models.
+4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.

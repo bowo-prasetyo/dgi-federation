@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/capability_grant.schema.json",
+  "title": "DGI capability grant (spec §8.7-8.8)",
+  "description": "Schema only in Phase 1. Enforcement by gateways arrives in Phase 3. Capabilities are explicit, scoped, revocable, time-bounded and non-transferable unless delegation is allowed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "operation", "grant_id", "network_id", "subject", "capability", "constraints", "consistency_class",
+    "issuer", "issuer_sequence", "nonce", "authorization_epoch", "authorization_proof", "previous_state_hash"
+  ],
+  "properties": {
+    "operation": {"const": "grantCapability"},
+    "grant_id": {"$ref": "#/$defs/identifier"},
+    "network_id": {"$ref": "#/$defs/identifier"},
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id"],
+      "properties": {
+        "node_id": {"$ref": "#/$defs/identifier"},
+        "agent_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resource", "action", "scope"],
+      "properties": {
+        "resource": {"type": "string", "minLength": 1},
+        "action": {"type": "string", "minLength": 1},
+        "scope": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["valid_from", "expires_at"],
+      "properties": {
+        "valid_from": {"type": "integer", "minimum": 0},
+        "expires_at": {"type": "integer", "minimum": 0},
+        "max_uses": {"type": "integer", "minimum": 1},
+        "quota_allocation_id": {"$ref": "#/$defs/identifier"},
+        "delegation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["allowed"],
+          "properties": {
+            "allowed": {"type": "boolean"},
+            "max_depth": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "consistency_class": {"enum": ["strict", "bounded", "best_effort"]},
+    "issuer": {"$ref": "#/$defs/identifier"},
+    "issuer_sequence": {"type": "integer", "minimum": 1},
+    "nonce": {"type": "string", "minLength": 16},
+    "authorization_epoch": {"type": "integer", "minimum": 0},
+    "authorization_proof": {"type": "string", "minLength": 1},
+    "previous_state_hash": {"$ref": "#/$defs/sha256"}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

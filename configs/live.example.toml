@@ -1,0 +1,67 @@
+# Example live federation: three different model providers.
+# Copy this file, adjust models and endpoints, and run:
+#
+#   dgi eval --config configs/live.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/live
+#
+# Credentials never go in this file:
+#   * node-a (Anthropic): run `ant auth login`, or set ANTHROPIC_API_KEY.
+#   * node-b / node-c: OpenAI-compatible endpoints; the key is read from the
+#     environment variable named in api_key_env (omit it for local servers).
+#
+# Real model calls cost money. The smoke benchmark makes about 6 calls per task.
+
+network_id = "dgi-local-live"
+deterministic_keys = false
+
+[verification]
+# Runs model-written code in a subprocess. This is NOT a security sandbox:
+# read src/dgi/verification/code_pytest.py, and prefer running inside a
+# container, before turning it on.
+allow_code_execution = false
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["provider:anthropic"]
+[nodes.model]
+model_id = "claude-opus-5-5"
+family = "claude"
+provider = "anthropic"
+lineage_status = "unknown"   # training lineage is not disclosed to the federation
+[nodes.provider]
+type = "anthropic"
+effort = "medium"
+# Server-side refusal fallback. If it triggers, the answer is recorded as
+# served by the fallback model, not the registered one.
+fallbacks = true
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:operator-2-gpu"]
+[nodes.model]
+model_id = "your-local-open-weight-model"
+family = "your-model-family"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["base-model-name"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:8000/v1"
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-3"
+role = "synthesis"
+infrastructure = ["provider:other-vendor"]
+[nodes.model]
+model_id = "other-vendor-model"
+family = "other-family"
+provider = "other-vendor"
+lineage_status = "unknown"
+[nodes.provider]
+type = "openai_compatible"
+base_url = "https://api.example.com/v1"
+api_key_env = "OTHER_VENDOR_API_KEY"

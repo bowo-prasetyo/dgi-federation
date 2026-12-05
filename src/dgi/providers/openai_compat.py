@@ -1,0 +1,58 @@
+"""Any server that speaks the common ``/chat/completions`` JSON protocol.
+
+This covers locally hosted open-weight models (llama.cpp server, vLLM, Ollama,
+LM Studio, ...), which matters for DGI: a node should be able to take part
+without depending on a commercial provider (spec §4.1). Uses only the standard
+library. The API key, if any, is read from the environment variable named in
+the node config, never from the config file itself.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from typing import Any
+
+from .base import PromptedProvider, ProviderError
+
+
+class OpenAICompatibleProvider(PromptedProvider):
+    def __init__(self, model_id: str, *, base_url: str, api_key_env: str | None = None,
+                 max_tokens: int = 4096, timeout: int = 600) -> None:
+        self.model_id = model_id
+        self.base_url = base_url.rstrip("/")
+        self.api_key_env = api_key_env
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+
+    def _complete(self, system: str, user: str) -> tuple[str, str]:
+        payload = {
+            "model": self.model_id,
+            "max_tokens": self.max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key_env:
+            key = os.environ.get(self.api_key_env)
+            if not key:
+                raise ProviderError(f"environment variable {self.api_key_env} is not set")
+            headers["Authorization"] = f"Bearer {key}"
+        req = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(payload).encode(),
+                                     headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise ProviderError(f"HTTP {e.code} from {self.base_url}: {e.read()[:300]!r}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise ProviderError(f"cannot reach {self.base_url}: {e}") from e
+        try:
+            choice = body["choices"][0]
+            text = choice["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as e:
+            raise ProviderError(f"unexpected response shape: {str(body)[:300]}") from e
+        if choice.get("finish_reason") == "length":
+            raise ProviderError("reply truncated at max_tokens")
+        return text, body.get("model") or self.model_id

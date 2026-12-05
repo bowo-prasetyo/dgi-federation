@@ -1,0 +1,169 @@
+"""End-to-end workflow and the synthesis status rules."""
+
+import json
+
+import pytest
+
+from dgi.config import build_federation
+from dgi.providers import ModelProvider, ProviderError
+from dgi.transport import LocalBus, TransportError
+from dgi.verification.base import CheckResult
+from dgi.workflow import synthesize
+
+
+class Scripted(ModelProvider):
+    """Returns fixed answers; records what it was shown."""
+
+    def __init__(self, answer=None, verdict="accept", served=None, fail=False):
+        self.model_id = "scripted"
+        self.answer, self.verdict, self.served, self.fail = answer, verdict, served, fail
+        self.seen_hypotheses = []
+
+    def solve(self, task, *, sample=0):
+        if self.fail:
+            raise ProviderError("upstream unavailable")
+        return {"answer": self.answer, "rationale": "", "served_model": self.served}
+
+    def review(self, task, hypothesis):
+        self.seen_hypotheses.append(hypothesis)
+        return {"verdict": self.verdict, "concerns": ["looks off"] if self.verdict == "reject" else [],
+                "served_model": self.served}
+
+
+def scripted_fed(mock_config, tasks, *, hyp, der, verdict="accept", **kw):
+    providers = {"node-a": Scripted(hyp, **kw), "node-b": Scripted(None, verdict), "node-c": Scripted(der)}
+    return build_federation(mock_config, tasks, providers=providers), providers
+
+
+@pytest.mark.parametrize("hyp, der, status, accepted_from", [
+    ("x*sin(x) + cos(x)", "x*sin(x) + cos(x) + 1", "reproduced", "hypothesis"),
+    ("x*sin(x) + cos(x)", "x*sin(x) - cos(x)", "supported", "hypothesis"),
+    ("x*sin(x) - cos(x)", "x*sin(x) + cos(x)", "refuted", "derivation"),
+    ("x*sin(x) - cos(x)", "x**2", "refuted", None),
+])
+def test_math_status_rules(mock_config, tasks, task_map, hyp, der, status, accepted_from):
+    fed, _ = scripted_fed(mock_config, tasks, hyp=hyp, der=der)
+    result = fed.workflow.run(task_map["math-001"])
+    assert result.status == status
+    assert result.record["accepted_from"] == accepted_from
+
+
+def test_model_agreement_never_supports_a_claim(mock_config, tasks, task_map):
+    """Spec §1.3 'no consensus-as-truth': two models agreeing on a wrong answer is still inconclusive."""
+    fed, _ = scripted_fed(mock_config, tasks, hyp="Venus", der="venus")
+    result = fed.workflow.run(task_map["general-001"])
+    assert result.status == "inconclusive"
+    assert result.accepted_answer is None
+    assert any("not verification" in lim for lim in result.record["limitations"])
+
+
+def test_disagreement_without_objective_check_is_disputed(mock_config, tasks, task_map):
+    fed, _ = scripted_fed(mock_config, tasks, hyp="Mercury", der="Venus")
+    assert fed.workflow.run(task_map["general-001"]).status == "disputed"
+
+
+def test_reviewer_dissent_is_preserved(mock_config, tasks, task_map):
+    fed, _ = scripted_fed(mock_config, tasks, hyp="[2, 3]", der="[3, 2]", verdict="reject")
+    result = fed.workflow.run(task_map["math-005"])
+    assert result.status == "reproduced"
+    assert any("rejected" in d for d in result.record["dissent"])
+
+
+def test_partial_coverage_is_disclosed(mock_config, tasks, task_map):
+    t = task_map["code-002"]
+    fed, _ = scripted_fed(mock_config, tasks, hyp=t.mock["distractors"][1], der=t.mock["correct"])
+    result = fed.workflow.run(t)
+    assert result.status == "reproduced"  # both pass the visible tests...
+    assert any("partial coverage" in lim for lim in result.record["limitations"])  # ...which is disclosed
+
+
+def test_provider_failure_is_recorded_not_hidden(mock_config, tasks, task_map):
+    fed, _ = scripted_fed(mock_config, tasks, hyp=None, der="[2, 3]", fail=True)
+    result = fed.workflow.run(task_map["math-005"])
+    assert result.status == "refuted" and result.record["accepted_from"] == "derivation"
+    assert any("provider error" in lim for lim in result.record["limitations"])
+
+
+def test_served_model_mismatch_is_flagged(mock_config, tasks, task_map):
+    fed, _ = scripted_fed(mock_config, tasks, hyp="[2, 3]", der="[2, 3]", served="some-fallback-model")
+    result = fed.workflow.run(task_map["math-005"])
+    assert any("not the registered model" in lim for lim in result.record["limitations"])
+
+
+def test_derivation_is_independent_of_hypothesis(fed, task_map):
+    result = fed.workflow.run(task_map["math-002"])
+    cps = fed.registry.state.checkpoints
+    cp1, cp2, cp3, cp4 = (cps[c] for c in result.checkpoint_ids)
+    assert cp2["provenance"]["parent_checkpoint_ids"] == []  # derivation did not build on the hypothesis
+    assert cp3["provenance"]["parent_checkpoint_ids"] == [cp1["checkpoint_id"]]
+    assert set(cp4["provenance"]["parent_checkpoint_ids"]) == {cp1["checkpoint_id"], cp2["checkpoint_id"], cp3["checkpoint_id"]}
+    assert [c["participants"][0]["node_id"] for c in (cp1, cp2, cp3, cp4)] == ["node-a", "node-c", "node-b", "node-c"]
+
+
+def test_reviewer_never_sees_reference_answers(mock_config, tasks, task_map):
+    fed, providers = scripted_fed(mock_config, tasks, hyp="[2, 3]", der="[2, 3]")
+    fed.workflow.run(task_map["math-005"])
+    shown = providers["node-b"].seen_hypotheses[0]
+    assert set(shown) == {"task_id", "answer", "rationale", "served_model", "error"}
+
+
+def test_synthesis_artifact_matches_record(fed, task_map):
+    result = fed.workflow.run(task_map["math-003"])
+    stored = json.loads(fed.store.get(result.artifacts["synthesis"].content_hash))
+    assert stored == result.record
+    fed.registry.verify_log()
+
+
+def test_full_benchmark_run_produces_valid_ledger(fed, tasks):
+    for t in tasks:
+        fed.workflow.run(t)
+    fed.registry.verify_log()
+    assert len(fed.registry.state.checkpoints) == 4 * len(tasks)
+
+
+def test_workflow_is_reproducible(mock_config, tasks):
+    a = [build_federation(mock_config, tasks).workflow.run(t).record for t in tasks]
+    b = [build_federation(mock_config, tasks).workflow.run(t).record for t in tasks]
+    assert a == b
+
+
+def test_persisted_state_resumes(mock_config, tasks, task_map, tmp_path):
+    fed1 = build_federation(mock_config, tasks, state_dir=tmp_path)
+    fed1.workflow.run(task_map["math-001"])
+    fed2 = build_federation(mock_config, tasks, state_dir=tmp_path)
+    r = fed2.workflow.run(task_map["math-001"])
+    assert r.workflow_id == "wf-math-001-2"
+    fed2.registry.verify_log()
+
+
+# ---------------------------------------------------------------------------
+# Transport
+# ---------------------------------------------------------------------------
+
+def test_bus_rejects_forged_and_replayed_messages(fed):
+    a, c = fed.by_role("hypothesis"), fed.by_role("synthesis")
+    payload = {"task_id": "math-001", "workflow_id": "wf-x", "sequence": 1, "artifact_type": "hypothesis"}
+    env = LocalBus.envelope(fed.registry.network_id, c.key, c.node_id, a.node_id, "solve", payload, 1)
+    fed.bus.request(env)
+    with pytest.raises(TransportError, match="replayed"):
+        fed.bus.request(env)
+    forged = LocalBus.envelope(fed.registry.network_id, a.key, c.node_id, a.node_id, "solve", payload, 2)
+    with pytest.raises(TransportError, match="signature"):
+        fed.bus.request(forged)
+    stranger = LocalBus.envelope(fed.registry.network_id, a.key, "node-z", a.node_id, "solve", payload, 3)
+    with pytest.raises(TransportError, match="not an Active node"):
+        fed.bus.request(stranger)
+
+
+# ---------------------------------------------------------------------------
+# Pure synthesis function
+# ---------------------------------------------------------------------------
+
+def test_skipped_check_never_supports(task_map):
+    t = task_map["code-001"]
+    skipped = CheckResult("skipped", "pytest:visible-tests", "disabled")
+    record = synthesize(t, hypothesis={"answer": "a"}, derivation={"answer": "b"}, review={"verdict": "accept"},
+                        hyp_check=skipped, der_check=skipped, diversity_info={"pairs": [], "warnings": []},
+                        expected_models={})
+    assert record["status"] == "inconclusive" and record["accepted_answer"] is None
+    assert any("skipped" in lim for lim in record["limitations"])

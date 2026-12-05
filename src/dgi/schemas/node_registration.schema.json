@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/node_registration.schema.json",
+  "title": "DGI node registration (spec §5, §8.5 registerNode)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["operation", "body", "operator_signature", "node_signature"],
+  "properties": {
+    "operation": {"const": "registerNode"},
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id", "node_id", "operator_id", "operator_public_key", "node_public_key",
+        "model", "model_provenance_id", "runtime", "runtime_provenance_id", "infrastructure"
+      ],
+      "properties": {
+        "network_id": {"$ref": "#/$defs/identifier"},
+        "node_id": {"$ref": "#/$defs/identifier"},
+        "operator_id": {"$ref": "#/$defs/identifier"},
+        "operator_public_key": {"$ref": "#/$defs/public_key"},
+        "node_public_key": {"$ref": "#/$defs/public_key"},
+        "model": {
+          "type": "object",
+          "required": ["model_id", "family", "provider", "lineage_status", "known_ancestors"],
+          "properties": {
+            "lineage_status": {"enum": ["declared", "partial", "unknown"]},
+            "known_ancestors": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "model_provenance_id": {"$ref": "#/$defs/sha256"},
+        "runtime": {"type": "object", "required": ["runtime_id", "version"]},
+        "runtime_provenance_id": {"$ref": "#/$defs/sha256"},
+        "infrastructure": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "operator_signature": {"type": "string", "minLength": 1},
+    "node_signature": {"type": "string", "minLength": 1, "description": "Proof of possession of the node key."}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "public_key": {"type": "string", "pattern": "^ed25519:[A-Za-z0-9_-]{43}$"}
+  }
+}
