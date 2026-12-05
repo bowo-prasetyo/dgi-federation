@@ -58,6 +58,19 @@ def test_visible_tests_have_partial_coverage(task_map):
     assert Scorer(allow_code_execution=True).is_correct(t, float_fib) is False
 
 
+@pytest.mark.parametrize("raw, expected", [
+    ("1 passed in 0.01s", "1 passed"),
+    ("1 failed, 1 passed in 12.34s", "1 failed, 1 passed"),
+    ("==== 3 passed in 181.43s (0:03:01) ====", "3 passed"),
+    ("", ""),
+])
+def test_pytest_summary_drops_wall_clock_time(raw, expected):
+    """Check details are signed, so they must not vary with machine speed."""
+    from dgi.verification.code_pytest import _summary
+
+    assert _summary(raw) == expected
+
+
 def test_runaway_code_is_contained(task_map, monkeypatch):
     import dgi.verification.code_pytest as cp
 
