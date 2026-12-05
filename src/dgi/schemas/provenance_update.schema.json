@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/provenance_update.schema.json",
+  "title": "DGI provenance update: a material change creates a new provenance version (spec §5.7)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["operation", "body", "operator_signature"],
+  "properties": {
+    "operation": {"const": "updateProvenance"},
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id", "node_id", "provenance_version",
+        "previous_model_provenance_id", "previous_runtime_provenance_id",
+        "model", "model_provenance_id", "runtime", "runtime_provenance_id", "changed_fields"
+      ],
+      "properties": {
+        "network_id": {"$ref": "#/$defs/identifier"},
+        "node_id": {"$ref": "#/$defs/identifier"},
+        "provenance_version": {"type": "integer", "minimum": 2,
+                               "description": "Registration is version 1; each update adds one. Also makes a revert to earlier settings a new operation rather than a replay."},
+        "previous_model_provenance_id": {"$ref": "#/$defs/sha256"},
+        "previous_runtime_provenance_id": {"$ref": "#/$defs/sha256"},
+        "model": {
+          "type": "object",
+          "required": ["model_id", "family", "provider", "lineage_status", "known_ancestors"],
+          "properties": {
+            "lineage_status": {"enum": ["declared", "partial", "unknown"]},
+            "known_ancestors": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "model_provenance_id": {"$ref": "#/$defs/sha256"},
+        "runtime": {"type": "object", "required": ["runtime_id", "version"]},
+        "runtime_provenance_id": {"$ref": "#/$defs/sha256"},
+        "changed_fields": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                           "description": "Which provenance fields changed, e.g. model.system_prompt_hash."}
+      }
+    },
+    "operator_signature": {"type": "string", "minLength": 1}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

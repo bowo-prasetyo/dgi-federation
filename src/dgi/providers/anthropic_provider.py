@@ -34,6 +34,25 @@ class AnthropicProvider(PromptedProvider):
         self.max_tokens = max_tokens
         self.fallbacks = fallbacks
 
+    def inference_settings(self) -> dict[str, Any]:
+        endpoint = getattr(self.client, "base_url", None)
+        try:
+            from importlib.metadata import version
+
+            sdk = f"anthropic {version('anthropic')}"
+        except Exception:
+            sdk = "anthropic (version unknown)"
+        return {
+            "provider_type": "anthropic",
+            # The SDK's base URL (an httpx.URL); a test double without one counts as the default.
+            "endpoint": str(endpoint) if type(endpoint).__name__ in ("str", "URL") else "sdk_default",
+            "max_tokens": self.max_tokens,
+            "effort": self.effort,
+            "fallbacks": self.fallbacks,  # a fallback can serve a different model
+            "sampling": "provider_default",
+            "sdk": sdk,
+        }
+
     def _complete(self, system: str, user: str) -> tuple[str, str]:
         kwargs: dict[str, Any] = {
             "model": self.model_id,

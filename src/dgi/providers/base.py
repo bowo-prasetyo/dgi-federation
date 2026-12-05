@@ -14,6 +14,8 @@ The workflow records any mismatch as a provenance limitation.
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import re
 from abc import ABC, abstractmethod
@@ -33,6 +35,20 @@ class ProviderRefusal(ProviderError):
 class ModelProvider(ABC):
     model_id: str
 
+    def describe(self) -> dict[str, Any]:
+        """What determines this provider's behaviour, for provenance (spec §5.7).
+
+        ``prompts``: the system prompts and templates in use, or None if the
+        provider uses none. ``inference``: everything else that changes the
+        output (sampling, limits, endpoint, provider type, SDK version).
+        Values must be canonical-JSON safe: no floats (send them as strings).
+        Never include credentials. Settings that only affect availability,
+        such as timeouts, are left out (a routine change under §5.7).
+        """
+        cls = type(self)
+        return {"prompts": None, "inference": {"provider_class": f"{cls.__module__}.{cls.__qualname__}",
+                                               "model_id": self.model_id}}
+
     @abstractmethod
     def solve(self, task: Task, *, sample: int = 0) -> dict[str, Any]:
         """Produce an answer without seeing any other node's answer."""
@@ -45,6 +61,11 @@ class ModelProvider(ABC):
 # ---------------------------------------------------------------------------
 # Prompting shared by real (LLM-backed) providers
 # ---------------------------------------------------------------------------
+
+# Bump when the prompts or templates below change meaning. Any edit changes
+# the system_prompt_hash anyway (it covers the texts and template source);
+# the version is a readable label for that change.
+PROMPT_TEMPLATE_VERSION = "dgi-prompts/1"
 
 SOLVE_SYSTEM = """You are one node in a federation of independent AI systems. \
 Solve the task yourself. Another system will check your answer with objective tools \
@@ -143,8 +164,30 @@ def normalize_review(obj: dict[str, Any]) -> dict[str, Any]:
     return {"verdict": verdict, "concerns": [str(c)[:1000] for c in concerns][:20]}
 
 
+def _source_hash(fn: Any) -> str:
+    return "sha256:" + hashlib.sha256(inspect.getsource(fn).encode()).hexdigest()
+
+
+def prompt_description() -> dict[str, Any]:
+    """The prompts every prompted provider sends, read at call time (so edits are seen)."""
+    return {
+        "template_version": PROMPT_TEMPLATE_VERSION,
+        "solve_system": SOLVE_SYSTEM,
+        "review_system": REVIEW_SYSTEM,
+        "templates": {"solve_prompt": _source_hash(solve_prompt), "review_prompt": _source_hash(review_prompt)},
+    }
+
+
 class PromptedProvider(ModelProvider):
     """Base for providers backed by a chat-style LLM endpoint."""
+
+    def inference_settings(self) -> dict[str, Any]:
+        """Provider-specific settings that change the output. Subclasses extend this."""
+        return {}
+
+    def describe(self) -> dict[str, Any]:
+        base = super().describe()
+        return {"prompts": prompt_description(), "inference": {**base["inference"], **self.inference_settings()}}
 
     @abstractmethod
     def _complete(self, system: str, user: str) -> tuple[str, str]:

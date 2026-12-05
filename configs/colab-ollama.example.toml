@@ -10,6 +10,15 @@
 # "supported", never "reproduced". The three model families still differ, so
 # error correlation is worth measuring.
 #
+# Provenance: each node's record covers its prompts and inference settings
+# automatically. Two things only you can supply:
+#   * weights_hash: Ollama tags such as qwen3:8b can be re-pulled with new
+#     weights. Put the ID shown by `ollama list` here, e.g.
+#     weights_hash = "ollama:500a1f067a9f", so a silent model update shows up.
+#   * sampling: unset values are recorded as "server_default", which can change
+#     with an Ollama or model update. For comparable runs, set them, e.g.
+#     temperature = 0.6, top_p = 0.95, seed = 1 under [nodes.provider].
+#
 # Qwen3 "thinks" before answering; the <think> block is stripped before the
 # reply is parsed, but it counts against max_tokens, hence the larger limit.
 

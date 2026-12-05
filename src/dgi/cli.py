@@ -7,9 +7,18 @@ import json
 import sys
 from pathlib import Path
 
-from .config import build_federation, load_config
+from .config import ProvenanceChanged, build_federation, load_config
 from .registry import LocalRegistry, RegistryError
 from .tasks import load_tasks
+
+
+def _build(cfg, tasks, args):
+    try:
+        return build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None,
+                                accept_provenance_change=args.accept_provenance_change)
+    except ProvenanceChanged as e:
+        print(f"error: {e}", file=sys.stderr)
+        return None
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -19,7 +28,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not selected:
         print("no matching tasks", file=sys.stderr)
         return 2
-    fed = build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None)
+    fed = _build(cfg, tasks, args)
+    if fed is None:
+        return 2
     for task in selected:
         result = fed.workflow.run(task)
         print(json.dumps({"workflow_id": result.workflow_id, "checkpoints": result.checkpoint_ids,
@@ -34,7 +45,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
     cfg = load_config(Path(args.config))
     tasks = load_tasks(Path(args.tasks))
-    fed = build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None)
+    fed = _build(cfg, tasks, args)
+    if fed is None:
+        return 2
     progress_path = Path(args.out) / "progress.jsonl" if args.out else None
     if args.max_tasks is not None and progress_path is None:
         print("--max-tasks needs --out (progress is saved there between runs)", file=sys.stderr)
@@ -68,6 +81,12 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provenance_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--accept-provenance-change", action="store_true",
+                   help="if a node's prompts, settings, software or dependencies changed since it was registered "
+                        "in --state-dir, record the change in the ledger as a new provenance version")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -77,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tasks", required=True, help="JSONL task file")
     p.add_argument("--task-id", action="append", help="task id to run (repeatable; default: all)")
     p.add_argument("--state-dir", help="persist keys, ledger and artifacts here (default: in memory)")
+    _provenance_flag(p)
     p.set_defaults(func=_cmd_run)
 
     p = sub.add_parser("eval", help="compare the federation against single-model baselines")
@@ -86,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                                  "a run with the same --out resumes where the last one stopped")
     p.add_argument("--state-dir")
     p.add_argument("--max-tasks", type=int, help="run at most this many new tasks, then write the report")
+    _provenance_flag(p)
     p.set_defaults(func=_cmd_eval)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")

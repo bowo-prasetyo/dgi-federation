@@ -32,5 +32,16 @@ def build_provider(model_id: str, family: str, cfg: dict[str, Any]) -> ModelProv
             model_id, base_url=cfg["base_url"], api_key_env=cfg.get("api_key_env"),
             max_tokens=int(cfg.get("max_tokens", 4096)), timeout=int(cfg.get("timeout", 600)),
             json_mode=bool(cfg.get("json_mode", False)),
+            temperature=_decimal(cfg.get("temperature")), top_p=_decimal(cfg.get("top_p")),
+            seed=int(cfg["seed"]) if "seed" in cfg else None,
         )
     raise ValueError(f"unknown provider type {ptype!r}")
+
+
+def _decimal(value: Any) -> str | None:
+    """TOML gives floats; provenance needs exact text. 0.6 -> "0.6"."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"expected a number, got {value!r}")
+    return repr(value) if isinstance(value, float) else str(value)
