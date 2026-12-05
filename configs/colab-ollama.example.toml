@@ -1,0 +1,72 @@
+# Federation of three open-weight models on one free Google Colab T4 GPU,
+# served by Ollama (OpenAI-compatible API on localhost:11434).
+#
+#   ollama pull qwen3:8b && ollama pull gemma3:4b && ollama pull phi4-mini
+#   dgi eval --config configs/colab-ollama.example.toml \
+#            --tasks benchmarks/phase1-smoke.jsonl --out eval-results/colab
+#
+# All three nodes share one operator (you) and one machine, so the nodes are
+# NOT independent in the spec's sense: verified agreement is recorded as
+# "supported", never "reproduced". The three model families still differ, so
+# error correlation is worth measuring.
+#
+# Qwen3 "thinks" before answering; the <think> block is stripped before the
+# reply is parsed, but it counts against max_tokens, hence the larger limit.
+
+network_id = "dgi-colab"
+deterministic_keys = false
+
+[verification]
+# Model-written code would run inside the Colab VM, not a sandbox. Keep off.
+allow_code_execution = false
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-colab"
+role = "hypothesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "qwen3:8b"
+family = "qwen"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Qwen3-8B-Base"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 12000
+timeout = 1800
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-colab"
+role = "review"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "gemma3:4b"
+family = "gemma"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["gemma-3-4b-pt"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 4096
+timeout = 900
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-colab"
+role = "synthesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "phi4-mini"
+family = "phi"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Phi-4-mini"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 4096
+timeout = 900

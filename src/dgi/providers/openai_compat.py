@@ -20,12 +20,19 @@ from .base import PromptedProvider, ProviderError
 
 class OpenAICompatibleProvider(PromptedProvider):
     def __init__(self, model_id: str, *, base_url: str, api_key_env: str | None = None,
-                 max_tokens: int = 4096, timeout: int = 600) -> None:
+                 max_tokens: int = 4096, timeout: int = 600, json_mode: bool = False) -> None:
+        """``max_tokens`` must leave room for any thinking a reasoning model does.
+
+        ``json_mode`` asks the server to constrain the reply to a JSON object
+        (``response_format``). Many local servers support it; it can conflict
+        with a model's thinking output, so it is off by default.
+        """
         self.model_id = model_id
         self.base_url = base_url.rstrip("/")
         self.api_key_env = api_key_env
         self.max_tokens = max_tokens
         self.timeout = timeout
+        self.json_mode = json_mode
 
     def _complete(self, system: str, user: str) -> tuple[str, str]:
         payload = {
@@ -33,6 +40,8 @@ class OpenAICompatibleProvider(PromptedProvider):
             "max_tokens": self.max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
+        if self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
         headers = {"Content-Type": "application/json"}
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)

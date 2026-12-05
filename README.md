@@ -74,6 +74,10 @@ ant auth login   # or set ANTHROPIC_API_KEY
 
 Credentials never go in config files. OpenAI-compatible nodes read their key from the environment variable named in `api_key_env`. Real runs cost money: the smoke benchmark makes about six model calls per task. Code verification runs model-written code and is **off by default**; read `src/dgi/verification/code_pytest.py` before enabling it.
 
+### Free option: Google Colab with Ollama
+
+`configs/colab-ollama.example.toml` runs three open-weight models from different families (Qwen3 8B, Gemma 3 4B, Phi-4-mini) on one free Colab T4 through Ollama's OpenAI-compatible API. For OpenAI-compatible nodes, `max_tokens`, `timeout` and `json_mode` can be set under `[nodes.provider]`. Reasoning models such as Qwen3 put a `<think>` block before the reply; it is stripped before parsing, but it uses up `max_tokens`, so give those nodes a larger limit. All three nodes belong to one operator on one machine, so they are not independent: verified agreement is reported as `supported`, never `reproduced`.
+
 ## Task format
 
 `benchmarks/*.jsonl`, one task per line:

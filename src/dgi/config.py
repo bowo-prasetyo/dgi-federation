@@ -112,11 +112,17 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
     task_map = {t.task_id: t for t in tasks}
     nodes: dict[str, FederationNode] = {}
     built: dict[str, ModelProvider] = {}
+    keys: dict[str, KeyPair] = {}  # one key per name, so an operator running several nodes keeps one key
+
+    def key(name: str) -> KeyPair:
+        if name not in keys:
+            keys[name] = _key(cfg, state_dir, name)
+        return keys[name]
 
     for nc in cfg.nodes:
         spec = nc.spec
-        op_key = _key(cfg, state_dir, f"operator-{spec.operator_id}")
-        node_key = _key(cfg, state_dir, f"node-{spec.node_id}")
+        op_key = key(f"operator-{spec.operator_id}")
+        node_key = key(f"node-{spec.node_id}")
         existing = registry.state.nodes.get(spec.node_id)
         if existing is None:
             registry.register_node(build_registration(cfg.network_id, spec, op_key, node_key))
