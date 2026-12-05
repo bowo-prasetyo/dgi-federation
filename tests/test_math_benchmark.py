@@ -122,3 +122,48 @@ def test_paired_comparison():
 def test_metadata_is_optional():
     t = Task.from_dict({"task_id": "t", "kind": "math", "prompt": "p", "verifier": {"type": "none"}})
     assert t.category == "" and t.difficulty == ""
+
+
+# --- call accounting -----------------------------------------------------------
+
+def test_actual_calls_are_counted_per_node(bench):
+    tasks = bench[:5]
+    fed = _fed(tasks)
+    report = run_eval(fed, tasks)
+    ac = report["actual_calls"]
+    # 3 shared baseline samples + the hypothesis call on node A; one review; one derivation.
+    assert {n: c["calls"] for n, c in ac["by_node"].items()} == {"node-a": 20, "node-b": 5, "node-c": 5}
+    assert ac["total"] == 30 and ac["tasks_counted"] == 5 and ac["tasks_not_counted"] == 0
+    # The per-arm "if run alone" counts add up to more than was actually spent.
+    assert sum(report["summary"][arm]["model_calls"] for arm in report["summary"]) > ac["total"]
+    md = to_markdown(report)
+    assert "Model calls (if run alone)" in md and "Total: 30 over 5 tasks, 6.0 per task." in md
+    assert all(type(n.provider).__name__ != "_CountingProvider" for n in fed.nodes.values())  # unwrapped again
+
+
+def test_failed_calls_are_counted(bench):
+    from dgi.providers import MockProvider, ProviderError
+
+    class Failing(MockProvider):
+        def solve(self, task, *, sample=0):
+            raise ProviderError("reply could not be parsed")
+
+    tasks = bench[:2]
+    cfg = load_config(ROOT / "configs/genesis-mock.toml")
+    a = next(n.spec for n in cfg.nodes if n.spec.role == "hypothesis")
+    fed = build_federation(cfg, tasks, providers={a.node_id: Failing(a.model.model_id, a.model.family)})
+    report = run_eval(fed, tasks)
+    assert report["actual_calls"]["by_node"][a.node_id]["calls"] == 8
+
+
+def test_rows_from_before_call_tracking_are_not_guessed(tmp_path, bench):
+    tasks = bench[:4]
+    path = tmp_path / "progress.jsonl"
+    run_eval(_fed(tasks), tasks, progress_path=path, max_tasks=2)
+    lines = path.read_text().splitlines()
+    old = [lines[0]] + [json.dumps({k: v for k, v in json.loads(ln).items() if k != "actual_calls"}) for ln in lines[1:]]
+    path.write_text("\n".join(old) + "\n")
+    report = run_eval(_fed(tasks), tasks, progress_path=path)
+    ac = report["actual_calls"]
+    assert ac["tasks_counted"] == 2 and ac["tasks_not_counted"] == 2 and ac["total"] == 12
+    assert "Not counted: 2 task(s)" in to_markdown(report)

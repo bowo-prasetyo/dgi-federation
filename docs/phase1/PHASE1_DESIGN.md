@@ -22,6 +22,8 @@ The spec's Phase 1 criterion ("useful collaborative intelligence with verifiable
 | `verified_best_of_3` | Node A's model, first of up to three samples that passes the objective check, else abstain | ≤ 3 |
 | `federation` | The three-node workflow below | 3 |
 
+The call counts above are what each arm would cost if run on its own, which is the fair basis for comparing them. The evaluation does not run the baseline arms separately: they share node A's three samples, so every arm is judged on the same model outputs (needed for the paired comparison) and each task costs 6 calls rather than 10–12. The report lists both the per-arm counts and the calls actually made per node, failed calls included.
+
 Metrics: accuracy, **precision** (correct ÷ accepted), coverage, **wrong-but-accepted** count, and model calls, overall and by task difficulty and category. The federation is also compared task by task with `verified_best_of_3` and `single`: only tasks where exactly one arm is correct carry information, and an exact two-sided sign test says whether the split could be chance.
 
 Evaluations are resumable. Each finished task is appended to `progress.jsonl` in the output directory, together with a fingerprint of the federation config; a later run with the same config skips finished tasks, and one with a different config is refused, so results from different setups are never mixed.
