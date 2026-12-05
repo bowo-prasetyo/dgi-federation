@@ -26,12 +26,16 @@ def to_markdown(report: dict[str, Any]) -> str:
     for role, n in sorted(report["nodes"].items()):
         lines.append(f"| {role} | {n['node_id']} | {n['operator_id']} | {n['model_id']} | {n['family']} | {n['provider']} |")
     lines += ["", "## Arms", "",
-              "| Arm | Accuracy | Precision (correct / accepted) | Coverage | Wrong but accepted | Abstained | Model calls |",
+              "| Arm | Accuracy | Precision (correct / accepted) | Coverage | Wrong but accepted | Abstained "
+              "| Model calls (if run alone) |",
               "|---|---|---|---|---|---|---|"]
     for arm in ARMS:
         s = report["summary"][arm]
         lines.append(f"| {arm} | {_pct(s['accuracy'])} | {_pct(s['precision'])} | {_pct(s['coverage'])} | "
                      f"{s['wrong_but_accepted']} | {s['abstained']} | {s['model_calls']} |")
+    lines += ["", "\"If run alone\" is what each arm would cost on its own, which is the fair basis for comparing "
+              "arms. The evaluation itself shares node A's three samples between the three baseline arms, so it "
+              "makes fewer calls than the column adds up to; see *Model calls actually made*."]
     if report["skipped_tasks"]:
         lines += ["", f"Skipped {len(report['skipped_tasks'])} code task(s): code execution is disabled in this config."]
     paired = report.get("paired", {})
@@ -51,6 +55,18 @@ def to_markdown(report: dict[str, Any]) -> str:
         for g, arms in groups.items():
             cells = [f"{arms[a]['correct']} / {arms[a]['wrong_but_accepted']}" for a in GROUP_ARMS]
             lines.append(f"| {g} | {arms[GROUP_ARMS[0]]['tasks']} | " + " | ".join(cells) + " |")
+    ac = report.get("actual_calls")
+    if ac:
+        lines += ["", "## Model calls actually made", "",
+                  "Every call a node's provider received, failed calls included.", "",
+                  "| Node | Role | Model | Calls |", "|---|---|---|---|"]
+        for node_id, c in ac["by_node"].items():
+            lines.append(f"| {node_id} | {c['role']} | {c['model_id']} | {c['calls']} |")
+        per_task = f", {ac['total'] / ac['tasks_counted']:.1f} per task" if ac["tasks_counted"] else ""
+        lines += ["", f"Total: {ac['total']} over {ac['tasks_counted']} tasks{per_task}."]
+        if ac["tasks_not_counted"]:
+            lines.append(f"Not counted: {ac['tasks_not_counted']} task(s) recorded by an earlier version "
+                         "that did not track calls.")
     ec = report["error_correlation"]
     lines += ["", "## Error correlation (raw answers, before verification)", "",
               f"- Hypothesis node vs derivation node (phi): {_num(ec['hypothesis_vs_derivation'])}",

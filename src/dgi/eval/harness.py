@@ -61,6 +61,39 @@ def _majority(task: Task, answers: list[str | None]) -> str | None:
 GROUP_ARMS = ("single", "verified_best_of_3", "federation")
 
 
+class _CountingProvider(ModelProvider):
+    """Counts every model call a node's provider receives, failed ones included."""
+
+    def __init__(self, inner: ModelProvider) -> None:
+        self.inner = inner
+        self.model_id = inner.model_id
+        self.calls = 0
+
+    def solve(self, task: Task, *, sample: int = 0) -> dict[str, Any]:
+        self.calls += 1
+        return self.inner.solve(task, sample=sample)
+
+    def review(self, task: Task, hypothesis: dict[str, Any]) -> dict[str, Any]:
+        self.calls += 1
+        return self.inner.review(task, hypothesis)
+
+
+def _install_counters(fed: Federation) -> dict[str, _CountingProvider]:
+    counters: dict[str, _CountingProvider] = {}
+    for node_id, node in fed.nodes.items():
+        counter = _CountingProvider(node.provider)
+        node.provider = counter
+        fed.providers[node_id] = counter
+        counters[node_id] = counter
+    return counters
+
+
+def _remove_counters(fed: Federation, counters: dict[str, _CountingProvider]) -> None:
+    for node_id, counter in counters.items():
+        fed.nodes[node_id].provider = counter.inner
+        fed.providers[node_id] = counter.inner
+
+
 def _fingerprint(fed: Federation) -> dict[str, Any]:
     """What a resumed run must share with the earlier one for rows to be comparable."""
     return {
@@ -160,7 +193,6 @@ def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], No
              progress_path: Path | None = None, max_tasks: int | None = None) -> dict[str, Any]:
     allow = fed.config.allow_code_execution
     scorer = Scorer(allow_code_execution=allow)
-    base = fed.providers[fed.by_role("hypothesis").node_id]
     skipped = [t.task_id for t in tasks if t.kind == "code" and not allow]
     tasks = [t for t in tasks if t.task_id not in skipped]
 
@@ -175,19 +207,26 @@ def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], No
     resumed = len(rows)
     done = {r["task_id"] for r in rows}
 
-    ran = 0
-    for task in tasks:
-        if task.task_id in done:
-            continue
-        if max_tasks is not None and ran >= max_tasks:
-            break
-        if progress:
-            progress(task.task_id)
-        row = _run_task(fed, task, scorer, base, allow)
-        rows.append(row)
-        ran += 1
-        if progress_path is not None:
-            _append(progress_path, row)
+    counters = _install_counters(fed)
+    base = counters[fed.by_role("hypothesis").node_id]
+    try:
+        ran = 0
+        for task in tasks:
+            if task.task_id in done:
+                continue
+            if max_tasks is not None and ran >= max_tasks:
+                break
+            if progress:
+                progress(task.task_id)
+            before = {n: c.calls for n, c in counters.items()}
+            row = _run_task(fed, task, scorer, base, allow)
+            row["actual_calls"] = {n: c.calls - before[n] for n, c in counters.items()}
+            rows.append(row)
+            ran += 1
+            if progress_path is not None:
+                _append(progress_path, row)
+    finally:
+        _remove_counters(fed, counters)
 
     order = {t.task_id: i for i, t in enumerate(tasks)}
     rows.sort(key=lambda r: order[r["task_id"]])
@@ -206,6 +245,10 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
     for r in rows:
         if r["hypothesis_correct"] is not None:
             reviewer[("wrong" if not r["hypothesis_correct"] else "right") + "_hyp_" + r["review_verdict"]] += 1
+    counted = [r for r in rows if "actual_calls" in r]
+    per_node: Counter = Counter()
+    for r in counted:
+        per_node.update(r["actual_calls"])
     in_ledger = sum(1 for r in rows if f"{r['workflow_id']}.cp4" in fed.registry.state.checkpoints)
 
     return {
@@ -225,6 +268,16 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
                    for other in ("verified_best_of_3", "single")},
         "by_difficulty": _breakdown(rows, "difficulty"),
         "by_category": _breakdown(rows, "category"),
+        "actual_calls": {
+            # Calls the evaluation really made. The baseline arms share node A's three
+            # samples, so this is less than the sum of the per-arm "if run alone" counts.
+            "tasks_counted": len(counted),
+            "tasks_not_counted": len(rows) - len(counted),  # recorded before calls were tracked
+            "by_node": {n.node_id: {"role": n.spec.role, "model_id": n.spec.model.model_id,
+                                    "calls": per_node.get(n.node_id, 0)}
+                        for n in sorted(fed.nodes.values(), key=lambda n: n.node_id)},
+            "total": sum(per_node.values()),
+        },
         "federation_status_counts": dict(sorted(status_counts.items())),
         "error_correlation": {
             "hypothesis_vs_derivation": error_correlation(fed_pairs),
