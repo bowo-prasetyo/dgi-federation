@@ -29,6 +29,8 @@ class Task:
     verifier: dict[str, Any]
     reference: dict[str, Any] = field(default_factory=dict)
     mock: dict[str, Any] = field(default_factory=dict)
+    category: str = ""    # e.g. "antiderivative"; used only to break down evaluation results
+    difficulty: str = ""  # e.g. "easy" | "medium" | "hard"; likewise
 
     def public_view(self) -> dict[str, Any]:
         """What nodes are allowed to see: no reference answer, no mock fixtures."""
@@ -49,6 +51,8 @@ class Task:
             verifier=d.get("verifier", {"type": "none"}),
             reference=d.get("reference", {}),
             mock=d.get("mock", {}),
+            category=str(d.get("category", "")),
+            difficulty=str(d.get("difficulty", "")),
         )
 
 

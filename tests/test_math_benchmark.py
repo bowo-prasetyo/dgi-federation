@@ -1,0 +1,124 @@
+"""The generated maths benchmark, the verifier fixes it relies on, and resumable evaluation."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dgi.config import build_federation, load_config
+from dgi.eval import run_eval, to_markdown
+from dgi.eval.metrics import Scorer, paired_comparison
+from dgi.tasks import Task, load_tasks
+from dgi.verification import check
+from dgi.verification.math_sympy import check_antiderivative, check_equivalent
+
+ROOT = Path(__file__).resolve().parent.parent
+BENCH = ROOT / "benchmarks" / "math-120.jsonl"
+
+
+@pytest.fixture(scope="module")
+def bench():
+    return load_tasks(BENCH)
+
+
+# --- verifier fairness -------------------------------------------------------
+
+@pytest.mark.parametrize("answer", ["log(abs(x - 1)) - log(abs(x + 1))", "log(Abs(x - 1)) - log(x + 1)",
+                                    "ln(abs(x-1)) - ln(abs(x+1)) + C"])
+def test_log_abs_antiderivatives_pass(answer):
+    assert check_antiderivative(answer, "2/((x - 1)*(x + 1))").outcome == "passed"
+
+
+def test_abs_outside_log_is_not_waved_through():
+    assert check_antiderivative("abs(x)", "1").outcome == "failed"
+
+
+def test_arc_spellings_are_accepted():
+    assert check_antiderivative("arctan(x)", "1/(x**2 + 1)").outcome == "passed"
+
+
+def test_expanded_form_is_required_when_asked():
+    assert check_equivalent("(x + 1)**3", "(x + 1)**3", "expanded").outcome == "failed"
+    assert check_equivalent("x**3 + 3*x**2 + 3*x + 1", "(x + 1)**3", "expanded").outcome == "passed"
+    assert check_equivalent("(x + 1)**3", "(x + 1)**3").outcome == "passed"  # no form: plain equivalence
+
+
+def test_scorer_respects_form(task_map):
+    t = task_map["math-008"]
+    scorer = Scorer(allow_code_execution=False)
+    assert scorer.is_correct(t, "(x + 1)**3") is False
+    assert scorer.is_correct(t, "x**3 + 3*x**2 + 3*x + 1") is True
+
+
+# --- the benchmark itself ------------------------------------------------------
+
+def test_benchmark_shape(bench):
+    assert len(bench) == 120
+    assert all(t.kind == "math" and t.category and t.difficulty in ("easy", "medium", "hard") for t in bench)
+    for level in ("easy", "medium", "hard"):
+        assert sum(t.difficulty == level for t in bench) == 40
+
+
+def test_every_reference_passes_and_every_distractor_fails(bench):
+    for t in bench:
+        assert check(t, t.reference["answer"], allow_code_execution=False).outcome == "passed", t.task_id
+        for d in t.mock["distractors"]:
+            assert check(t, d, allow_code_execution=False).outcome == "failed", (t.task_id, d)
+
+
+def test_nodes_never_see_reference_or_metadata(bench):
+    view = json.dumps([t.public_view() for t in bench])
+    assert "reference" not in view and "distractors" not in view and "difficulty" not in view
+
+
+# --- resumable evaluation ------------------------------------------------------
+
+def _fed(tasks):
+    return build_federation(load_config(ROOT / "configs/genesis-mock.toml"), tasks)
+
+
+def test_resumed_eval_matches_uninterrupted(tmp_path, bench):
+    tasks = bench[:24]
+    whole = run_eval(_fed(tasks), tasks)
+    path = tmp_path / "progress.jsonl"
+    first = run_eval(_fed(tasks), tasks, progress_path=path, max_tasks=10)
+    assert first["progress"] == {"tasks_done": 10, "tasks_total": 24, "complete": False, "resumed_from_earlier_runs": 0}
+    assert "Partial run: 10 of 24" in to_markdown(first)
+    second = run_eval(_fed(tasks), tasks, progress_path=path)  # a new federation, as after a Colab reset
+    assert second["progress"]["complete"] and second["progress"]["resumed_from_earlier_runs"] == 10
+    assert second["summary"] == whole["summary"]
+    assert second["by_difficulty"] == whole["by_difficulty"]
+    assert second["ledger"]["workflows_recorded"] == 14  # the first 10 live in the other ledger
+    assert "earlier ledger" in to_markdown(second)
+
+
+def test_cut_off_last_line_is_redone(tmp_path, bench):
+    tasks = bench[:4]
+    path = tmp_path / "progress.jsonl"
+    run_eval(_fed(tasks), tasks, progress_path=path, max_tasks=2)
+    with path.open("a") as f:
+        f.write('{"task_id": "antider')  # a disconnect in the middle of a write
+    report = run_eval(_fed(tasks), tasks, progress_path=path)
+    assert report["progress"]["complete"] and report["progress"]["resumed_from_earlier_runs"] == 2
+
+
+def test_progress_from_a_different_config_is_refused(tmp_path, bench):
+    tasks = bench[:3]
+    path = tmp_path / "progress.jsonl"
+    run_eval(_fed(tasks), tasks, progress_path=path, max_tasks=1)
+    other = build_federation(load_config(ROOT / "configs/correlated-mock.toml"), tasks)
+    with pytest.raises(ValueError, match="different federation config"):
+        run_eval(other, tasks, progress_path=path)
+
+
+def test_paired_comparison():
+    assert paired_comparison([True, True, False, None], [False, True, True, None]) == {
+        "only_first_correct": 1, "only_second_correct": 1, "p_value": 1.0}
+    c = paired_comparison([True] * 10, [False] * 10)
+    assert c["only_first_correct"] == 10 and c["p_value"] == 0.002
+    assert paired_comparison([True], [True])["p_value"] is None
+
+
+def test_metadata_is_optional():
+    t = Task.from_dict({"task_id": "t", "kind": "math", "prompt": "p", "verifier": {"type": "none"}})
+    assert t.category == "" and t.difficulty == ""

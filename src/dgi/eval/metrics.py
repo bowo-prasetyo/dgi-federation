@@ -15,6 +15,7 @@ from typing import Any
 from ..tasks import Task
 from ..verification import answers_equivalent
 from ..verification.code_pytest import run_tests
+from ..verification.math_sympy import UnsafeExpression, has_form, safe_parse
 
 
 class Scorer:
@@ -41,6 +42,13 @@ class Scorer:
         if task.kind == "general":
             accepted = ref.get("accepted_answers") or [ref.get("answer", "")]
             return any(answers_equivalent(task, answer, a) for a in accepted)
+        form = task.verifier.get("form")
+        if form:
+            try:
+                if not has_form(safe_parse(answer), form):
+                    return False
+            except UnsafeExpression:
+                return False
         return bool(answers_equivalent(task, answer, ref["answer"]))
 
 
@@ -90,3 +98,21 @@ def error_correlation(pairs: list[tuple[bool, bool]]) -> float | None:
     if denom == 0:
         return None
     return round((n11 * n00 - n10 * n01) / denom, 4)
+
+
+def paired_comparison(a: list[bool | None], b: list[bool | None]) -> dict[str, Any]:
+    """Compare two arms task by task (abstaining or unscored counts as not correct).
+
+    Only tasks where exactly one arm is correct carry information. The p-value
+    is the exact two-sided McNemar (sign) test on those tasks: the chance of a
+    split at least this uneven if neither arm were better.
+    """
+    only_a = sum(1 for x, y in zip(a, b) if x is True and y is not True)
+    only_b = sum(1 for x, y in zip(a, b) if y is True and x is not True)
+    n = only_a + only_b
+    p = None
+    if n:
+        k = min(only_a, only_b)
+        p = min(1.0, 2 * sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n)
+        p = round(p, 4)
+    return {"only_first_correct": only_a, "only_second_correct": only_b, "p_value": p}

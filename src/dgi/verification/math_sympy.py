@@ -26,6 +26,8 @@ _FUNCTIONS = {
     "sin": sympy.sin, "cos": sympy.cos, "tan": sympy.tan, "exp": sympy.exp, "log": sympy.log,
     "ln": sympy.log, "sqrt": sympy.sqrt, "asin": sympy.asin, "acos": sympy.acos, "atan": sympy.atan,
     "sinh": sympy.sinh, "cosh": sympy.cosh, "tanh": sympy.tanh, "Abs": sympy.Abs, "abs": sympy.Abs,
+    # Common alternative spellings, so a correct answer is not failed for notation.
+    "arcsin": sympy.asin, "arccos": sympy.acos, "arctan": sympy.atan,
 }
 _CONSTANTS = {"pi": sympy.pi, "E": sympy.E, "I": sympy.I, "oo": sympy.oo}
 _SYMBOLS = {name: sympy.Symbol(name) for name in ("x", "y", "z", "t", "n", "a", "b", "c", "C")}
@@ -70,6 +72,31 @@ def _is_zero(expr) -> bool:
         return False
 
 
+def _drop_log_abs(expr):
+    """Rewrite log(|u|) as log(u).
+
+    Both have derivative u'/u, so for antiderivatives they are interchangeable.
+    SymPy treats symbols as complex and cannot simplify d/dx log(|u|) on its
+    own, which would fail the common and correct answer ``log(abs(x))``.
+    """
+    return expr.replace(lambda e: isinstance(e, sympy.log) and isinstance(e.args[0], sympy.Abs),
+                        lambda e: sympy.log(e.args[0].args[0]))
+
+
+FORMS = ("expanded",)
+
+
+def has_form(expr, form: str) -> bool:
+    """Whether a parsed answer is written in the requested form.
+
+    ``expanded``: no products of sums or powers of sums left (so restating
+    the question, e.g. ``(x + 1)**3`` for "expand (x + 1)**3", does not pass).
+    """
+    if form == "expanded":
+        return sympy.expand(expr) == expr
+    raise ValueError(f"unknown form {form!r}")
+
+
 def _as_list(value) -> list:
     if isinstance(value, (list, tuple, sympy.Tuple)):
         return list(value)
@@ -87,7 +114,7 @@ def check_antiderivative(answer: str, integrand: str, variable: str = "x") -> Ch
     except UnsafeExpression as e:
         return CheckResult("failed", method, f"unparseable answer: {e}", complete=True)
     x = _SYMBOLS.get(variable) or sympy.Symbol(variable)
-    ok = _is_zero(sympy.diff(F, x) - f)
+    ok = _is_zero(sympy.diff(_drop_log_abs(F), x) - f)
     return CheckResult("passed" if ok else "failed", method,
                        "d/dx(answer) equals integrand" if ok else "d/dx(answer) differs from integrand", complete=True)
 
@@ -114,12 +141,14 @@ def check_roots(answer: str, equation: str, variable: str = "x") -> CheckResult:
     return CheckResult("passed", method, "all candidates are roots and the set is complete", complete=True)
 
 
-def check_equivalent(answer: str, expression: str) -> CheckResult:
+def check_equivalent(answer: str, expression: str, form: str | None = None) -> CheckResult:
     method = "sympy:symbolic-equivalence"
     try:
         a, e = safe_parse(answer), safe_parse(expression)
     except UnsafeExpression as err:
         return CheckResult("failed", method, f"unparseable answer: {err}", complete=True)
+    if form and not has_form(a, form):
+        return CheckResult("failed", method, f"answer is not in {form} form", complete=True)
     ok = _is_zero(a - e)
     return CheckResult("passed" if ok else "failed", method,
                        "answer is symbolically equivalent" if ok else "answer is not equivalent", complete=True)
@@ -137,6 +166,8 @@ def answers_equivalent(a: str, b: str, *, up_to_constant: bool = False, as_set: 
     if as_set:
         la, lb = _as_list(ea), _as_list(eb)
         return all(any(_is_zero(p - q) for q in lb) for p in la) and all(any(_is_zero(p - q) for p in la) for q in lb)
+    if up_to_constant:
+        ea, eb = _drop_log_abs(ea), _drop_log_abs(eb)
     diff = ea - eb
     if up_to_constant:
         x = _SYMBOLS.get(variable) or sympy.Symbol(variable)
