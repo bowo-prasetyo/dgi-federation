@@ -96,7 +96,16 @@ Safety notes:
 
 - **Keys:** Ed25519. Signatures are domain-separated by protocol version, network id and purpose, so a signature cannot be replayed across networks or across operation types (spec §8.10, §13.8).
 - **Canonical form:** sorted keys, compact separators, UTF-8, **no floats** (integer units, spec §8.8).
-- **Provenance ids:** the content hash of the model or runtime record, so a material change produces a new id (spec §5.7). The registry rejects a restart whose provenance differs from the registration.
+- **Provenance ids:** the content hash of the model or runtime record, so a material change produces a new id (spec §5.7). The records describe what a node **actually runs**, not only which model it names. The same weights behind the prompt "Always agree with the previous research" are a different agent, and get a different id. Fields are of two kinds:
+
+  | Record | Declared in the node config | Derived by the software (cannot be set in config) |
+  |---|---|---|
+  | model | model id, family, provider, version, architecture, ancestors, lineage status, weights hash | `system_prompt_hash` (the system prompt texts and the source of the prompt templates), `prompt_template_version`, `inference_config_hash` (sampling, token limits, JSON mode, effort, fallbacks, endpoint, provider type, SDK version), `provider_sdk` |
+  | runtime | runtime id, container image digest, sandbox label | DGI version, `software_hash` (every `.py` and schema file in the package), dependency versions (Python, cryptography, jsonschema, SymPy, pytest), verification policy (code execution on or off, resource limits) |
+
+  Derived values are read from the provider object that will serve requests, at start-up. Editing a prompt constant, or changing a setting, changes the id without anyone remembering to bump a version. Settings that only affect availability (timeouts) and credentials (the API key and the name of its variable) are left out; under §5.7 they are routine. Sampling left unset is recorded as `server_default`. That is honest, but the server's default can change with a server or model update, so comparable runs should set it.
+- **Provenance versions:** a node whose provenance differs from its registered version is refused at start-up, with the changed fields listed. With `--accept-provenance-change`, the operator signs an `updateProvenance` entry: the new records, the previous ids, an incrementing `provenance_version` and the list of changed fields, which the registry recomputes and checks. Checkpoints are validated against the version current at their position in the log, so earlier checkpoints stay valid on replay and a node cannot sign under provenance it no longer declares. The authorization epoch is bumped, because capabilities may depend on the changed properties. Evaluation progress files are fingerprinted with the provenance ids, so results from different setups are never merged into one report.
+- **Limit: self-reported.** A dishonest operator can publish the hashes of a setup it does not run. Hashes make honest changes visible and lies detectable by audit (rerun the declared setup and compare); they do not prevent them. Enforcement needs remote attestation or spot-check reproduction (see §7).
 - **Registry** (`registry.py`): an append-only JSONL log. Each entry commits to the previous entry's hash. Loading replays and re-validates every entry. It implements:
   - `registerNode` (operator signature plus node proof-of-possession; an operator id is bound to its first key) and `activateNode`;
   - `recordCheckpoint`, with the rules of spec §8.14: no self-reference, parents must already exist (which rules out cycles and future references), same workflow, parent sequence lower than child, every participant signs exactly once, signers must be Active, participant provenance must match registration, signer sequences strictly increase, authorization epoch and height may not be in the future;
@@ -111,6 +120,7 @@ Safety notes:
 | Capability enforcement, gateways, revocation, quotas | 3–4 | The capability **schema** exists (`schemas/capability_grant.schema.json`), including `consistency_class`. |
 | Suspension, reinstatement, exit, key rotation | 2 | |
 | Network transport and discovery | 3 | |
+| Provenance attestation (proving a node runs the setup it declares) | 4+ | Phase 1 provenance is self-reported; see §6. |
 | Artifact replication and availability challenges | 4 | Integrity is checked on every read; availability is only "present in the local store". |
 | Governance, Presidium, economics | 5–6 | |
 

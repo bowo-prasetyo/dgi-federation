@@ -46,6 +46,12 @@ class MockProvider(ModelProvider):
         self.correlation = correlation / PER_MILLE
         self.review_skill = review_skill / PER_MILLE
         self.seed = seed
+        self._rates = {"error_rate": error_rate, "correlation": correlation, "review_skill": review_skill}
+
+    def describe(self) -> dict[str, Any]:
+        base = super().describe()
+        return {"prompts": None, "inference": {**base["inference"], "provider_type": "mock", "family": self.family,
+                                               "seed": self.seed, **self._rates, "sdk": "none"}}
 
     def _answer(self, task: Task, salt: str) -> str:
         fixtures = task.mock

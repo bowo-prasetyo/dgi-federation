@@ -9,6 +9,10 @@ def _pct(v: float | None) -> str:
     return "n/a" if v is None else f"{v * 100:.1f}%"
 
 
+def _short(h: str) -> str:
+    return h.split(":", 1)[-1][:12]
+
+
 def _num(v: Any) -> str:
     return "n/a" if v is None else str(v)
 
@@ -22,9 +26,17 @@ def to_markdown(report: dict[str, Any]) -> str:
     if prog and not prog["complete"]:
         lines += [f"> **Partial run: {prog['tasks_done']} of {prog['tasks_total']} tasks.** "
                   "Run the same command again to continue.", ""]
-    lines += ["## Nodes", "", "| Role | Node | Operator | Model | Family | Provider |", "|---|---|---|---|---|---|"]
+    lines += ["## Nodes", "", "| Role | Node | Operator | Model | Family | Provider | Provenance (model / runtime) |",
+              "|---|---|---|---|---|---|---|"]
     for role, n in sorted(report["nodes"].items()):
-        lines.append(f"| {role} | {n['node_id']} | {n['operator_id']} | {n['model_id']} | {n['family']} | {n['provider']} |")
+        prov = "n/a"
+        if "model_provenance_id" in n:
+            prov = (f"v{n['provenance_version']}: `{_short(n['model_provenance_id'])}` / "
+                    f"`{_short(n['runtime_provenance_id'])}`")
+        lines.append(f"| {role} | {n['node_id']} | {n['operator_id']} | {n['model_id']} | {n['family']} | "
+                     f"{n['provider']} | {prov} |")
+    lines += ["", "Provenance ids cover the declared model record and what actually ran: system prompts, "
+              "inference settings, endpoint, DGI source, dependency versions and verification policy."]
     lines += ["", "## Arms", "",
               "| Arm | Accuracy | Precision (correct / accepted) | Coverage | Wrong but accepted | Abstained "
               "| Model calls (if run alone) |",

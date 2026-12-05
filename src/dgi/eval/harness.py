@@ -99,7 +99,10 @@ def _fingerprint(fed: Federation) -> dict[str, Any]:
     return {
         "network_id": fed.config.network_id,
         "allow_code_execution": fed.config.allow_code_execution,
-        "nodes": sorted([n.spec.role, n.node_id, n.spec.model.model_id] for n in fed.nodes.values()),
+        # Provenance ids cover prompts, inference settings, software and dependencies, so rows
+        # produced under a different setup are never mixed into one report.
+        "nodes": sorted([n.spec.role, n.node_id, n.spec.model.model_id, n.spec.model.provenance_id,
+                         n.spec.runtime.provenance_id] for n in fed.nodes.values()),
     }
 
 
@@ -117,8 +120,9 @@ def _load_progress(path: Path, fingerprint: dict[str, Any]) -> list[dict[str, An
             raise ValueError(f"{path}: line {i + 1} is not valid JSON")
         if i == 0:
             if obj.get("fingerprint") != fingerprint:
-                raise ValueError(f"{path} was written by a different federation config; "
-                                 "use another --out directory or delete the file")
+                raise ValueError(f"{path} was written by a different federation setup (config, prompts, "
+                                 "inference settings, software or dependency versions); results would not be "
+                                 "comparable. Use another --out directory.")
             continue
         rows.append(obj)
     return rows
@@ -255,7 +259,10 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         "network_id": fed.config.network_id,
         "nodes": {
             n.spec.role: {"node_id": n.node_id, "operator_id": n.spec.operator_id, "model_id": n.spec.model.model_id,
-                          "family": n.spec.model.family, "provider": n.spec.model.provider}
+                          "family": n.spec.model.family, "provider": n.spec.model.provider,
+                          "model_provenance_id": n.spec.model.provenance_id,
+                          "runtime_provenance_id": n.spec.runtime.provenance_id,
+                          "provenance_version": fed.registry.node(n.node_id).provenance_version}
             for n in fed.nodes.values()
         },
         "uses_mock_provider": any(n.spec.model.provider == "mock" for n in fed.nodes.values()),

@@ -20,28 +20,59 @@ from .base import PromptedProvider, ProviderError
 
 class OpenAICompatibleProvider(PromptedProvider):
     def __init__(self, model_id: str, *, base_url: str, api_key_env: str | None = None,
-                 max_tokens: int = 4096, timeout: int = 600, json_mode: bool = False) -> None:
+                 max_tokens: int = 4096, timeout: int = 600, json_mode: bool = False,
+                 temperature: str | None = None, top_p: str | None = None, seed: int | None = None) -> None:
         """``max_tokens`` must leave room for any thinking a reasoning model does.
 
         ``json_mode`` asks the server to constrain the reply to a JSON object
         (``response_format``). Many local servers support it; it can conflict
         with a model's thinking output, so it is off by default.
+
+        ``temperature``, ``top_p`` and ``seed`` are sent only when set;
+        otherwise the server's defaults apply, which can change when the
+        server or model is updated, so set them for comparable runs.
+        Decimal values are given as strings (e.g. "0.6") so provenance can
+        record them exactly.
         """
+        for name, value in (("temperature", temperature), ("top_p", top_p)):
+            if value is not None:
+                float(value)  # must parse as a number
         self.model_id = model_id
         self.base_url = base_url.rstrip("/")
         self.api_key_env = api_key_env
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.json_mode = json_mode
+        self.temperature = None if temperature is None else str(temperature)
+        self.top_p = None if top_p is None else str(top_p)
+        self.seed = seed
+
+    def inference_settings(self) -> dict[str, Any]:
+        unset = "server_default"
+        return {
+            "provider_type": "openai_compatible",
+            "endpoint": self.base_url,
+            "max_tokens": self.max_tokens,
+            "json_mode": self.json_mode,
+            "sampling": {"temperature": self.temperature or unset, "top_p": self.top_p or unset,
+                         "seed": self.seed if self.seed is not None else unset},
+            "sdk": "urllib (stdlib)",
+        }
 
     def _complete(self, system: str, user: str) -> tuple[str, str]:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model_id,
             "max_tokens": self.max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
         if self.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if self.temperature is not None:
+            payload["temperature"] = float(self.temperature)
+        if self.top_p is not None:
+            payload["top_p"] = float(self.top_p)
+        if self.seed is not None:
+            payload["seed"] = self.seed
         headers = {"Content-Type": "application/json"}
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)

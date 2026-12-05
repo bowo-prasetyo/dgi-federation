@@ -12,8 +12,13 @@ replace it behind the same interface:
   (spec §8.10);
 * the checkpoint validation rules of spec §8.14.
 
-Lifecycle subset implemented: ``registerNode`` and ``activateNode``.
-Everything else in §8.5 arrives with the Phase 2 chain.
+Lifecycle subset implemented: ``registerNode``, ``activateNode`` and
+``updateProvenance`` (a material change creates a new provenance version,
+spec §5.7). Everything else in §8.5 arrives with the Phase 2 chain.
+
+Checkpoints are validated against the provenance version current at their
+position in the log, so checkpoints recorded before an update stay valid on
+replay, and a node cannot sign under provenance it no longer declares.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ from typing import Any
 from . import schemas
 from .canonical import hash_value
 from .keys import KeyPair, verify
-from .provenance import NodeSpec
+from .provenance import NodeSpec, provenance_differences
 
 GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
@@ -47,6 +52,9 @@ class NodeRecord:
     runtime: dict[str, Any]
     runtime_provenance_id: str
     infrastructure: list[str]
+    provenance_version: int = 1
+    # One entry per version: {"version", "height", "model_provenance_id", "runtime_provenance_id", "changed_fields"}
+    provenance_history: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -89,6 +97,28 @@ def build_registration(network_id: str, spec: NodeSpec, operator_key: KeyPair, n
 def build_activation(network_id: str, node_id: str, operator_key: KeyPair) -> dict[str, Any]:
     body = {"network_id": network_id, "node_id": node_id}
     return {"operation": "activateNode", "body": body, "operator_signature": operator_key.sign(network_id, "activateNode", body)}
+
+
+def build_provenance_update(network_id: str, spec: NodeSpec, operator_key: KeyPair,
+                            current: "NodeRecord") -> dict[str, Any]:
+    """Operator-signed record that a node now runs under new provenance."""
+    model, runtime = spec.model.to_dict(), spec.runtime.to_dict()
+    changed = provenance_differences(current.model, model, "model") + \
+        provenance_differences(current.runtime, runtime, "runtime")
+    body = {
+        "changed_fields": changed,
+        "model": model,
+        "model_provenance_id": spec.model.provenance_id,
+        "network_id": network_id,
+        "node_id": spec.node_id,
+        "previous_model_provenance_id": current.model_provenance_id,
+        "previous_runtime_provenance_id": current.runtime_provenance_id,
+        "provenance_version": current.provenance_version + 1,
+        "runtime": runtime,
+        "runtime_provenance_id": spec.runtime.provenance_id,
+    }
+    return {"operation": "updateProvenance", "body": body,
+            "operator_signature": operator_key.sign(network_id, "updateProvenance", body)}
 
 
 def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
@@ -142,6 +172,9 @@ class LocalRegistry:
     def activate_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("activateNode", payload)
 
+    def update_provenance(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("updateProvenance", payload)
+
     def record_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
         return self._append("recordCheckpoint", checkpoint)
 
@@ -188,6 +221,7 @@ class LocalRegistry:
         handler = {
             "registerNode": self._validate_register,
             "activateNode": self._validate_activate,
+            "updateProvenance": self._validate_provenance_update,
             "recordCheckpoint": self._validate_checkpoint,
         }.get(operation)
         if handler is None:
@@ -239,6 +273,10 @@ class LocalRegistry:
                 runtime=body["runtime"],
                 runtime_provenance_id=body["runtime_provenance_id"],
                 infrastructure=list(body["infrastructure"]),
+                provenance_history=[{"version": 1, "height": self.state.height + 1,
+                                     "model_provenance_id": body["model_provenance_id"],
+                                     "runtime_provenance_id": body["runtime_provenance_id"],
+                                     "changed_fields": []}],
             )
             self.state.authorization_epoch += 1
 
@@ -257,6 +295,49 @@ class LocalRegistry:
 
         def commit() -> None:
             rec.status = "Active"
+            self.state.authorization_epoch += 1
+
+        return commit
+
+    def _validate_provenance_update(self, payload: dict[str, Any]):
+        try:
+            schemas.validate("provenance_update", payload)
+        except schemas.SchemaError as e:
+            raise RegistryError(str(e)) from e
+        body = payload["body"]
+        if body["network_id"] != self.network_id:
+            raise RegistryError("provenance update for a different network")
+        rec = self.node(body["node_id"])
+        if not verify(self.state.operators[rec.operator_id], self.network_id, "updateProvenance", body,
+                      payload["operator_signature"]):
+            raise RegistryError("invalid operator signature on provenance update")
+        if (body["previous_model_provenance_id"], body["previous_runtime_provenance_id"]) != \
+                (rec.model_provenance_id, rec.runtime_provenance_id):
+            raise RegistryError("provenance update does not start from the node's current provenance")
+        if body["provenance_version"] != rec.provenance_version + 1:
+            raise RegistryError(f"provenance_version must be {rec.provenance_version + 1}")
+        if hash_value(body["model"]) != body["model_provenance_id"]:
+            raise RegistryError("model_provenance_id does not match model record")
+        if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
+            raise RegistryError("runtime_provenance_id does not match runtime record")
+        if (body["model_provenance_id"], body["runtime_provenance_id"]) == \
+                (rec.model_provenance_id, rec.runtime_provenance_id):
+            raise RegistryError("provenance update changes nothing")
+        expected = provenance_differences(rec.model, body["model"], "model") + \
+            provenance_differences(rec.runtime, body["runtime"], "runtime")
+        if sorted(body["changed_fields"]) != sorted(expected):
+            raise RegistryError("changed_fields does not match the actual differences")
+
+        def commit() -> None:
+            rec.model, rec.model_provenance_id = body["model"], body["model_provenance_id"]
+            rec.runtime, rec.runtime_provenance_id = body["runtime"], body["runtime_provenance_id"]
+            rec.provenance_version = body["provenance_version"]
+            rec.provenance_history.append({"version": rec.provenance_version, "height": self.state.height + 1,
+                                           "model_provenance_id": rec.model_provenance_id,
+                                           "runtime_provenance_id": rec.runtime_provenance_id,
+                                           "changed_fields": list(body["changed_fields"])})
+            # Capabilities may depend on the changed properties (spec §5.7): bump the epoch so
+            # authorizations taken before the change are distinguishable from those after it.
             self.state.authorization_epoch += 1
 
         return commit
@@ -299,7 +380,8 @@ class LocalRegistry:
             if rec is None or rec.status != "Active":
                 raise RegistryError(f"participant {p['node_id']} is not an Active node")
             if p["model_provenance_id"] != rec.model_provenance_id or p["runtime_provenance_id"] != rec.runtime_provenance_id:
-                raise RegistryError(f"participant {p['node_id']} provenance differs from registration")
+                raise RegistryError(f"participant {p['node_id']} provenance differs from its current "
+                                    f"registered version (v{rec.provenance_version})")
 
         signers = [s["signer"] for s in cp["signatures"]]
         if sorted(signers) != sorted(participant_ids):

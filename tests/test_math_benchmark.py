@@ -107,7 +107,7 @@ def test_progress_from_a_different_config_is_refused(tmp_path, bench):
     path = tmp_path / "progress.jsonl"
     run_eval(_fed(tasks), tasks, progress_path=path, max_tasks=1)
     other = build_federation(load_config(ROOT / "configs/correlated-mock.toml"), tasks)
-    with pytest.raises(ValueError, match="different federation config"):
+    with pytest.raises(ValueError, match="different federation setup"):
         run_eval(other, tasks, progress_path=path)
 
 

@@ -9,7 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "verification_record")
+SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record")
 
 
 class SchemaError(ValueError):
