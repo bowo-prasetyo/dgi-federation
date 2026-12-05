@@ -2,7 +2,7 @@ from pathlib import Path
 
 from dgi.cli import main
 from dgi.config import build_federation, load_config
-from dgi.diversity import describe
+from dgi.diversity import describe, independence, pair_relationships
 from dgi.eval import ARMS, run_eval, to_markdown
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +31,9 @@ def test_correlated_federation_is_flagged_and_measured(tasks):
     phi_c = correlated["error_correlation"]["hypothesis_vs_derivation"]
     assert phi_c > phi_d
 
+    assert "reproduced" in diverse["federation_status_counts"]
+    assert "reproduced" not in correlated["federation_status_counts"]
+
     info = describe(corr_fed.registry.state.nodes.values())
     ac = next(p for p in info["pairs"] if {p["a"], p["b"]} == {"node-a", "node-c"})
     assert ac["same_operator"] and ac["same_model_family"] and ac["shared_known_ancestors"]
@@ -56,3 +59,23 @@ def test_cli_roundtrip(tmp_path, capsys):
     out = tmp_path / "out"
     assert main(["eval", "--config", cfg, "--tasks", bench, "--out", str(out)]) == 0
     assert (out / "report.json").exists() and (out / "report.md").exists()
+
+
+def test_independence_gate(mock_config, tasks):
+    nodes = build_federation(mock_config, tasks).registry.state.nodes
+    gate = independence(pair_relationships(nodes["node-a"], nodes["node-c"]))
+    assert gate == {"a": "node-a", "b": "node-c", "established": True, "reasons": []}
+
+    corr = build_federation(load_config(ROOT / "configs/correlated-mock.toml"), tasks).registry.state.nodes
+    gate = independence(pair_relationships(corr["node-a"], corr["node-c"]))
+    assert gate["established"] is False
+    assert gate["reasons"] == ["same operator", "same model family",
+                               "shared ancestry: alpha-base, mock-alpha-large", "lineage not fully declared"]
+
+
+def test_shared_hosting_alone_does_not_block_independence(mock_config, tasks):
+    """All mock nodes share 'host:local' and the 'mock' provider; that is recorded but is not shared reasoning."""
+    nodes = build_federation(mock_config, tasks).registry.state.nodes
+    pair = pair_relationships(nodes["node-a"], nodes["node-b"])
+    assert pair["shared_infrastructure"] == ["host:local"] and pair["same_provider"]
+    assert independence(pair)["established"] is True

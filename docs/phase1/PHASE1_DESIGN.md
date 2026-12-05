@@ -52,7 +52,8 @@ Each artifact is signed only by the node that produced it. A signature means "th
 
 | Hypothesis check | Derivation check | Status | Accepted answer |
 |---|---|---|---|
-| passed | passed | `reproduced` | hypothesis |
+| passed | passed, nodes established as independent | `reproduced` | hypothesis |
+| passed | passed, independence **not** established | `supported` | hypothesis |
 | passed | not passed | `supported` | hypothesis |
 | failed | passed | `refuted` | derivation (flagged as not reviewed) |
 | failed | not passed | `refuted` | none |
@@ -62,6 +63,7 @@ Each artifact is signed only by the node that produced it. A signature means "th
 Rules that always hold:
 
 - **Model agreement never yields `supported`** (spec §1.3 "no consensus-as-truth"). Agreement without an objective check gives `inconclusive`, with that limitation stated.
+- **`reproduced` means independently reproduced** (spec §4.3, §4.4). It requires the hypothesis node and the derivation node to be *established* as independent from their registered records: different operators, different model families, no shared known ancestry, and fully declared lineage on both sides. Otherwise the status is `supported` and the reasons are listed. The verified answer is still accepted; only the strength of the claim changes. This is a yes/no gate with stated reasons, not a score (spec §4.6). Shared hosting or a shared provider is recorded but does not block it, because it is an availability risk rather than evidence of shared reasoning.
 - Reviewer disagreement with the objective result is kept in `dissent`. It is never discarded.
 - Partial-coverage checks (visible tests) are disclosed in `limitations`.
 - A provider error, or a reply served by a different model than the registered one (for example a provider-side fallback), is recorded as a limitation.
@@ -76,6 +78,8 @@ Rules that always hold:
 | `sympy_equivalent` | symbolic difference simplifies to zero | complete |
 | `pytest` | run visible tests against the candidate module | **partial** (hidden tests used for scoring only) |
 | `none` | none; general-reasoning tasks | n/a |
+
+Code checks are the slow step (each starts a fresh interpreter), and the same answer is often checked more than once. Their results are cached per process, keyed on the solution, the tests and the resource limits. `error` results are never cached because they may be transient.
 
 Safety notes:
 

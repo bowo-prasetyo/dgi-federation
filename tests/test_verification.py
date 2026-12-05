@@ -1,6 +1,7 @@
 import pytest
 
 from dgi.verification import answers_equivalent, check
+from dgi.verification.base import CheckResult
 from dgi.verification.math_sympy import UnsafeExpression, safe_parse
 
 
@@ -83,3 +84,63 @@ def test_agreement_is_not_verification(task_map):
     t = task_map["general-001"]
     assert answers_equivalent(t, "Venus", "venus.") is True
     assert check(t, "Venus", allow_code_execution=True).outcome == "not_applicable"
+
+
+# ---------------------------------------------------------------------------
+# Code-check cache
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fresh_cache():
+    import dgi.verification.code_pytest as cp
+
+    cp.clear_cache()
+    yield cp
+    cp.clear_cache()
+
+
+def test_identical_code_checks_run_once(fresh_cache, task_map, monkeypatch):
+    cp = fresh_cache
+    t = task_map["code-002"]
+    runs = []
+    real = cp._execute
+    monkeypatch.setattr(cp, "_execute", lambda *a: runs.append(a) or real(*a))
+
+    first = check(t, t.mock["correct"], allow_code_execution=True)
+    second = check(t, t.mock["correct"], allow_code_execution=True)
+    assert first == second and first.outcome == "passed"
+    assert len(runs) == 1
+    assert (cp.cache_stats().hits, cp.cache_stats().misses) == (1, 1)
+
+    check(t, t.mock["distractors"][0], allow_code_execution=True)  # different answer: runs
+    cp.run_tests(t.mock["correct"], t.reference["hidden_tests"], label="hidden")  # different tests: runs
+    assert len(runs) == 3
+
+
+def test_cache_key_includes_limits(fresh_cache, task_map, monkeypatch):
+    cp = fresh_cache
+    t = task_map["code-002"]
+    runs = []
+    monkeypatch.setattr(cp, "_execute", lambda *a: runs.append(a) or CheckResult("passed", "m", "1 passed"))
+    cp.run_tests(t.mock["correct"], t.verifier["tests"])
+    monkeypatch.setattr(cp, "TIMEOUT_SECONDS", 5)
+    cp.run_tests(t.mock["correct"], t.verifier["tests"])
+    assert len(runs) == 2 and runs[1][4] == 5
+
+
+def test_error_results_are_not_cached(fresh_cache, monkeypatch):
+    cp = fresh_cache
+    results = iter([CheckResult("error", "m", "pytest exited with 4"), CheckResult("passed", "m", "1 passed")])
+    monkeypatch.setattr(cp, "_execute", lambda *a: next(results))
+    assert cp.run_tests("x = 1", "def test(): pass").outcome == "error"
+    assert cp.run_tests("x = 1", "def test(): pass").outcome == "passed"  # retried, not served from cache
+    assert cp.cache_stats().size == 1
+
+
+def test_cache_is_bounded(fresh_cache, monkeypatch):
+    cp = fresh_cache
+    monkeypatch.setattr(cp, "CACHE_SIZE", 2)
+    monkeypatch.setattr(cp, "_execute", lambda *a: CheckResult("passed", "m", ""))
+    for i in range(5):
+        cp.run_tests(f"x = {i}", "def test(): pass")
+    assert cp.cache_stats().size == 2

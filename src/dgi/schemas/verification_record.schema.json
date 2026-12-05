@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": [
     "task_id", "status", "accepted_answer", "accepted_from", "objective_checks",
-    "review", "derivation_agrees", "dissent", "diversity", "limitations", "method_reference"
+    "review", "derivation_agrees", "dissent", "diversity", "independence", "limitations", "method_reference"
   ],
   "properties": {
     "task_id": {"type": "string"},
@@ -47,6 +47,25 @@
           "items": {
             "type": "object",
             "required": ["a", "b", "same_operator", "same_model_family", "same_provider", "shared_known_ancestors", "lineage_unknown", "shared_infrastructure"]
+          }
+        }
+      }
+    },
+    "independence": {
+      "description": "Yes/no gate with reasons, not a score. 'reproduced' requires hypothesis_vs_derivation.established.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hypothesis_vs_derivation"],
+      "properties": {
+        "hypothesis_vs_derivation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["a", "b", "established", "reasons"],
+          "properties": {
+            "a": {"type": "string"},
+            "b": {"type": "string"},
+            "established": {"type": "boolean"},
+            "reasons": {"type": "array", "items": {"type": "string"}}
           }
         }
       }

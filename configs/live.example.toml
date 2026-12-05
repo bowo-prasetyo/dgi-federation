@@ -9,6 +9,12 @@
 #     environment variable named in api_key_env (omit it for local servers).
 #
 # Real model calls cost money. The smoke benchmark makes about 6 calls per task.
+#
+# A result is only marked "reproduced" when node-a and node-c are established
+# as independent: different operators and model families, no shared known
+# ancestry, and lineage_status = "declared" on both. With lineage "unknown"
+# (as below), matching verified answers are recorded as "supported", with the
+# reason listed. Declare lineage only where it is actually known.
 
 network_id = "dgi-local-live"
 deterministic_keys = false
