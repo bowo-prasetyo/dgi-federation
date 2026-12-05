@@ -25,7 +25,7 @@ def check(task: Task, answer: str | None, *, allow_code_execution: bool) -> Chec
     if vtype == "sympy_roots":
         return math_sympy.check_roots(answer, v["equation"], v.get("variable", "x"))
     if vtype == "sympy_equivalent":
-        return math_sympy.check_equivalent(answer, v["expression"])
+        return math_sympy.check_equivalent(answer, v["expression"], v.get("form"))
     if vtype == "pytest":
         if not allow_code_execution:
             return CheckResult("skipped", "pytest:visible-tests", "code execution disabled by configuration")

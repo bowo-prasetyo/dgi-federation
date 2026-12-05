@@ -11,18 +11,25 @@ of *model diversity*:
 
 If ``federation`` does not beat ``verified_best_of_3``, model diversity added
 nothing on this task set, whatever the absolute numbers look like.
+
+Long runs (real models on a free GPU) can be cut off. With ``progress_path``,
+each finished task is appended to a JSONL file and skipped on the next run, so
+the evaluation resumes where it stopped; ``max_tasks`` bounds one session.
 """
 
 from __future__ import annotations
 
+import json
+import os
 from collections import Counter
+from pathlib import Path
 from typing import Any, Callable
 
 from ..config import Federation
 from ..providers import ModelProvider, ProviderError
 from ..tasks import Task
 from ..verification import answers_equivalent, check
-from .metrics import ArmOutcome, Scorer, error_correlation, summarize
+from .metrics import ArmOutcome, Scorer, error_correlation, paired_comparison, summarize
 
 ARMS = ("single", "self_consistency_3", "verified_best_of_3", "federation")
 
@@ -51,75 +58,155 @@ def _majority(task: Task, answers: list[str | None]) -> str | None:
     return max(clusters, key=len)[0]  # ties resolve to the earliest cluster
 
 
-def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+GROUP_ARMS = ("single", "verified_best_of_3", "federation")
+
+
+def _fingerprint(fed: Federation) -> dict[str, Any]:
+    """What a resumed run must share with the earlier one for rows to be comparable."""
+    return {
+        "network_id": fed.config.network_id,
+        "allow_code_execution": fed.config.allow_code_execution,
+        "nodes": sorted([n.spec.role, n.node_id, n.spec.model.model_id] for n in fed.nodes.values()),
+    }
+
+
+def _load_progress(path: Path, fingerprint: dict[str, Any]) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    rows: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            if i == len(lines) - 1:
+                break  # a write cut off by a disconnect; that task is simply redone
+            raise ValueError(f"{path}: line {i + 1} is not valid JSON")
+        if i == 0:
+            if obj.get("fingerprint") != fingerprint:
+                raise ValueError(f"{path} was written by a different federation config; "
+                                 "use another --out directory or delete the file")
+            continue
+        rows.append(obj)
+    return rows
+
+
+def _append(path: Path, obj: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, allow: bool) -> dict[str, Any]:
+    samples = [_sample(base, task, i) for i in range(3)]
+    arms: dict[str, tuple[str | None, bool | None, int]] = {}
+
+    arms["single"] = (samples[0], scorer.is_correct(task, samples[0]), 1)
+    maj = _majority(task, samples)
+    arms["self_consistency_3"] = (maj, scorer.is_correct(task, maj), 3)
+
+    chosen, used = None, 0
+    for s in samples:
+        used += 1
+        if check(task, s, allow_code_execution=allow).outcome == "passed":
+            chosen = s
+            break
+    arms["verified_best_of_3"] = (chosen, scorer.is_correct(task, chosen) if chosen is not None else None, used)
+
+    result = fed.workflow.run(task)
+    acc = result.accepted_answer
+    arms["federation"] = (acc, scorer.is_correct(task, acc) if acc is not None else None, result.model_calls)
+
+    hyp_ok = scorer.is_correct(task, result.hypothesis_answer)
+    der_ok = scorer.is_correct(task, result.derivation_answer)
+    same_wrong = None
+    if hyp_ok is False and der_ok is False:
+        same_wrong = bool(answers_equivalent(task, result.hypothesis_answer, result.derivation_answer))
+    return {
+        "task_id": task.task_id,
+        "kind": task.kind,
+        "category": task.category or task.kind,
+        "difficulty": task.difficulty,
+        "federation_status": result.status,
+        "workflow_id": result.workflow_id,
+        "review_verdict": result.record["review"]["verdict"],
+        "answers": {arm: arms[arm][0] for arm in ARMS},
+        "correct": {arm: arms[arm][1] for arm in ARMS},
+        "calls": {arm: arms[arm][2] for arm in ARMS},
+        "hypothesis_correct": hyp_ok,
+        "derivation_correct": der_ok,
+        "both_wrong_same_answer": same_wrong,
+        "sample0_correct": scorer.is_correct(task, samples[0]),
+        "sample1_correct": scorer.is_correct(task, samples[1]),
+    }
+
+
+def _outcomes(rows: list[dict[str, Any]], arm: str) -> list[ArmOutcome]:
+    return [ArmOutcome(r["task_id"], r["answers"][arm], r["correct"][arm], r["calls"][arm], {}) for r in rows]
+
+
+def _breakdown(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        if r.get(key):
+            groups.setdefault(r[key], []).append(r)
+    rank = {"easy": 0, "medium": 1, "hard": 2}
+    ordered = sorted(groups.items(), key=lambda kv: (rank.get(kv[0], 3), kv[0]))
+    return {g: {arm: summarize(_outcomes(rs, arm)) for arm in ARMS} for g, rs in ordered}
+
+
+def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], None] | None = None,
+             progress_path: Path | None = None, max_tasks: int | None = None) -> dict[str, Any]:
     allow = fed.config.allow_code_execution
     scorer = Scorer(allow_code_execution=allow)
     base = fed.providers[fed.by_role("hypothesis").node_id]
-    outcomes: dict[str, list[ArmOutcome]] = {arm: [] for arm in ARMS}
-    rows: list[dict[str, Any]] = []
-    fed_pairs: list[tuple[bool, bool]] = []
-    self_pairs: list[tuple[bool, bool]] = []
-    same_wrong = Counter()
     skipped = [t.task_id for t in tasks if t.kind == "code" and not allow]
     tasks = [t for t in tasks if t.task_id not in skipped]
 
+    fingerprint = _fingerprint(fed)
+    wanted = {t.task_id for t in tasks}
+    rows: list[dict[str, Any]] = []
+    if progress_path is not None:
+        rows = [r for r in _load_progress(progress_path, fingerprint) if r["task_id"] in wanted]
+        if not progress_path.exists() or not progress_path.read_text(encoding="utf-8").strip():
+            progress_path.parent.mkdir(parents=True, exist_ok=True)
+            _append(progress_path, {"fingerprint": fingerprint})
+    resumed = len(rows)
+    done = {r["task_id"] for r in rows}
+
+    ran = 0
     for task in tasks:
+        if task.task_id in done:
+            continue
+        if max_tasks is not None and ran >= max_tasks:
+            break
         if progress:
             progress(task.task_id)
-        samples = [_sample(base, task, i) for i in range(3)]
+        row = _run_task(fed, task, scorer, base, allow)
+        rows.append(row)
+        ran += 1
+        if progress_path is not None:
+            _append(progress_path, row)
 
-        single = samples[0]
-        outcomes["single"].append(ArmOutcome(task.task_id, single, scorer.is_correct(task, single), 1, {}))
+    order = {t.task_id: i for i, t in enumerate(tasks)}
+    rows.sort(key=lambda r: order[r["task_id"]])
+    return build_report(fed, rows, skipped=skipped, tasks_total=len(tasks), resumed=resumed)
 
-        maj = _majority(task, samples)
-        outcomes["self_consistency_3"].append(ArmOutcome(task.task_id, maj, scorer.is_correct(task, maj), 3, {}))
 
-        chosen, used = None, 0
-        for s in samples:
-            used += 1
-            if check(task, s, allow_code_execution=allow).outcome == "passed":
-                chosen = s
-                break
-        outcomes["verified_best_of_3"].append(
-            ArmOutcome(task.task_id, chosen, scorer.is_correct(task, chosen) if chosen is not None else None, used, {}))
-
-        result = fed.workflow.run(task)
-        acc = result.accepted_answer
-        outcomes["federation"].append(ArmOutcome(
-            task.task_id, acc, scorer.is_correct(task, acc) if acc is not None else None, result.model_calls,
-            {"status": result.status, "workflow_id": result.workflow_id}))
-
-        # Error correlation between raw (pre-verification) answers.
-        hyp_ok = scorer.is_correct(task, result.hypothesis_answer)
-        der_ok = scorer.is_correct(task, result.derivation_answer)
-        if hyp_ok is not None and der_ok is not None:
-            fed_pairs.append((not hyp_ok, not der_ok))
-            if not hyp_ok and not der_ok:
-                same_wrong["federation_both_wrong"] += 1
-                if answers_equivalent(task, result.hypothesis_answer, result.derivation_answer):
-                    same_wrong["federation_same_wrong_answer"] += 1
-        s0, s1 = scorer.is_correct(task, samples[0]), scorer.is_correct(task, samples[1])
-        if s0 is not None and s1 is not None:
-            self_pairs.append((not s0, not s1))
-
-        rows.append({
-            "task_id": task.task_id,
-            "kind": task.kind,
-            "federation_status": result.status,
-            "workflow_id": result.workflow_id,
-            "review_verdict": result.record["review"]["verdict"],
-            "answers": {arm: outcomes[arm][-1].answer for arm in ARMS},
-            "correct": {arm: outcomes[arm][-1].correct for arm in ARMS},
-            "hypothesis_correct": hyp_ok,
-            "derivation_correct": der_ok,
-        })
-
+def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[str], tasks_total: int,
+                 resumed: int = 0) -> dict[str, Any]:
     fed.registry.verify_log()  # every recorded checkpoint must replay cleanly
+    fed_pairs = [(not r["hypothesis_correct"], not r["derivation_correct"]) for r in rows
+                 if r["hypothesis_correct"] is not None and r["derivation_correct"] is not None]
+    self_pairs = [(not r["sample0_correct"], not r["sample1_correct"]) for r in rows
+                  if r["sample0_correct"] is not None and r["sample1_correct"] is not None]
     status_counts = Counter(r["federation_status"] for r in rows)
     reviewer = Counter()
     for r in rows:
         if r["hypothesis_correct"] is not None:
             reviewer[("wrong" if not r["hypothesis_correct"] else "right") + "_hyp_" + r["review_verdict"]] += 1
+    in_ledger = sum(1 for r in rows if f"{r['workflow_id']}.cp4" in fed.registry.state.checkpoints)
 
     return {
         "network_id": fed.config.network_id,
@@ -130,15 +217,23 @@ def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], No
         },
         "uses_mock_provider": any(n.spec.model.provider == "mock" for n in fed.nodes.values()),
         "skipped_tasks": skipped,
-        "summary": {arm: summarize(outcomes[arm]) for arm in ARMS},
+        "progress": {"tasks_done": len(rows), "tasks_total": tasks_total, "complete": len(rows) == tasks_total,
+                     "resumed_from_earlier_runs": resumed},
+        "summary": {arm: summarize(_outcomes(rows, arm)) for arm in ARMS},
+        "paired": {other: paired_comparison([r["correct"]["federation"] for r in rows],
+                                            [r["correct"][other] for r in rows])
+                   for other in ("verified_best_of_3", "single")},
+        "by_difficulty": _breakdown(rows, "difficulty"),
+        "by_category": _breakdown(rows, "category"),
         "federation_status_counts": dict(sorted(status_counts.items())),
         "error_correlation": {
             "hypothesis_vs_derivation": error_correlation(fed_pairs),
             "single_model_sample0_vs_sample1": error_correlation(self_pairs),
-            "federation_both_wrong": same_wrong["federation_both_wrong"],
-            "federation_same_wrong_answer": same_wrong["federation_same_wrong_answer"],
+            "federation_both_wrong": sum(1 for r in rows if r["both_wrong_same_answer"] is not None),
+            "federation_same_wrong_answer": sum(1 for r in rows if r["both_wrong_same_answer"]),
         },
         "reviewer_behaviour": dict(sorted(reviewer.items())),
-        "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True},
+        "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True,
+                   "workflows_recorded": in_ledger},
         "tasks": rows,
     }

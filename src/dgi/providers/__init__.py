@@ -28,5 +28,9 @@ def build_provider(model_id: str, family: str, cfg: dict[str, Any]) -> ModelProv
     if ptype == "openai_compatible":
         from .openai_compat import OpenAICompatibleProvider
 
-        return OpenAICompatibleProvider(model_id, base_url=cfg["base_url"], api_key_env=cfg.get("api_key_env"))
+        return OpenAICompatibleProvider(
+            model_id, base_url=cfg["base_url"], api_key_env=cfg.get("api_key_env"),
+            max_tokens=int(cfg.get("max_tokens", 4096)), timeout=int(cfg.get("timeout", 600)),
+            json_mode=bool(cfg.get("json_mode", False)),
+        )
     raise ValueError(f"unknown provider type {ptype!r}")

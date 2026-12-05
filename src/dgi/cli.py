@@ -35,7 +35,12 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.config))
     tasks = load_tasks(Path(args.tasks))
     fed = build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None)
-    report = run_eval(fed, tasks, progress=lambda t: print(f"  {t}", file=sys.stderr))
+    progress_path = Path(args.out) / "progress.jsonl" if args.out else None
+    if args.max_tasks is not None and progress_path is None:
+        print("--max-tasks needs --out (progress is saved there between runs)", file=sys.stderr)
+        return 2
+    report = run_eval(fed, tasks, progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
+                      progress_path=progress_path, max_tasks=args.max_tasks)
     md = to_markdown(report)
     if args.out:
         out = Path(args.out)
@@ -77,8 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("eval", help="compare the federation against single-model baselines")
     p.add_argument("--config", required=True)
     p.add_argument("--tasks", required=True)
-    p.add_argument("--out", help="directory for report.json and report.md")
+    p.add_argument("--out", help="directory for report.json, report.md and progress.jsonl; "
+                                 "a run with the same --out resumes where the last one stopped")
     p.add_argument("--state-dir")
+    p.add_argument("--max-tasks", type=int, help="run at most this many new tasks, then write the report")
     p.set_defaults(func=_cmd_eval)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")

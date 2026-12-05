@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .harness import ARMS
+from .harness import ARMS, GROUP_ARMS
 
 
 def _pct(v: float | None) -> str:
@@ -18,6 +18,10 @@ def to_markdown(report: dict[str, Any]) -> str:
     if report["uses_mock_provider"]:
         lines += ["> **Mock providers in use.** These numbers exercise the pipeline and the metrics.",
                   "> They say nothing about how real models perform.", ""]
+    prog = report.get("progress")
+    if prog and not prog["complete"]:
+        lines += [f"> **Partial run: {prog['tasks_done']} of {prog['tasks_total']} tasks.** "
+                  "Run the same command again to continue.", ""]
     lines += ["## Nodes", "", "| Role | Node | Operator | Model | Family | Provider |", "|---|---|---|---|---|---|"]
     for role, n in sorted(report["nodes"].items()):
         lines.append(f"| {role} | {n['node_id']} | {n['operator_id']} | {n['model_id']} | {n['family']} | {n['provider']} |")
@@ -30,6 +34,23 @@ def to_markdown(report: dict[str, Any]) -> str:
                      f"{s['wrong_but_accepted']} | {s['abstained']} | {s['model_calls']} |")
     if report["skipped_tasks"]:
         lines += ["", f"Skipped {len(report['skipped_tasks'])} code task(s): code execution is disabled in this config."]
+    paired = report.get("paired", {})
+    if paired:
+        lines += ["", "## Paired comparison (same tasks)", "",
+                  "Only tasks where exactly one of the two arms is correct carry information. "
+                  "p is the exact two-sided sign test; a large p means the difference could be chance.", "",
+                  "| Federation vs | Only federation correct | Only the other arm correct | p |", "|---|---|---|---|"]
+        for other, c in paired.items():
+            lines.append(f"| {other} | {c['only_first_correct']} | {c['only_second_correct']} | {_num(c['p_value'])} |")
+    for title, key in (("By difficulty", "by_difficulty"), ("By category", "by_category")):
+        groups = report.get(key) or {}
+        if len(groups) < 2:
+            continue
+        lines += ["", f"## {title}", "", "Each cell: correct / wrong but accepted, out of n.", "",
+                  "| Group | n | " + " | ".join(GROUP_ARMS) + " |", "|---|---|" + "---|" * len(GROUP_ARMS)]
+        for g, arms in groups.items():
+            cells = [f"{arms[a]['correct']} / {arms[a]['wrong_but_accepted']}" for a in GROUP_ARMS]
+            lines.append(f"| {g} | {arms[GROUP_ARMS[0]]['tasks']} | " + " | ".join(cells) + " |")
     ec = report["error_correlation"]
     lines += ["", "## Error correlation (raw answers, before verification)", "",
               f"- Hypothesis node vs derivation node (phi): {_num(ec['hypothesis_vs_derivation'])}",
@@ -42,5 +63,11 @@ def to_markdown(report: dict[str, Any]) -> str:
     lines += [f"- {k}: {v}" for k, v in report["reviewer_behaviour"].items()] or ["- none"]
     led = report["ledger"]
     lines += ["", "## Ledger", "", f"- Height: {led['height']}", f"- Head: `{led['head_hash']}`",
-              f"- Replay verified: {led['replay_verified']}", ""]
+              f"- Replay verified: {led['replay_verified']}"]
+    if "workflows_recorded" in led:
+        n = len(report.get("tasks", []))
+        lines.append(f"- Workflows of this report recorded in this ledger: {led['workflows_recorded']} of {n}")
+        if led["workflows_recorded"] < n:
+            lines.append("  (the others were recorded in an earlier ledger, e.g. on a Colab machine that was reset)")
+    lines.append("")
     return "\n".join(lines)

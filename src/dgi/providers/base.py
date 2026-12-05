@@ -84,19 +84,46 @@ def strip_fences(text: str) -> str:
     return m.group(1) if m else text
 
 
-def parse_json_object(text: str) -> dict[str, Any]:
-    """Extract the first JSON object from model text."""
-    text = strip_fences(text.strip())
+_THINK_END = "</think>"
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove a reasoning-model "thinking" preamble (``<think> ... </think>``).
+
+    Models such as Qwen3 and DeepSeek-R1 write their reasoning before the
+    answer. It often contains braces (sets, code), which must not be mistaken
+    for the JSON reply. Some chat templates emit only the closing tag, so
+    everything up to the last ``</think>`` is dropped.
+    """
+    if _THINK_END in text:
+        return text.rsplit(_THINK_END, 1)[1]
+    return text
+
+
+def parse_json_object(text: str, required_keys: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Extract the reply's JSON object from model text.
+
+    Tries each ``{`` in turn and returns the first JSON object that has at
+    least one of ``required_keys`` (any object if none are given). This copes
+    with prose or stray braces before the actual reply.
+    """
+    text = strip_fences(strip_reasoning(text).strip())
+    decoder = json.JSONDecoder()
     start = text.find("{")
     if start < 0:
         raise ProviderError("model reply contained no JSON object")
-    try:
-        obj, _ = json.JSONDecoder().raw_decode(text[start:])
-    except json.JSONDecodeError as e:
-        raise ProviderError(f"model reply was not valid JSON: {e}") from e
-    if not isinstance(obj, dict):
-        raise ProviderError("model reply JSON was not an object")
-    return obj
+    last_error: Exception | None = None
+    while start >= 0:
+        try:
+            obj, _ = decoder.raw_decode(text[start:])
+            if isinstance(obj, dict) and (not required_keys or any(k in obj for k in required_keys)):
+                return obj
+        except json.JSONDecodeError as e:
+            last_error = e
+        start = text.find("{", start + 1)
+    if last_error is not None:
+        raise ProviderError(f"model reply was not valid JSON: {last_error}")
+    raise ProviderError(f"model reply had no JSON object with any of {list(required_keys)}")
 
 
 def normalize_solution(obj: dict[str, Any]) -> dict[str, Any]:
@@ -125,8 +152,8 @@ class PromptedProvider(ModelProvider):
 
     def solve(self, task: Task, *, sample: int = 0) -> dict[str, Any]:
         text, served = self._complete(SOLVE_SYSTEM, solve_prompt(task))
-        return {**normalize_solution(parse_json_object(text)), "served_model": served}
+        return {**normalize_solution(parse_json_object(text, ("answer",))), "served_model": served}
 
     def review(self, task: Task, hypothesis: dict[str, Any]) -> dict[str, Any]:
         text, served = self._complete(REVIEW_SYSTEM, review_prompt(task, hypothesis))
-        return {**normalize_review(parse_json_object(text)), "served_model": served}
+        return {**normalize_review(parse_json_object(text, ("verdict",))), "served_model": served}

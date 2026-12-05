@@ -22,7 +22,9 @@ The spec's Phase 1 criterion ("useful collaborative intelligence with verifiable
 | `verified_best_of_3` | Node A's model, first of up to three samples that passes the objective check, else abstain | ≤ 3 |
 | `federation` | The three-node workflow below | 3 |
 
-Metrics: accuracy, **precision** (correct ÷ accepted), coverage, **wrong-but-accepted** count, and model calls.
+Metrics: accuracy, **precision** (correct ÷ accepted), coverage, **wrong-but-accepted** count, and model calls, overall and by task difficulty and category. The federation is also compared task by task with `verified_best_of_3` and `single`: only tasks where exactly one arm is correct carry information, and an exact two-sided sign test says whether the split could be chance.
+
+Evaluations are resumable. Each finished task is appended to `progress.jsonl` in the output directory, together with a fingerprint of the federation config; a later run with the same config skips finished tasks, and one with a different config is refused, so results from different setups are never mixed.
 
 How to read the result:
 
@@ -75,9 +77,11 @@ Rules that always hold:
 |---|---|---|
 | `sympy_antiderivative` | differentiate the answer, compare with the integrand | complete |
 | `sympy_roots` | substitute each root; compare with `solveset` for completeness | complete |
-| `sympy_equivalent` | symbolic difference simplifies to zero | complete |
+| `sympy_equivalent` | symbolic difference simplifies to zero; with `form = "expanded"` the answer must also be fully expanded | complete |
 | `pytest` | run visible tests against the candidate module | **partial** (hidden tests used for scoring only) |
 | `none` | none; general-reasoning tasks | n/a |
+
+Notation must not decide the result. `log(|u|)` is treated as `log(u)` when checking antiderivatives (both have derivative u'/u; SymPy's complex symbols otherwise reject the correct `log(abs(x))`), and `arctan`, `arcsin`, `arccos` are accepted as spellings.
 
 Code checks are the slow step (each starts a fresh interpreter), and the same answer is often checked more than once. Their results are cached per process, keyed on the solution, the tests and the resource limits. `error` results are never cached because they may be transient.
 
@@ -128,6 +132,7 @@ src/dgi/
   cli.py            dgi run | eval | verify-ledger
 configs/            genesis-mock, correlated-mock, live.example
 benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
+                    math-120.jsonl (120 SymPy-checked tasks) + generate_math.py
 tests/              unit, integration and adversarial tests
 ```
 

@@ -106,3 +106,98 @@ def test_anthropic_provider_without_fallbacks(task_map):
     client, msgs = fake_client(response())
     AnthropicProvider(client=client, fallbacks=False).solve(task_map["math-005"])
     assert "betas" not in msgs.calls[0] and "fallbacks" not in msgs.calls[0]
+
+
+# --- reasoning models (Qwen3, DeepSeek-R1) and OpenAI-compatible options ---
+
+from dgi.providers import build_provider as _build_provider
+from dgi.providers.base import ProviderError as _ProviderError
+from dgi.providers.base import parse_json_object, strip_reasoning
+
+
+def test_think_block_with_braces_is_ignored():
+    text = '<think>The set {1, 2} and {"answer": "wrong"} are drafts.</think>\n{"answer": "x**2", "rationale": "r"}'
+    assert parse_json_object(text, ("answer",))["answer"] == "x**2"
+
+
+def test_closing_think_tag_only():
+    text = 'reasoning {not json} here\n</think>\n\n{"verdict": "accept", "concerns": []}'
+    assert parse_json_object(text, ("verdict",))["verdict"] == "accept"
+
+
+def test_prose_and_stray_braces_before_reply():
+    text = 'Consider {a, b}. Final:\n```json\n{"answer": "3", "rationale": "ok"}\n```'
+    assert parse_json_object(text, ("answer",))["answer"] == "3"
+
+
+def test_object_without_required_key_is_skipped():
+    text = '{"note": 1} {"answer": "5"}'
+    assert parse_json_object(text, ("answer",))["answer"] == "5"
+
+
+def test_no_json_after_thinking_is_an_error():
+    import pytest
+    with pytest.raises(_ProviderError):
+        parse_json_object("<think>{\"answer\": \"1\"}</think> I cannot answer.", ("answer",))
+
+
+def test_strip_reasoning_leaves_plain_text():
+    assert strip_reasoning('{"answer": "1"}') == '{"answer": "1"}'
+
+
+def test_openai_compatible_options_from_config():
+    p = _build_provider("qwen3:8b", "qwen", {
+        "type": "openai_compatible", "base_url": "http://localhost:11434/v1/",
+        "max_tokens": 16384, "timeout": 1200, "json_mode": True,
+    })
+    assert (p.base_url, p.max_tokens, p.timeout, p.json_mode) == ("http://localhost:11434/v1", 16384, 1200, True)
+
+
+def test_openai_compatible_sends_options(monkeypatch):
+    import io
+    import json as _json
+    import urllib.request
+
+    from dgi.providers.openai_compat import OpenAICompatibleProvider
+
+    sent = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout):
+        sent["payload"] = _json.loads(req.data)
+        sent["timeout"] = timeout
+        body = {"model": "qwen3:8b", "choices": [{"finish_reason": "stop", "message": {
+            "content": '<think>try {x}</think>{"answer": "42", "rationale": "r"}'}}]}
+        return Resp(_json.dumps(body).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    p = OpenAICompatibleProvider("qwen3:8b", base_url="http://x/v1", max_tokens=9000, timeout=77, json_mode=True)
+    from dgi.tasks import Task
+    task = Task(task_id="t", kind="general", prompt="p", answer_format="a", verifier={"type": "none"})
+    out = p.solve(task)
+    assert out["answer"] == "42" and out["served_model"] == "qwen3:8b"
+    assert sent["payload"]["max_tokens"] == 9000 and sent["timeout"] == 77
+    assert sent["payload"]["response_format"] == {"type": "json_object"}
+
+
+def test_one_operator_runs_several_nodes_with_random_keys():
+    from pathlib import Path
+
+    from dgi.config import build_federation, load_config
+    from dgi.providers import MockProvider
+    from dgi.tasks import load_tasks
+
+    root = Path(__file__).resolve().parents[1]
+    cfg = load_config(root / "configs" / "colab-ollama.example.toml")
+    assert not cfg.deterministic_keys and len({n.spec.operator_id for n in cfg.nodes}) == 1
+    mocks = {n.spec.node_id: MockProvider(n.spec.model.model_id, n.spec.model.family) for n in cfg.nodes}
+    tasks = load_tasks(root / "benchmarks" / "phase1-smoke.jsonl")
+    fed = build_federation(cfg, tasks, providers=mocks)
+    record = fed.workflow.run(next(t for t in tasks if t.kind == "math")).record
+    assert record["status"] != "reproduced"  # same operator: never independent
