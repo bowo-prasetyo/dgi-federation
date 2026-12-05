@@ -159,11 +159,44 @@ def test_bus_rejects_forged_and_replayed_messages(fed):
 # Pure synthesis function
 # ---------------------------------------------------------------------------
 
+INDEPENDENT = {"a": "node-a", "b": "node-c", "established": True, "reasons": []}
+NOT_INDEPENDENT = {"a": "node-a", "b": "node-c", "established": False, "reasons": ["same operator", "same model family"]}
+PASSED = CheckResult("passed", "sympy:substitute-and-solveset", "ok", complete=True)
+
+
+@pytest.mark.parametrize("independence, status", [(INDEPENDENT, "reproduced"), (NOT_INDEPENDENT, "supported")])
+def test_reproduced_requires_established_independence(task_map, independence, status):
+    record = synthesize(task_map["math-005"], hypothesis={"answer": "[2, 3]"}, derivation={"answer": "[3, 2]"},
+                        review={"verdict": "accept"}, hyp_check=PASSED, der_check=PASSED,
+                        diversity_info={"pairs": [], "warnings": []}, derivation_independence=independence,
+                        expected_models={})
+    assert record["status"] == status
+    assert record["accepted_answer"] == "[2, 3]"  # the verified answer is accepted either way
+    assert record["independence"]["hypothesis_vs_derivation"] == independence
+    explained = any("not established as independent (same operator; same model family)" in lim
+                    for lim in record["limitations"])
+    assert explained == (status == "supported")
+
+
+def test_correlated_nodes_never_reproduce(tasks, task_map):
+    """Node C shares node A's operator and family: a matching verified answer is not an independent reproduction."""
+    from pathlib import Path
+
+    from dgi.config import load_config
+
+    cfg = load_config(Path(__file__).resolve().parent.parent / "configs" / "correlated-mock.toml")
+    providers = {"node-a": Scripted("[2, 3]"), "node-b": Scripted(None), "node-c": Scripted("[2, 3]")}
+    result = build_federation(cfg, tasks, providers=providers).workflow.run(task_map["math-005"])
+    assert result.status == "supported"
+    gate = result.record["independence"]["hypothesis_vs_derivation"]
+    assert gate["established"] is False
+    assert {"same operator", "same model family", "lineage not fully declared"} <= set(gate["reasons"])
+
 def test_skipped_check_never_supports(task_map):
     t = task_map["code-001"]
     skipped = CheckResult("skipped", "pytest:visible-tests", "disabled")
     record = synthesize(t, hypothesis={"answer": "a"}, derivation={"answer": "b"}, review={"verdict": "accept"},
                         hyp_check=skipped, der_check=skipped, diversity_info={"pairs": [], "warnings": []},
-                        expected_models={})
+                        derivation_independence=INDEPENDENT, expected_models={})
     assert record["status"] == "inconclusive" and record["accepted_answer"] is None
     assert any("skipped" in lim for lim in record["limitations"])

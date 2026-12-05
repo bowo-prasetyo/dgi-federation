@@ -31,6 +31,34 @@ def pair_relationships(a: NodeRecord, b: NodeRecord) -> dict[str, Any]:
     }
 
 
+def independence(pair: dict[str, Any]) -> dict[str, Any]:
+    """Whether two nodes are *established* as independent for reproduction purposes.
+
+    This is a yes/no gate with stated reasons, not a score. Independence is
+    established only when the record rules out the relationships most likely
+    to produce shared errors (spec §4.3):
+
+    * the same operator (one party controls both answers),
+    * the same model family,
+    * shared known ancestry (base model, fine-tune or distillation),
+    * undeclared lineage on either side: unknown is never assumed independent (spec §4.4).
+
+    Shared hosting or a shared provider are recorded in the diversity metadata
+    but do not block it: they are common-failure risks for availability, not
+    evidence that two models reason alike.
+    """
+    reasons = []
+    if pair["same_operator"]:
+        reasons.append("same operator")
+    if pair["same_model_family"]:
+        reasons.append("same model family")
+    if pair["shared_known_ancestors"]:
+        reasons.append("shared ancestry: " + ", ".join(pair["shared_known_ancestors"]))
+    if pair["lineage_unknown"]:
+        reasons.append("lineage not fully declared")
+    return {"a": pair["a"], "b": pair["b"], "established": not reasons, "reasons": reasons}
+
+
 def describe(records: Iterable[NodeRecord]) -> dict[str, Any]:
     recs = sorted(records, key=lambda r: r.node_id)
     pairs = [pair_relationships(a, b) for a, b in combinations(recs, 2)]

@@ -11,8 +11,13 @@ The derivation has **no parent**: node C solves the task before it sees the
 hypothesis, and the provenance graph shows that.
 
 Synthesis is deterministic code, not a model call, so the status rules can be
-audited and tested. The central rule: model agreement never makes a claim
-"supported". Only an objective check can (spec §1.3, §4.5).
+audited and tested. The central rules:
+
+* model agreement never makes a claim "supported"; only an objective check can
+  (spec §1.3, §4.5);
+* "reproduced" means *independently* reproduced, so it also requires the
+  hypothesis and derivation nodes to be established as independent in the
+  registry (spec §4.3, §4.4). Node count is not independence.
 """
 
 from __future__ import annotations
@@ -51,8 +56,14 @@ class WorkflowResult:
 
 def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, Any], review: dict[str, Any],
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
-               expected_models: dict[str, str]) -> dict[str, Any]:
-    """Apply the Phase 1 status rules. Pure function: same inputs, same record."""
+               derivation_independence: dict[str, Any], expected_models: dict[str, str]) -> dict[str, Any]:
+    """Apply the Phase 1 status rules. Pure function: same inputs, same record.
+
+    ``derivation_independence`` is :func:`dgi.diversity.independence` for the
+    hypothesis node and the derivation node. ``reproduced`` claims an
+    *independent* reproduction, so it requires that independence to be
+    established; otherwise the claim is only ``supported``.
+    """
     h, d = hypothesis.get("answer"), derivation.get("answer")
     agrees = answers_equivalent(task, h, d)
     dissent: list[str] = []
@@ -61,8 +72,16 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
 
     if hyp_check.outcome == "passed":
         accepted, accepted_from = h, "hypothesis"
-        status = "reproduced" if der_check.outcome == "passed" else "supported"
-        if der_check.outcome == "failed":
+        status = "supported"
+        if der_check.outcome == "passed":
+            if derivation_independence["established"]:
+                status = "reproduced"
+            else:
+                limitations.append(
+                    "derivation also passed the objective check, but it does not count as an independent "
+                    f"reproduction: {derivation_independence['a']}/{derivation_independence['b']} are not established "
+                    "as independent (" + "; ".join(derivation_independence["reasons"]) + ")")
+        elif der_check.outcome == "failed":
             dissent.append("independent derivation produced an answer that failed the objective check")
     elif hyp_check.outcome == "failed":
         status = "refuted"
@@ -106,6 +125,7 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         "derivation_agrees": agrees,
         "dissent": dissent,
         "diversity": {"pairs": diversity_info["pairs"]},
+        "independence": {"hypothesis_vs_derivation": derivation_independence},
         "limitations": limitations,
         "method_reference": METHOD_REFERENCE,
     }
@@ -157,9 +177,11 @@ class Workflow:
         hyp_check = check(task, hyp["answer"], allow_code_execution=self.allow_code_execution)
         der_check = check(task, der.content["answer"], allow_code_execution=self.allow_code_execution)
         nodes = [self.registry.node(n.node_id) for n in (self.hypothesis, self.reviewer, c)]
+        # Judged from the registered records, not from what the nodes claim at run time.
+        hyp_vs_der = diversity.independence(diversity.pair_relationships(nodes[0], nodes[2]))
         record = synthesize(
             task, hypothesis=hyp, derivation=der.content, review=rev, hyp_check=hyp_check, der_check=der_check,
-            diversity_info=diversity.describe(nodes),
+            diversity_info=diversity.describe(nodes), derivation_independence=hyp_vs_der,
             expected_models={"hypothesis": self.hypothesis.spec.model.model_id,
                              "derivation": c.spec.model.model_id,
                              "review": self.reviewer.spec.model.model_id},

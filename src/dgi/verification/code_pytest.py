@@ -6,6 +6,14 @@ environment. That is containment against accidents, **not a security sandbox**:
 the code can still reach the filesystem and network. Running it is therefore
 opt-in (``allow_code_execution``). Use a real sandbox (container, gVisor,
 Firecracker) before pointing this at untrusted models or the public network.
+
+Results are cached per process, keyed on everything that determines them: the
+solution, the tests, the module name, the label and the resource limits.
+Starting a fresh interpreter for each check is by far the slowest step, and the
+same answer is often checked several times (repeated samples, baselines and
+the federation checking the same text, scoring). A solution whose behaviour
+depends on time or randomness is judged once per process; such code would give
+an unreliable verdict either way.
 """
 
 from __future__ import annotations
@@ -15,6 +23,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import OrderedDict
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .base import CheckResult
@@ -24,17 +35,62 @@ MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
 CPU_LIMIT_SECONDS = 20
 
 
-def _limits() -> None:  # pragma: no cover - runs in the child process
+def _limits(memory_limit: int, cpu_limit: int) -> None:  # pragma: no cover - runs in the child process
     try:
         import resource
 
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
-        resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
+        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
     except (ImportError, ValueError, OSError):
         pass
 
 
+CACHE_SIZE = 4096
+
+
+@dataclass
+class CacheStats:
+    hits: int = 0
+    misses: int = 0
+    size: int = 0
+
+
+_cache: OrderedDict[tuple, CheckResult] = OrderedDict()
+_stats = CacheStats()
+
+
 def run_tests(solution: str, tests: str, *, module_name: str = "solution", label: str = "visible") -> CheckResult:
+    """Run ``tests`` against ``solution``; identical requests are answered from the cache.
+
+    ``error`` results (pytest could not run properly) are never cached, since
+    they may be transient. ``passed`` and ``failed``, including timeouts, are.
+    """
+    key = (solution, tests, module_name, label, TIMEOUT_SECONDS, MEMORY_LIMIT_BYTES, CPU_LIMIT_SECONDS)
+    if key in _cache:
+        _cache.move_to_end(key)
+        _stats.hits += 1
+        return _cache[key]
+    _stats.misses += 1
+    result = _execute(*key)
+    if result.outcome != "error":
+        _cache[key] = result
+        if len(_cache) > CACHE_SIZE:
+            _cache.popitem(last=False)
+    _stats.size = len(_cache)
+    return result
+
+
+def cache_stats() -> CacheStats:
+    return CacheStats(_stats.hits, _stats.misses, len(_cache))
+
+
+def clear_cache() -> None:
+    _cache.clear()
+    _stats.hits = _stats.misses = _stats.size = 0
+
+
+def _execute(solution: str, tests: str, module_name: str, label: str,
+             timeout: int, memory_limit: int, cpu_limit: int) -> CheckResult:
     method = f"pytest:{label}-tests"
     with tempfile.TemporaryDirectory(prefix="dgi-verify-") as tmp:
         root = Path(tmp)
@@ -44,11 +100,11 @@ def run_tests(solution: str, tests: str, *, module_name: str = "solution", label
         cmd = [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", tmp, tmp]
         try:
             proc = subprocess.run(
-                cmd, cwd=tmp, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
-                preexec_fn=_limits if os.name == "posix" else None,
+                cmd, cwd=tmp, env=env, capture_output=True, text=True, timeout=timeout,
+                preexec_fn=partial(_limits, memory_limit, cpu_limit) if os.name == "posix" else None,
             )
         except subprocess.TimeoutExpired:
-            return CheckResult("failed", method, f"timed out after {TIMEOUT_SECONDS}s")
+            return CheckResult("failed", method, f"timed out after {timeout}s")
         summary = _summary(proc.stdout + proc.stderr)
         if proc.returncode == 0:
             return CheckResult("passed", method, summary)
