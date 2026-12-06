@@ -169,6 +169,10 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "workflow_id": result.workflow_id,
         "review_verdict": result.record["review"]["verdict"],
         "answers": {arm: arms[arm][0] for arm in ARMS},
+        # What each node itself answered, before review and verification, so node-level
+        # analysis (who was right where) can be done from the report alone.
+        "node_answers": {"hypothesis": result.hypothesis_answer, "derivation": result.derivation_answer,
+                         "sample0": samples[0], "sample1": samples[1]},
         "correct": {arm: arms[arm][1] for arm in ARMS},
         "calls": {arm: arms[arm][2] for arm in ARMS},
         "hypothesis_correct": hyp_ok,
@@ -177,6 +181,19 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "sample0_correct": scorer.is_correct(task, samples[0]),
         "sample1_correct": scorer.is_correct(task, samples[1]),
     }
+
+
+def _rescue(rows: list[dict[str, Any]], first: str, second: str) -> dict[str, Any]:
+    """How often ``second`` was right on tasks where ``first`` was wrong.
+
+    This is the question a second opinion has to answer. Error correlation (phi)
+    can look low simply because one source is wrong far more often; the rescue
+    rate is read directly off the tasks the first source got wrong.
+    """
+    wrong = [r for r in rows if r.get(first) is False and r.get(second) is not None]
+    rescued = sum(1 for r in wrong if r[second] is True)
+    return {"first_wrong": len(wrong), "second_right": rescued,
+            "rate": round(rescued / len(wrong), 4) if wrong else None}
 
 
 def _outcomes(rows: list[dict[str, Any]], arm: str) -> list[ArmOutcome]:
@@ -291,6 +308,17 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
             "single_model_sample0_vs_sample1": error_correlation(self_pairs),
             "federation_both_wrong": sum(1 for r in rows if r["both_wrong_same_answer"] is not None),
             "federation_same_wrong_answer": sum(1 for r in rows if r["both_wrong_same_answer"]),
+        },
+        "rescue": {
+            # Different models: was the derivation node right where the hypothesis node was wrong?
+            "derivation_when_hypothesis_wrong": _rescue(rows, "hypothesis_correct", "derivation_correct"),
+            # Baseline: a second sample of the same model, on the tasks its first sample got wrong.
+            "same_model_sample1_when_sample0_wrong": _rescue(rows, "sample0_correct", "sample1_correct"),
+            # What the federation actually delivered on the tasks its hypothesis node got wrong
+            # (abstaining is not a rescue).
+            "federation_correct_when_hypothesis_wrong": _rescue(
+                [{**r, "federation_correct": r["correct"]["federation"] is True} for r in rows],
+                "hypothesis_correct", "federation_correct"),
         },
         "reviewer_behaviour": dict(sorted(reviewer.items())),
         "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True,
