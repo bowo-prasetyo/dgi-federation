@@ -92,7 +92,9 @@ With real models on a free GPU it takes several hours, so an evaluation can be r
 dgi eval --config configs/colab-ollama.example.toml --tasks benchmarks/math-120.jsonl --out eval-results/math-120 --max-tasks 30
 ```
 
-The report adds results by difficulty and by category, and a paired comparison of the federation with `verified_best_of_3` and `single` on the same tasks, with an exact sign-test p-value.
+The report adds results by difficulty and by category, and a paired comparison of the federation with `verified_best_of_3` and `single` on the same tasks, with an exact sign-test p-value. Each task row keeps every node's own answer (`node_answers`), and a *rescue rate* section shows, on the tasks the hypothesis node got wrong, how often the other model was right, compared with a second sample of the same model.
+
+Answers are accepted in common notations, not only SymPy syntax: `7i` and `i√43` for complex numbers, `e^3`, `π/4`, `["5i", "-5i"]`, and simple LaTeX such as `\frac{1}{2}\arctan(x)`. Decimals in place of exact values are still marked wrong.
 
 ## Task format
 

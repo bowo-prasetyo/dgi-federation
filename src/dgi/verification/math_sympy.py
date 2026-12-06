@@ -3,6 +3,13 @@
 SymPy's parser evaluates Python, so model output is **never** passed to it
 unchecked. Candidate expressions must use a small character set and only
 allow-listed identifiers before they reach the parser.
+
+Models write the same mathematics in several notations (``7i``, ``i√43``,
+``\\frac{1}{2}``, ``["5i", "-5i"]``). :func:`normalize_notation` rewrites
+those into SymPy syntax first, so a correct answer is not failed for how it
+is written. It only rewrites text: its output still has to pass the same
+character and identifier allow-lists, so it cannot widen what reaches the
+parser.
 """
 
 from __future__ import annotations
@@ -29,22 +36,107 @@ _FUNCTIONS = {
     # Common alternative spellings, so a correct answer is not failed for notation.
     "arcsin": sympy.asin, "arccos": sympy.acos, "arctan": sympy.atan,
 }
-_CONSTANTS = {"pi": sympy.pi, "E": sympy.E, "I": sympy.I, "oo": sympy.oo}
+_CONSTANTS = {
+    "pi": sympy.pi, "E": sympy.E, "I": sympy.I, "oo": sympy.oo,
+    # Conventional spellings: i for the imaginary unit, e for Euler's number.
+    # Neither is a variable in any task, and both used to be rejected outright.
+    "i": sympy.I, "e": sympy.E,
+}
 _SYMBOLS = {name: sympy.Symbol(name) for name in ("x", "y", "z", "t", "n", "a", "b", "c", "C")}
 _NAMESPACE = {**_FUNCTIONS, **_CONSTANTS, **_SYMBOLS}
-_TRANSFORMS = standard_transformations + (implicit_multiplication_application, convert_xor)
+# convert_xor first, so "sin^2(x)" is read as sin(x)**2 by function exponentiation.
+_TRANSFORMS = standard_transformations + (convert_xor, implicit_multiplication_application)
 
 
 class UnsafeExpression(ValueError):
     pass
 
 
+# ---------------------------------------------------------------------------
+# Notation
+# ---------------------------------------------------------------------------
+
+_LATEX_NAMES = ("arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "sin", "cos", "tan", "exp", "log",
+                "ln", "sqrt", "pi", "infty")
+_LATEX_NAME = re.compile(r"\\(" + "|".join(_LATEX_NAMES) + r")(?![A-Za-z])")
+_LATEX_DROP = (r"\left", r"\right", r"\,", r"\;", r"\!")
+_UNICODE = {"π": "pi", "·": "*", "×": "*", "−": "-", "∞": "oo", "²": "**2", "³": "**3"}
+_MAX_LATEX_DEPTH = 20
+
+
+def _brace_group(s: str, i: int) -> tuple[str, int]:
+    """The text inside the {...} group that opens at s[i], and the index after it."""
+    if s[i:i + 1] != "{":
+        raise UnsafeExpression("malformed LaTeX: expected '{'")
+    depth = 0
+    for j in range(i, len(s)):
+        if s[j] == "{":
+            depth += 1
+        elif s[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+    raise UnsafeExpression("malformed LaTeX: unbalanced braces")
+
+
+def _from_latex(s: str, depth: int = 0) -> str:
+    """Rewrite the small part of LaTeX that final answers use: fractions, roots, names."""
+    if depth > _MAX_LATEX_DEPTH:
+        raise UnsafeExpression("LaTeX nested too deeply")
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        if s.startswith(r"\frac", i) or s.startswith(r"\dfrac", i):
+            i += 5 if s.startswith(r"\frac", i) else 6
+            num, i = _brace_group(s, i)
+            den, i = _brace_group(s, i)
+            out.append(f"(({_from_latex(num, depth + 1)})/({_from_latex(den, depth + 1)}))")
+        elif s.startswith(r"\sqrt", i) and s[i + 5:i + 6] == "{":
+            arg, i = _brace_group(s, i + 5)
+            out.append(f"sqrt({_from_latex(arg, depth + 1)})")
+        elif s.startswith(r"\cdot", i) or s.startswith(r"\times", i):
+            out.append("*")
+            i += 5 if s.startswith(r"\cdot", i) else 6
+        elif m := _LATEX_NAME.match(s, i):
+            out.append("oo" if m.group(1) == "infty" else m.group(1))
+            i = m.end()
+        else:
+            out.append(s[i])  # anything else is left for the allow-lists to judge
+            i += 1
+    return "".join(out)
+
+
+def normalize_notation(text: str) -> str:
+    """Rewrite common ways of writing an answer into the syntax the parser reads.
+
+    Examples: ``7i`` → imaginary 7 (via the ``i`` constant), ``i√43`` →
+    ``i*sqrt(43)``, ``\\frac{1}{2}\\arctan(x)`` → ``((1)/(2))arctan(x)``,
+    ``["5i", "-5i"]`` → ``[5i, -5i]``, ``e^{-x}`` → ``e^(-x)``. Nothing is
+    evaluated here; the result is checked by :func:`safe_parse` as usual.
+    """
+    t = text.strip()
+    if len(t) > 2 and t[0] == "$" and t[-1] == "$":
+        t = t.strip("$").strip()
+    for a, b in _UNICODE.items():
+        t = t.replace(a, b)
+    t = t.replace('"', "").replace("'", "")  # list items written as strings
+    if "\\" in t:
+        for token in _LATEX_DROP:
+            t = t.replace(token, "")
+        t = _from_latex(t)
+    t = t.replace("{", "(").replace("}", ")")
+    t = re.sub(r"(?<=[\w)])\s*√", "*√", t)                       # i√47 -> i*√47
+    t = re.sub(r"√\s*(\d+(?:\.\d+)?|[A-Za-z_]\w*)", r"sqrt(\1)", t)  # √47 -> sqrt(47)
+    t = re.sub(r"√\s*\(", "sqrt(", t)                              # √(x+1) -> sqrt(x+1)
+    return t
+
+
 def safe_parse(text: str):
     """Parse a math expression or a bracketed list of expressions, safely."""
-    text = text.strip()
-    if text.startswith("$") and text.endswith("$"):
-        text = text.strip("$").strip()
     if len(text) > MAX_LEN:
+        raise UnsafeExpression("expression too long")
+    text = normalize_notation(text)
+    if len(text) > 2 * MAX_LEN:  # rewriting can lengthen an answer a little, never a lot
         raise UnsafeExpression("expression too long")
     if not _ALLOWED_CHARS.match(text):
         raise UnsafeExpression("expression contains disallowed characters")

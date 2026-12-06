@@ -33,6 +33,7 @@ How to read the result:
 - `federation` vs `single` mixes two effects: verification and diversity.
 - `federation` vs `verified_best_of_3` isolates **model diversity**. If the federation does not beat this arm, diversity added nothing on that task set, whatever the absolute numbers say.
 - **Error correlation** (phi coefficient between the hypothesis node's and the derivation node's raw errors), compared with same-model sample-to-sample correlation, measures how independent the nodes actually are (spec §4.3).
+- **Rescue rate**: on the tasks the hypothesis node got wrong, how often the derivation node (a different model) was right, set beside the same figure for a second sample of the same model, and beside how often the federation's accepted answer was right. Phi alone misleads when one node is much weaker than the other: it can be low because the weak node is wrong almost everywhere, not because it catches the strong node's errors. Each report row stores every node's own answer (`node_answers`), so this can be checked task by task.
 
 Mock providers make the pipeline and the metrics testable offline. **Mock numbers say nothing about real models.** The real experiment is `configs/live.example.toml` on a larger task set.
 
@@ -85,11 +86,13 @@ Rules that always hold:
 
 Notation must not decide the result. `log(|u|)` is treated as `log(u)` when checking antiderivatives (both have derivative u'/u; SymPy's complex symbols otherwise reject the correct `log(abs(x))`), and `arctan`, `arcsin`, `arccos` are accepted as spellings.
 
+Models also write the same answer in different notations. `normalize_notation` rewrites them before parsing: `i` for the imaginary unit (`7i`, `i*sqrt(43)`), lowercase `e` for Euler's number, `√` (`i√47`, `3√3/2 i`), list items written as strings (`["5i", "-5i"]`), braces as brackets, Unicode `π · × − ∞ ² ³`, `sin^2(x)`, and the LaTeX final answers use (`\frac`, `\dfrac`, `\sqrt{…}`, `\arctan` and other function names, `\pi`, `\left`/`\right`, `\cdot`). In the first 120-task run with real models, 13 correct complex-root answers were refuted for writing `i`; because the workflow's own verifier shares this parser, the federation abstained on all 13. What is still rejected, on purpose: decimals in place of exact values (`1.7320508…` for `sqrt(3)`), unbalanced brackets (no guessing what was meant), answers that are not a final value (`atan(x) + C` for a definite integral, `… from 1 to 2`, `d/dx … = …`) and code (`sp.I`).
+
 Code checks are the slow step (each starts a fresh interpreter), and the same answer is often checked more than once. Their results are cached per process, keyed on the solution, the tests and the resource limits. `error` results are never cached because they may be transient.
 
 Safety notes:
 
-- SymPy's parser evaluates Python. Model output is restricted to a character allow-list and allow-listed identifiers before it is parsed (`verification/math_sympy.py`).
+- SymPy's parser evaluates Python. Model output is restricted to a character allow-list and allow-listed identifiers before it is parsed (`verification/math_sympy.py`). Notation rewriting happens before those checks and only rewrites text, so its output must pass the same allow-lists; LaTeX nesting depth and the rewritten length are bounded.
 - Code verification runs model-written code in a subprocess with CPU, memory and time limits, an isolated interpreter and a minimal environment. **That is not a security sandbox.** It is off by default (`allow_code_execution = false`) and should run inside a container before real models are used.
 
 ## 6. Identity, provenance and the local registry

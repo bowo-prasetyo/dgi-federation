@@ -85,7 +85,25 @@ def to_markdown(report: dict[str, Any]) -> str:
               f"- Same model, sample 0 vs sample 1 (phi): {_num(ec['single_model_sample0_vs_sample1'])}",
               f"- Tasks where both federation nodes were wrong: {ec['federation_both_wrong']} "
               f"(same wrong answer: {ec['federation_same_wrong_answer']})",
-              "", "## Federation status counts", ""]
+              ""]
+    rescue = report.get("rescue")
+    if rescue:
+        def _rate(c: dict[str, Any]) -> str:
+            return f"{c['second_right']} of {c['first_wrong']} ({_pct(c['rate'])})"
+        lines += ["## Second opinion: rescue rate", "",
+                  "On the tasks the first source got wrong, how often was the second right? This is what a "
+                  "second model has to add. Unlike phi it does not depend on how often each source is wrong.", "",
+                  "| First source wrong | Second source | Second right |", "|---|---|---|",
+                  f"| Hypothesis node | Derivation node (other model) | "
+                  f"{_rate(rescue['derivation_when_hypothesis_wrong'])} |",
+                  f"| Single model, sample 0 | Same model, sample 1 | "
+                  f"{_rate(rescue['same_model_sample1_when_sample0_wrong'])} |",
+                  f"| Hypothesis node | Federation's accepted answer | "
+                  f"{_rate(rescue['federation_correct_when_hypothesis_wrong'])} |", ""]
+        if rescue["derivation_when_hypothesis_wrong"]["first_wrong"] < 10:
+            lines += ["Fewer than 10 tasks where the hypothesis node was wrong: too few to say whether the second "
+                      "model helps. A harder benchmark is needed for that.", ""]
+    lines += ["## Federation status counts", ""]
     lines += [f"- {k}: {v}" for k, v in report["federation_status_counts"].items()]
     lines += ["", "## Reviewer behaviour", ""]
     lines += [f"- {k}: {v}" for k, v in report["reviewer_behaviour"].items()] or ["- none"]
