@@ -1,4 +1,4 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi verify-ledger``."""
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi verify-ledger``."""
 
 from __future__ import annotations
 
@@ -65,6 +65,29 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_experiment(args: argparse.Namespace) -> int:
+    from .eval.experiment import CONFIGURATIONS, experiment_markdown, run_experiment
+
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    configs = tuple(c.strip().upper() for c in args.configurations.split(",") if c.strip())
+    bad = [c for c in configs if c not in CONFIGURATIONS]
+    if bad or not configs:
+        print(f"unknown configuration(s) {bad}; choose from {', '.join(CONFIGURATIONS)}", file=sys.stderr)
+        return 2
+    report = run_experiment(cfg, tasks, seeds=args.seeds, configurations=configs,
+                            progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True))
+    md = experiment_markdown(report)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "experiment.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "experiment.md").write_text(md, encoding="utf-8")
+        print(f"wrote {out / 'experiment.json'} and {out / 'experiment.md'}", file=sys.stderr)
+    print(md)
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     if not path.exists():
@@ -77,7 +100,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
     print(f"OK: {reg.height} entries, {len(reg.state.nodes)} nodes, {len(reg.state.checkpoints)} checkpoints, "
-          f"head {reg.state.head_hash}")
+          f"{len(reg.state.workflows)} registered workflows, head {reg.state.head_hash}")
     return 0
 
 
@@ -91,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("run", help="run the three-node workflow on tasks")
+    p = sub.add_parser("run", help="run the workflow on tasks")
     p.add_argument("--config", required=True)
     p.add_argument("--tasks", required=True, help="JSONL task file")
     p.add_argument("--task-id", action="append", help="task id to run (repeatable; default: all)")
@@ -108,6 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-tasks", type=int, help="run at most this many new tasks, then write the report")
     _provenance_flag(p)
     p.set_defaults(func=_cmd_eval)
+
+    p = sub.add_parser("experiment", help="compare role-assignment configurations A-D over many seeds (ADR 0001)")
+    p.add_argument("--config", required=True, help="a pool config, e.g. configs/pool-mock.toml")
+    p.add_argument("--tasks", required=True)
+    p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
+    p.add_argument("--configurations", default="A,B,C,D", help="comma-separated subset of A,B,C,D")
+    p.add_argument("--out", help="directory for experiment.json and experiment.md")
+    p.set_defaults(func=_cmd_experiment)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

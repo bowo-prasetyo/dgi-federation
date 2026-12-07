@@ -30,10 +30,14 @@ jobs:
           dgi eval --config configs/correlated-mock.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/correlated
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/math-120-mock
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60-mock
+          dgi eval --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/pool-mock
+          dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 3 --out eval-results/experiment-mock > /dev/null
       - name: Persisted ledger round trip
         run: |
           dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl --task-id math-005 --state-dir .dgi > /dev/null
           dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
+          dgi run --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --task-id roots-001 --state-dir .dgi-pool > /dev/null
+          dgi verify-ledger --state-dir .dgi-pool --network-id dgi-local-pool-mock
       - name: Upload evaluation reports
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@v4

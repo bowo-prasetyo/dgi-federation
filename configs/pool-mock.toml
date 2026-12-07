@@ -1,0 +1,148 @@
+# A six-node pool with task-scoped role assignment (ADR 0001), using
+# deterministic MOCK providers. Runs offline with no model calls. Use it to
+# exercise the draw, the ledger and the A-D experiment
+# (`dgi experiment`). Mock results say nothing about real models.
+#
+# The pool is built to contain the cases the selection rules must handle:
+#
+# * node-d shares an operator AND a model family with node-a, so pairing them
+#   gives correlated errors under one party's control;
+# * node-f shares a family (not an operator) with node-b;
+# * node-e is a poor reviewer (it rubber-stamps 85% of the time), so reviewer
+#   eligibility (mode "eligible") has something to find;
+# * node-f declares no "code" capability.
+#
+# All "operators" here are run by one person, so their independence is
+# *declared*, not real (ADR 0001 §7); reports say so.
+#
+# The `role` fields are used only by mode "fixed" (experiment configuration A,
+# the pre-ADR setup). In every other mode the protocol draws roles per task.
+
+network_id = "dgi-local-pool-mock"
+deterministic_keys = true  # DEV ONLY
+
+[selection]
+mode = "constrained"           # fixed | random | constrained | eligible
+independence = "default"       # default | strict (all three operators distinct, derivation independent)
+insufficient_policy = "run_weaker"  # wait | run_weaker | cancel
+seed_delay = 1                 # seed = first beacon round at height >= h + seed_delay
+# beacon_seed = "..."          # stand-in beacon seed (default: network_id); NOT manipulation-resistant
+# Mode "eligible": a reviewer is excluded once, over at least `reviewer_min_reviews`
+# calibrated cases, it misses more than this share of wrong hypotheses, or
+# rejects more than this share of right ones (per kind of task).
+reviewer_min_reviews = 5
+reviewer_max_missed_permille = 700
+reviewer_max_false_rejection_permille = 300
+
+[evaluation]
+baseline_node = "node-a"
+
+[verification]
+# Safe here: mock answers are fixtures from the task file.
+allow_code_execution = true
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-alpha-large"
+family = "alpha"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["alpha-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+review_skill = 650
+seed = "a"
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-beta-medium"
+family = "beta"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["beta-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 300
+correlation = 800
+review_skill = 750
+seed = "b"
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-3"
+role = "derivation"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-gamma-large"
+family = "gamma"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["gamma-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 350
+correlation = 800
+review_skill = 650
+seed = "c"
+
+[[nodes]]
+node_id = "node-d"
+operator_id = "operator-1"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-alpha-distilled"
+family = "alpha"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["alpha-base", "mock-alpha-large"]
+[nodes.provider]
+type = "mock"
+error_rate = 400
+correlation = 900
+review_skill = 600
+seed = "d"
+
+[[nodes]]
+node_id = "node-e"
+operator_id = "operator-4"
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-delta-small"
+family = "delta"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["delta-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 450
+correlation = 700
+review_skill = 150
+seed = "e"
+
+[[nodes]]
+node_id = "node-f"
+operator_id = "operator-5"
+capabilities = ["math", "general"]
+infrastructure = ["host:local"]
+[nodes.model]
+model_id = "mock-beta-small"
+family = "beta"
+provider = "mock"
+lineage_status = "declared"
+known_ancestors = ["beta-base"]
+[nodes.provider]
+type = "mock"
+error_rate = 400
+correlation = 800
+review_skill = 600
+seed = "f"

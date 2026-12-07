@@ -1,6 +1,6 @@
 # ADR 0001: Task-scoped role assignment
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-07). Phase 1 implemented; see [§13](#13-phase-1-implementation-notes) for where the implementation refines this text.
 - **Date:** 2026-12-07
 - **Spec sections:** §1.1, §1.3, §4.2–4.8, §5.7, §8.7–8.8, §9.5–9.8, §16, §21
 - **Supersedes:** the fixed one-node-per-role setup of the Phase 1 prototype (`PHASE1_DESIGN.md` §3)
@@ -136,7 +136,7 @@ A role assignment produces a capability grant (spec §8.8; `capability_grant.sch
 | `capability.action` | `contribute:hypothesis`, `contribute:derivation` or `contribute:review` |
 | `capability.scope` | this workflow only |
 | validity | until the workflow completes or a protocol-defined expiry |
-| `issuer` | `protocol:role-selection/v1`: no human or node issues it |
+| `issuer` | `protocol:role-selection:v1` (the grant schema's identifiers allow no `/`): no human or node issues it |
 | `authorization_proof` | the hash of the `roleAssignment` record that produced it |
 | revocation | protocol-defined (withdrawal, superseded provenance, workflow cancelled) |
 
@@ -207,7 +207,7 @@ Phase 1 has a single-writer local registry (`LocalRegistry`), not a chain. The p
 | Component | Phase 1 | Later |
 |---|---|---|
 | Workflow registration and frozen pool | `registerWorkflow` ledger operation; pool = eligible nodes at height *h* | the same, on-chain |
-| Seed | ledger head hash at *h + k*. **Stand-in: the single writer could influence it, so it is not manipulation-resistant.** Recorded as `randomness_source = "local-ledger-standin"` | consensus-provided randomness or a threshold beacon (for example drand, an external dependency to disclose under §16.2) |
+| Seed | first stand-in beacon round at height ≥ *h + k*; round *r* is `H(beacon_seed ‖ r)` (see §13). **Stand-in: anyone who knows the beacon seed can compute future rounds, so it is not manipulation-resistant.** Recorded as `randomness_source = "local-standin-beacon"` | consensus-provided randomness or a threshold beacon (for example drand, an external dependency to disclose under §16.2) |
 | Draw | rendezvous hashing as in §4.2, recorded as `roleAssignment` | the same |
 | Capabilities | issued per §5 and checked on checkpoints | enforced by gateways (Phase 3) |
 | Independence | the existing check, plus the evidence level (declared only) | attested, challengeable |
@@ -267,3 +267,15 @@ Compatibility: today's three-node configs keep working as a pool of three with `
 **Proposed spec v0.4 wording** (new §6.5, "Task-scoped role assignment"):
 
 > Workflow roles (hypothesis, independent derivation, adversarial review) are task-scoped responsibilities, not identities. For each workflow the protocol selects eligible operators by a deterministic draw from randomness unavailable when the workflow was registered, applying published independence and eligibility constraints, and issues task-scoped capabilities to the selected nodes. No participant may choose or decline its way into a role. Synthesis is a deterministic, reproducible computation that any member may perform. When constraints cannot be met, the protocol records that fact and never silently weakens them.
+
+## 13. Phase 1 implementation notes
+
+Where the implementation refines the text above, and why. The design document ([`PHASE1_DESIGN.md` §3.1](../phase1/PHASE1_DESIGN.md#31-role-assignment-adr-0001)) describes the result.
+
+1. **Seed stand-in.** The plan in §9 took the ledger head hash at *h + k*. The implementation uses a stand-in beacon whose round *r* is `H(beacon_seed ‖ r)`, recorded as `beaconRound` operations; the first round fixes the beacon seed for the ledger. Both stand-ins are equally weak against a local writer. The beacon form was chosen because, like the real beacon that will replace it, its values do not depend on the ledger's contents: a requester cannot steer the seed by choosing what it registers, and two runs that differ only in their constraints see the same randomness, which makes the §9.1 comparisons paired rather than confounded by different draws. Its weakness: anyone who knows the beacon seed can compute every future round.
+2. **Independent derivation, preferred under default independence.** §4.4 makes model-family independence of the derivation contributor required only for `reproduced`. The draw now *tries* for an independent contributor first and falls back only if the pool has none, recording that the outcome can be at most `supported`. This is not a weakening, because the default rules never required it, but without it a constrained draw paired same-family models about one time in seven in the mock pool.
+3. **Reviewer eligibility uses two rates.** §6.3 gave the rule as a threshold; the first implementation used one error rate over all calibrated reviews and the mock experiment showed why that fails: a reviewer that accepts everything looks good whenever most hypotheses are right. Eligibility now judges the missed-error rate (over wrong hypotheses) and the false-rejection rate (over right ones) separately, as §6.1 lists them, each only once it rests on `min_reviews` cases.
+4. **Calibration tasks.** Every task whose hypothesis gets a definitive objective result counts as calibration. Reviewers are not told which tasks those are, but no separately managed hidden set exists yet (§6.2, §10).
+5. **Unavailability claims.** The requester may record an assigned node as unavailable; Phase 1 cannot verify that claim, so a dishonest requester could use it to push the draw down the ranking. It cannot choose the replacement, which is the next operator in the ranking, and every such claim is in the ledger with the requester's signature.
+6. **`wait` does not retry.** A workflow under the `wait` policy is reported as `pending`; drawing again from a later pool is left to the requester registering a new workflow.
+7. **The review verdict changes no status.** Synthesis records it as dissent only, as before this ADR. Reviewer eligibility therefore changes who reviews, and the reviewer measures, but not accuracy. Whether the verdict should carry weight is a question for the real-model experiment.

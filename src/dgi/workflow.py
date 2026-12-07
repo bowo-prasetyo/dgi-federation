@@ -1,17 +1,25 @@
 """Phase 1 workflow: hypothesis -> independent derivation -> adversarial review
--> objective verification -> synthesis (spec §4.2, §4.5).
+-> objective verification -> synthesis (spec §4.2, §4.5), with task-scoped
+role assignment (ADR 0001).
 
-Checkpoint graph for one task::
+For each task::
 
-    cp1 hypothesis (node A)  ──┬──> cp3 review (node B) ──┐
-                               │                          ├──> cp4 synthesis (node C)
-    cp2 derivation (node C)  ──┴──────────────────────────┘
+    registerWorkflow (requester, height h; pool frozen at h)
+    beaconRound      (seed: first beacon at height >= h + k; Phase 1 stand-in)
+    roleAssignment   (deterministic draw, recomputed by the registry; issues grants)
 
-The derivation has **no parent**: node C solves the task before it sees the
-hypothesis, and the provenance graph shows that.
+    cp1 hypothesis  (assigned node) ──> cp3 review (assigned node)  ──┐
+    cp2 derivation  (assigned node, no parent) ───────────────────────┼──> recordSynthesis
+                                                                      │    (a computation anyone can submit)
+
+The derivation has **no parent**: its contributor solves the task without
+seeing the hypothesis, and the provenance graph shows that. No node holds a
+permanent role: the requester only registers the workflow and relays
+messages, and the derivation contributor has no special part in synthesis.
 
 Synthesis is deterministic code, not a model call, so the status rules can be
-audited and tested. The central rules:
+audited and tested, and anyone can recompute it from the ledger and the
+artifacts (:func:`reproduce_synthesis`). The central rules:
 
 * model agreement never makes a claim "supported"; only an objective check can
   (spec §1.3, §4.5);
@@ -21,7 +29,9 @@ audited and tested. The central rules:
 * when the objective check is only partial (it can pass a wrong answer), two
   answers that both pass it but disagree are a material disagreement: the
   status is "disputed" and no answer is accepted (spec §4.7). This is where an
-  independent second model can catch what the check misses.
+  independent second model can catch what the check misses;
+* a role assignment that had to be weakened (``run_weaker``) caps the status:
+  never "reproduced" (ADR 0001 §4.5).
 """
 
 from __future__ import annotations
@@ -30,12 +40,18 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import diversity, schemas
-from .artifacts import SignedArtifact
-from .node import METHOD_REFERENCE, FederationNode
-from .registry import LocalRegistry
+from . import diversity, schemas, selection
+from .artifacts import ArtifactStore, SignedArtifact
+from .canonical import hash_value
+from .keys import KeyPair
+from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
+from .registry import LocalRegistry, build_withdrawal_request, build_workflow_registration
 from .tasks import Task
+from .transport import LocalBus, TransportError
 from .verification import CheckResult, answers_equivalent, check
+
+SYNTHESIS_METHOD = "dgi.workflow.synthesize@" + METHOD_REFERENCE
+NOT_RUN = ("insufficient_participants", "pending")
 
 
 @dataclass
@@ -48,6 +64,14 @@ class WorkflowResult:
     derivation_answer: str | None
     model_calls: int
     artifacts: dict[str, SignedArtifact] = field(default_factory=dict)
+    roles: dict[str, str] = field(default_factory=dict)  # role -> node_id that contributed it
+    assignment_outcome: str = ""  # assigned | assigned_weaker | insufficient
+    withdrawals: int = 0
+
+    @property
+    def ran(self) -> bool:
+        """False when the workflow did not run (insufficient participants)."""
+        return self.status not in NOT_RUN
 
     @property
     def status(self) -> str:
@@ -60,13 +84,17 @@ class WorkflowResult:
 
 def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, Any], review: dict[str, Any],
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
-               derivation_independence: dict[str, Any], expected_models: dict[str, str]) -> dict[str, Any]:
+               derivation_independence: dict[str, Any], expected_models: dict[str, str],
+               role_assignment: dict[str, Any] | None = None) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
     ``derivation_independence`` is :func:`dgi.diversity.independence` for the
     hypothesis node and the derivation node. ``reproduced`` claims an
     *independent* reproduction, so it requires that independence to be
     established; otherwise the claim is only ``supported``.
+
+    ``role_assignment`` describes how the contributors were chosen (ADR 0001).
+    If the assignment was weakened, the status is capped below ``reproduced``.
     """
     h, d = hypothesis.get("answer"), derivation.get("answer")
     agrees = answers_equivalent(task, h, d)
@@ -119,6 +147,17 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         if served and expected and served != expected:
             limitations.append(f"{label} was served by '{served}', not the registered model '{expected}'")
     limitations.extend(diversity_info.get("warnings", []))
+    independence = dict(derivation_independence)
+    if role_assignment is not None:
+        independence["evidence_level"] = selection.INDEPENDENCE_EVIDENCE
+        if role_assignment["weakened"]:
+            limitations.append("role assignment was weakened because the pool could not meet: "
+                               + ", ".join(role_assignment["weakened"]) + "; the outcome cannot be 'reproduced'")
+            if status == "reproduced":
+                status = "supported"
+        if status == "reproduced":
+            limitations.append("'reproduced' relies on operator independence that is declared, not attested "
+                               "(ADR 0001 §7)")
 
     record = {
         "task_id": task.task_id,
@@ -126,80 +165,191 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         "accepted_answer": accepted,
         "accepted_from": accepted_from,
         "objective_checks": [
-            {"subject": "hypothesis", **hyp_check.to_dict()},
-            {"subject": "derivation", **der_check.to_dict()},
+            {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
+            {"subject": "derivation", **der_check.to_dict(), "complete": der_check.complete},
         ],
         "review": {"verdict": verdict, "concerns": list(review.get("concerns", []))},
         "derivation_agrees": agrees,
         "dissent": dissent,
         "diversity": {"pairs": diversity_info["pairs"]},
-        "independence": {"hypothesis_vs_derivation": derivation_independence},
+        "independence": {"hypothesis_vs_derivation": independence},
         "limitations": limitations,
         "method_reference": METHOD_REFERENCE,
     }
+    if role_assignment is not None:
+        record["role_assignment"] = role_assignment
     schemas.validate("verification_record", record)
     return record
 
 
-class Workflow:
-    """Runs the workflow, coordinated by the synthesis node."""
+class Requester:
+    """Registers workflows and relays requests to assigned nodes.
 
-    def __init__(self, registry: LocalRegistry, hypothesis: FederationNode, reviewer: FederationNode,
-                 synthesizer: FederationNode, *, allow_code_execution: bool) -> None:
+    The requester holds no role and decides nothing about the outcome: the
+    draw, the grants and the synthesis are all computed from the ledger. Its
+    key signs workflow registrations, messages, and claims that an assigned
+    node was unavailable (a claim Phase 1 cannot verify; see ADR 0001 §10).
+    """
+
+    def __init__(self, requester_id: str, key: KeyPair, bus: LocalBus, network_id: str, clock) -> None:
+        self.requester_id, self.key, self.bus, self.network_id, self.clock = requester_id, key, bus, network_id, clock
+
+    def request(self, recipient: str, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        env = LocalBus.envelope(self.network_id, self.key, self.requester_id, recipient, kind, payload, self.clock())
+        return self.bus.request(env)["payload"]
+
+
+def build_synthesis(network_id: str, workflow_id: str, inputs: dict[str, dict[str, str]], record: dict[str, Any],
+                    checker_environment: dict[str, Any]) -> dict[str, Any]:
+    """The ``recordSynthesis`` payload. It names no submitter: identical
+    computations by different members are the same ledger operation."""
+    return {"network_id": network_id, "workflow_id": workflow_id, "inputs": inputs, "record": record,
+            "record_hash": hash_value(record), "checker_environment": checker_environment,
+            "method_reference": SYNTHESIS_METHOD}
+
+
+def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task, workflow_id: str,
+                      inputs: dict[str, dict[str, str]], *, allow_code_execution: bool) -> dict[str, Any]:
+    """Recompute a workflow's synthesis record from the ledger and the signed artifacts.
+
+    Everything comes from recorded evidence: the contributions (integrity-checked
+    by content hash), the registered node records, the role assignment. The
+    objective checks run in the caller's environment, which the synthesis
+    record names (ADR 0001 §8).
+    """
+    wf = registry.workflow(workflow_id)
+    content = {role: json.loads(store.get(inputs[role]["content_hash"])) for role in selection.ROLES}
+    hyp_check = check(task, content["hypothesis"]["answer"], allow_code_execution=allow_code_execution)
+    der_check = check(task, content["derivation"]["answer"], allow_code_execution=allow_code_execution)
+    holders = {role: registry.node(wf.holder(role)["node_id"]) for role in selection.ROLES}
+    hyp_vs_der = diversity.independence(diversity.pair_relationships(holders["hypothesis"], holders["derivation"]))
+    return synthesize(
+        task, hypothesis=content["hypothesis"], derivation=content["derivation"], review=content["review"],
+        hyp_check=hyp_check, der_check=der_check, diversity_info=diversity.describe(holders.values()),
+        derivation_independence=hyp_vs_der,
+        expected_models={role: holders[role].model["model_id"] for role in selection.ROLES},
+        role_assignment={"mode": wf.requirements["mode"], "outcome": wf.outcome, "weakened": list(wf.weakened),
+                         "selection_protocol": selection.SELECTION_PROTOCOL,
+                         "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
+    )
+
+
+def reproduce_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task, workflow_id: str, *,
+                        allow_code_execution: bool, checker_environment: dict[str, Any]) -> dict[str, Any]:
+    """What any member would submit for a recorded workflow: the same payload if
+    the checker environment matches, so submitting it records nothing new."""
+    wf = registry.workflow(workflow_id)
+    if not wf.syntheses:
+        raise ValueError(f"workflow {workflow_id} has no recorded synthesis to reproduce")
+    inputs = wf.syntheses[0]["inputs"]
+    record = compute_synthesis(registry, store, task, workflow_id, inputs, allow_code_execution=allow_code_execution)
+    return build_synthesis(registry.network_id, workflow_id, inputs, record, checker_environment)
+
+
+class Workflow:
+    """Runs one workflow per task under task-scoped role assignment (ADR 0001)."""
+
+    def __init__(self, registry: LocalRegistry, store: ArtifactStore, nodes: dict[str, FederationNode],
+                 requester: Requester, selection_config: selection.SelectionConfig, *, allow_code_execution: bool,
+                 checker_environment: dict[str, Any], run_label: str = "") -> None:
         self.registry = registry
-        self.hypothesis = hypothesis
-        self.reviewer = reviewer
-        self.synthesizer = synthesizer
+        self.store = store
+        self.nodes = nodes
+        self.requester = requester
+        self.selection = selection_config
         self.allow_code_execution = allow_code_execution
+        self.checker_environment = checker_environment
+        self.run_label = run_label
         self._runs = 0
 
-    def _record(self, checkpoint: dict[str, Any]) -> str:
-        self.registry.record_checkpoint(checkpoint)
-        return checkpoint["checkpoint_id"]
-
-    def run(self, task: Task) -> WorkflowResult:
+    def _workflow_id(self, task: Task) -> str:
         self._runs += 1
         n = self._runs
-        while f"wf-{task.task_id}-{n}.cp1" in self.registry.state.checkpoints:  # persisted earlier runs
+        prefix = f"wf-{self.run_label}-" if self.run_label else "wf-"
+        taken = self.registry.state.workflows
+        # Ledgers written before ADR 0001 hold checkpoints of unregistered workflows.
+        while f"{prefix}{task.task_id}-{n}" in taken or f"{prefix}{task.task_id}-{n}.cp1" in \
+                self.registry.state.checkpoints:
             n += 1
-        wf = f"wf-{task.task_id}-{n}"
-        c = self.synthesizer
+        return f"{prefix}{task.task_id}-{n}"
 
-        # 1. Hypothesis (node A), requested over the signed bus.
-        rep = c.request(self.hypothesis.node_id, "solve", {"task_id": task.task_id, "workflow_id": wf,
-                                                             "sequence": 1, "artifact_type": "hypothesis"})
-        hyp_art, cp1 = SignedArtifact(**rep["artifact"]), self._record(rep["checkpoint"])
+    def _assign(self, task: Task, wid: str) -> None:
+        self.registry.register_workflow(build_workflow_registration(
+            self.registry.network_id, workflow_id=wid, workflow_type=WORKFLOW_TYPE, task_id=task.task_id,
+            task_hash=hash_value(task.public_view()), requirements=self.selection.requirements(task.kind),
+            seed_delay=self.selection.seed_delay, requester_id=self.requester.requester_id,
+            requester_key=self.requester.key))
+        while self.registry.seed_for(wid) is None:
+            self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
+        self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
 
-        # 2. Independent derivation (node C) - produced before C reads the hypothesis.
-        der = c.solve(task, wf, 2, "independent_derivation")
-        cp2 = self._record(der.checkpoint)
+    def _contribute(self, wid: str, role: str, kind: str, payload: dict[str, Any]) -> tuple[SignedArtifact, str] | None:
+        """Request the role's contribution from its holder; replace holders that cannot be reached."""
+        wf = self.registry.workflow(wid)
+        while True:
+            holder = wf.holder(role)
+            if holder is None or wf.outcome == "insufficient":
+                return None
+            node_id = holder["node_id"]
+            grant_id = self.registry.active_grant(wf, role, node_id)
+            try:
+                rep = self.requester.request(node_id, kind, {**payload, "workflow_id": wid, "role": role,
+                                                             "grant_id": grant_id})
+            except TransportError:
+                request = build_withdrawal_request(self.registry.network_id, workflow_id=wid, role=role,
+                                                   node_id=node_id, reason="unavailable", signer_kind="requester",
+                                                   signer_id=self.requester.requester_id, key=self.requester.key)
+                self.registry.record_withdrawal(self.registry.prepare_withdrawal(request))
+                continue
+            self.registry.record_checkpoint(rep["checkpoint"])
+            return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
 
-        # 3. Adversarial review (node B) of the hypothesis.
-        rep = c.request(self.reviewer.node_id, "review", {"task_id": task.task_id, "workflow_id": wf, "sequence": 3,
-                                                           "artifact": hyp_art.to_dict(), "parent": cp1})
-        rev_art, cp3 = SignedArtifact(**rep["artifact"]), self._record(rep["checkpoint"])
+    def _not_run(self, task: Task, wid: str, calls: int) -> WorkflowResult:
+        wf = self.registry.workflow(wid)
+        unmet = list(wf.assignment["unmet"]) if wf.assignment["outcome"] == "insufficient" else \
+            [f"{w['role']}: no replacement for withdrawn {w['node_id']}" for w in wf.withdrawals
+             if w["outcome"] == "insufficient"]
+        policy = wf.requirements["insufficient_policy"]
+        status = "pending" if policy == "wait" else "insufficient_participants"
+        record = {"task_id": task.task_id, "status": status, "accepted_answer": None, "accepted_from": None,
+                  "review": {"verdict": "none", "concerns": []}, "unmet": unmet, "insufficient_policy": policy,
+                  "limitations": ["the workflow did not run: the frozen pool could not meet its constraints"
+                                  + (" (it waits for a later pool; Phase 1 does not retry automatically)"
+                                     if policy == "wait" else "")]}
+        return WorkflowResult(workflow_id=wid, task_id=task.task_id, record=record, checkpoint_ids=[],
+                              hypothesis_answer=None, derivation_answer=None, model_calls=calls,
+                              assignment_outcome="insufficient", withdrawals=len(wf.withdrawals))
 
-        # 4. Objective verification + 5. synthesis (node C).
-        hyp = json.loads(c.store.get(hyp_art.content_hash))
-        rev = json.loads(c.store.get(rev_art.content_hash))
-        hyp_check = check(task, hyp["answer"], allow_code_execution=self.allow_code_execution)
-        der_check = check(task, der.content["answer"], allow_code_execution=self.allow_code_execution)
-        nodes = [self.registry.node(n.node_id) for n in (self.hypothesis, self.reviewer, c)]
-        # Judged from the registered records, not from what the nodes claim at run time.
-        hyp_vs_der = diversity.independence(diversity.pair_relationships(nodes[0], nodes[2]))
-        record = synthesize(
-            task, hypothesis=hyp, derivation=der.content, review=rev, hyp_check=hyp_check, der_check=der_check,
-            diversity_info=diversity.describe(nodes), derivation_independence=hyp_vs_der,
-            expected_models={"hypothesis": self.hypothesis.spec.model.model_id,
-                             "derivation": c.spec.model.model_id,
-                             "review": self.reviewer.spec.model.model_id},
-        )
-        syn = c.produce(workflow_id=wf, artifact_type="research_synthesis", content=record, sequence=4,
-                        parents=[cp1, cp2, cp3])
-        cp4 = self._record(syn.checkpoint)
+    def run(self, task: Task) -> WorkflowResult:
+        wid = self._workflow_id(task)
+        self._assign(task, wid)
+        if self.registry.workflow(wid).outcome == "insufficient":
+            return self._not_run(task, wid, 0)
 
+        # 1. Hypothesis and 2. independent derivation: neither sees the other.
+        hyp = self._contribute(wid, "hypothesis", "solve", {"task_id": task.task_id, "sequence": 1,
+                                                           "artifact_type": "hypothesis"})
+        der = self._contribute(wid, "derivation", "solve", {"task_id": task.task_id, "sequence": 2,
+                                                           "artifact_type": "independent_derivation"}) if hyp else None
+        # 3. Adversarial review of the hypothesis.
+        rev = self._contribute(wid, "review", "review", {"task_id": task.task_id, "sequence": 3,
+                                                        "artifact": hyp[0].to_dict(), "parent": hyp[1]}) if der else None
+        if rev is None:
+            return self._not_run(task, wid, sum(1 for x in (hyp, der) if x))
+
+        # 4. Objective verification + 5. synthesis: a computation, submitted to the ledger.
+        arts = {"hypothesis": hyp, "derivation": der, "review": rev}
+        inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in arts.items()}
+        record = compute_synthesis(self.registry, self.store, task, wid, inputs,
+                                   allow_code_execution=self.allow_code_execution)
+        self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
+                                                       self.checker_environment))
+        wf = self.registry.workflow(wid)
+        content = {role: json.loads(self.store.get(art.content_hash)) for role, (art, _) in arts.items()}
         return WorkflowResult(
-            workflow_id=wf, task_id=task.task_id, record=record, checkpoint_ids=[cp1, cp2, cp3, cp4],
-            hypothesis_answer=hyp["answer"], derivation_answer=der.content["answer"], model_calls=3,
-            artifacts={"hypothesis": hyp_art, "derivation": der.artifact, "review": rev_art, "synthesis": syn.artifact},
+            workflow_id=wid, task_id=task.task_id, record=record, checkpoint_ids=[hyp[1], der[1], rev[1]],
+            hypothesis_answer=content["hypothesis"]["answer"], derivation_answer=content["derivation"]["answer"],
+            model_calls=3, artifacts={role: art for role, (art, _) in arts.items()},
+            roles={a["role"]: a["node_id"] for a in wf.current}, assignment_outcome=wf.outcome,
+            withdrawals=len(wf.withdrawals),
         )

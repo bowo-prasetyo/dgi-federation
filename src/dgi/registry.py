@@ -16,6 +16,14 @@ Lifecycle subset implemented: ``registerNode``, ``activateNode`` and
 ``updateProvenance`` (a material change creates a new provenance version,
 spec §5.7). Everything else in §8.5 arrives with the Phase 2 chain.
 
+Task-scoped role assignment (ADR 0001) adds ``registerWorkflow``,
+``beaconRound``, ``roleAssignment``, ``recordWithdrawal`` and
+``recordSynthesis``. The registry **recomputes** every draw, replacement and
+capability grant from its own state and rejects a record that differs, so an
+assignment in the ledger is one anyone can reproduce. Checkpoints of a
+registered workflow must present a matching, unused, unrevoked grant. Ledgers
+written before these operations replay unchanged.
+
 Checkpoints are validated against the provenance version current at their
 position in the log, so checkpoints recorded before an update stay valid on
 replay, and a node cannot sign under provenance it no longer declares.
@@ -24,17 +32,21 @@ replay, and a node cannot sign under provenance it no longer declares.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import schemas
+from . import records, schemas, selection
 from .canonical import hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
 
 GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
+GRANT_TTL = 10_000  # ledger heights a role grant stays valid (protocol-defined expiry, ADR 0001 §5)
+MAX_SEED_DELAY = 16
+WITHDRAWAL_REASONS = ("withdrawn", "unavailable")
 
 
 class RegistryError(ValueError):
@@ -55,6 +67,40 @@ class NodeRecord:
     provenance_version: int = 1
     # One entry per version: {"version", "height", "model_provenance_id", "runtime_provenance_id", "changed_fields"}
     provenance_history: list[dict[str, Any]] = field(default_factory=list)
+    # Kinds of task the node declares it can handle. None: registered before
+    # capabilities were declared, read as every kind.
+    capabilities: list[str] | None = None
+
+    @property
+    def declared_capabilities(self) -> list[str]:
+        return list(self.capabilities) if self.capabilities is not None else list(selection.TASK_KINDS)
+
+
+@dataclass
+class WorkflowState:
+    """A registered workflow and everything the ledger records about its roles."""
+
+    workflow_id: str
+    height: int  # h: the pool is frozen here
+    body: dict[str, Any]
+    pool: list[dict[str, Any]]
+    pool_hash: str
+    assignment: dict[str, Any] | None = None  # the roleAssignment payload
+    outcome: str | None = None  # assigned | assigned_weaker | insufficient
+    current: list[dict[str, str]] = field(default_factory=list)  # role holders now, after replacements
+    weakened: list[str] = field(default_factory=list)
+    withdrawn_operators: set[str] = field(default_factory=set)
+    withdrawals: list[dict[str, Any]] = field(default_factory=list)
+    grants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    grant_status: dict[str, str] = field(default_factory=dict)  # grant_id -> active | used | revoked
+    syntheses: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def requirements(self) -> dict[str, Any]:
+        return self.body["requirements"]
+
+    def holder(self, role: str) -> dict[str, str] | None:
+        return next((a for a in self.current if a["role"] == role), None)
 
 
 @dataclass
@@ -67,6 +113,13 @@ class RegistryState:
     checkpoints: dict[str, dict[str, Any]] = field(default_factory=dict)
     signer_sequences: dict[str, int] = field(default_factory=dict)
     op_ids: set[str] = field(default_factory=set)
+    requesters: dict[str, str] = field(default_factory=dict)  # requester_id -> public key
+    workflows: dict[str, WorkflowState] = field(default_factory=dict)
+    beacons: list[dict[str, Any]] = field(default_factory=list)  # {"round", "height", "value"}
+    beacon_seed: str | None = None  # fixed by the first beacon round
+    issuer_sequence: int = 0  # grants issued by the selection protocol
+    records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
+    withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -75,6 +128,7 @@ class RegistryState:
 
 def build_registration(network_id: str, spec: NodeSpec, operator_key: KeyPair, node_key: KeyPair) -> dict[str, Any]:
     body = {
+        "capabilities": list(spec.capabilities),
         "infrastructure": list(spec.infrastructure),
         "model": spec.model.to_dict(),
         "model_provenance_id": spec.model.provenance_id,
@@ -125,6 +179,40 @@ def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in checkpoint.items() if k != "signatures"}
 
 
+def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_type: str, task_id: str,
+                                task_hash: str, requirements: dict[str, Any], seed_delay: int,
+                                requester_id: str, requester_key: KeyPair) -> dict[str, Any]:
+    body = {
+        "network_id": network_id,
+        "requester_id": requester_id,
+        "requester_public_key": requester_key.public,
+        "requirements": requirements,
+        "seed_delay": seed_delay,
+        "task_hash": task_hash,
+        "task_id": task_id,
+        "workflow_id": workflow_id,
+        "workflow_type": workflow_type,
+    }
+    return {"operation": "registerWorkflow", "body": body,
+            "requester_signature": requester_key.sign(network_id, "registerWorkflow", body)}
+
+
+def build_withdrawal_request(network_id: str, *, workflow_id: str, role: str, node_id: str, reason: str,
+                             signer_kind: str, signer_id: str, key: KeyPair) -> dict[str, Any]:
+    """The signed part of a withdrawal; the registry fills in the replacement."""
+    body = {"network_id": network_id, "node_id": node_id, "reason": reason, "role": role,
+            "signer_id": signer_id, "signer_kind": signer_kind, "workflow_id": workflow_id}
+    return {"body": body, "signature": key.sign(network_id, "recordWithdrawal", body)}
+
+
+def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
+    """Phase 1 stand-in beacon round. Independent of the ledger's contents, like a
+    real beacon, but anyone who knows ``beacon_seed`` can compute every future
+    round: **not manipulation-resistant** (ADR 0001 §9)."""
+    return hash_value({"beacon": selection.RANDOMNESS_SOURCE, "beacon_seed": beacon_seed, "network_id": network_id,
+                       "round": round_})
+
+
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -165,6 +253,30 @@ class LocalRegistry:
     def next_sequence(self, signer: str) -> int:
         return self.state.signer_sequences.get(signer, 0) + 1
 
+    def sender_key(self, sender: str) -> str | None:
+        """Public key of an Active node or of a requester known to the ledger."""
+        if self.is_active(sender):
+            return self.state.nodes[sender].public_key
+        return self.state.requesters.get(sender)
+
+    def workflow(self, workflow_id: str) -> WorkflowState:
+        try:
+            return self.state.workflows[workflow_id]
+        except KeyError:
+            raise RegistryError(f"unknown workflow {workflow_id}") from None
+
+    def grant(self, workflow_id: str, grant_id: str) -> tuple[dict[str, Any], str]:
+        wf = self.workflow(workflow_id)
+        if grant_id not in wf.grants:
+            raise RegistryError(f"unknown grant {grant_id}")
+        return wf.grants[grant_id], wf.grant_status[grant_id]
+
+    def seed_for(self, workflow_id: str) -> dict[str, Any] | None:
+        """The first beacon at or after height h + k, or None if it does not exist yet."""
+        wf = self.workflow(workflow_id)
+        target = wf.height + wf.body["seed_delay"]
+        return next((b for b in self.state.beacons if b["height"] >= target), None)
+
     # -- operations ----------------------------------------------------------
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("registerNode", payload)
@@ -177,6 +289,67 @@ class LocalRegistry:
 
     def record_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
         return self._append("recordCheckpoint", checkpoint)
+
+    def register_workflow(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerWorkflow", payload)
+
+    def append_beacon(self, beacon_seed: str) -> dict[str, Any]:
+        round_ = len(self.state.beacons) + 1
+        return self._append("beaconRound", {
+            "beacon_seed": beacon_seed, "network_id": self.network_id, "round": round_,
+            "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, beacon_seed, round_)})
+
+    def prepare_role_assignment(self, workflow_id: str) -> dict[str, Any]:
+        """The ``roleAssignment`` record for a workflow, computed from the ledger alone.
+
+        Anyone can call this; the registry calls it again to validate a submitted record.
+        """
+        wf = self.workflow(workflow_id)
+        seed = self.seed_for(workflow_id)
+        if seed is None:
+            raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
+                                f"{wf.height + wf.body['seed_delay']})")
+        result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements)
+        body = {
+            "network_id": self.network_id,
+            "workflow_id": workflow_id,
+            "selection_protocol": selection.SELECTION_PROTOCOL,
+            "pool_height": wf.height,
+            "pool_hash": wf.pool_hash,
+            "seed": {"source": selection.RANDOMNESS_SOURCE, "round": seed["round"], "height": seed["height"],
+                     "value": seed["value"]},
+            "independence_evidence": selection.INDEPENDENCE_EVIDENCE,
+            "mode": wf.requirements["mode"],
+            "insufficient_policy": wf.requirements["insufficient_policy"],
+            **result,
+        }
+        proof = hash_value(body)
+        grants, _ = self._issue(wf, body["assignments"], proof, suffix="")
+        return {**body, "grants": grants}
+
+    def record_role_assignment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("roleAssignment", payload)
+
+    def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Complete a signed withdrawal request with its deterministic replacement and grant."""
+        body = request["body"]
+        wf = self.workflow(body["workflow_id"])
+        result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+                                       wf.current, body["role"], wf.withdrawn_operators | {self._operator_of(wf, body)})
+        new = next((a for a in result["assignments"] if a["role"] == body["role"]), None)
+        proof = hash_value({"request": request, "result": result})
+        grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
+        return {**request, "result": result, "grants": grants}
+
+    def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("recordWithdrawal", payload)
+
+    def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Record a synthesis. An identical submission already in the ledger is recorded
+        once (same content, same op_id): returns None and changes nothing."""
+        if hash_value({"operation": "recordSynthesis", "payload": payload}) in self.state.op_ids:
+            return None
+        return self._append("recordSynthesis", payload)
 
     # -- verification ----------------------------------------------------------
     def verify_log(self) -> None:
@@ -223,6 +396,11 @@ class LocalRegistry:
             "activateNode": self._validate_activate,
             "updateProvenance": self._validate_provenance_update,
             "recordCheckpoint": self._validate_checkpoint,
+            "registerWorkflow": self._validate_workflow_registration,
+            "beaconRound": self._validate_beacon,
+            "roleAssignment": self._validate_role_assignment,
+            "recordWithdrawal": self._validate_withdrawal,
+            "recordSynthesis": self._validate_synthesis,
         }.get(operation)
         if handler is None:
             raise RegistryError(f"unsupported operation {operation!r}")
@@ -249,6 +427,8 @@ class LocalRegistry:
         node_id, operator_id = body["node_id"], body["operator_id"]
         if node_id in self.state.nodes:
             raise RegistryError(f"node {node_id} already registered")
+        if node_id in self.state.requesters:
+            raise RegistryError(f"{node_id} is already a requester id")
         known_operator_key = self.state.operators.get(operator_id)
         if known_operator_key is not None and known_operator_key != body["operator_public_key"]:
             raise RegistryError(f"operator {operator_id} is bound to a different key")
@@ -273,6 +453,7 @@ class LocalRegistry:
                 runtime=body["runtime"],
                 runtime_provenance_id=body["runtime_provenance_id"],
                 infrastructure=list(body["infrastructure"]),
+                capabilities=list(body["capabilities"]) if "capabilities" in body else None,
                 provenance_history=[{"version": 1, "height": self.state.height + 1,
                                      "model_provenance_id": body["model_provenance_id"],
                                      "runtime_provenance_id": body["runtime_provenance_id"],
@@ -383,6 +564,13 @@ class LocalRegistry:
                 raise RegistryError(f"participant {p['node_id']} provenance differs from its current "
                                     f"registered version (v{rec.provenance_version})")
 
+        wf_state = self.state.workflows.get(wf["workflow_id"])
+        grant_id = auth.get("capability_grant_id")
+        if wf_state is not None:
+            self._check_grant(wf_state, grant_id, cp["participants"])
+        elif grant_id is not None:
+            raise RegistryError("checkpoint references a grant, but its workflow is not registered")
+
         signers = [s["signer"] for s in cp["signatures"]]
         if sorted(signers) != sorted(participant_ids):
             raise RegistryError("every participant must sign exactly once, and only participants may sign")
@@ -400,5 +588,291 @@ class LocalRegistry:
         def commit() -> None:
             self.state.checkpoints[cp_id] = cp
             self.state.signer_sequences.update(cp["signer_sequences"])
+            if wf_state is not None:
+                wf_state.grant_status[grant_id] = "used"
 
         return commit
+
+    # -- task-scoped roles (ADR 0001) ------------------------------------------
+    def _check_grant(self, wf: WorkflowState, grant_id: str | None, participants: list[dict[str, Any]]) -> None:
+        if grant_id is None:
+            raise RegistryError("a checkpoint of a registered workflow must reference its role grant")
+        if len(participants) != 1:
+            raise RegistryError("a role contribution has exactly one participant")
+        grant, status = wf.grants.get(grant_id), wf.grant_status.get(grant_id)
+        if grant is None:
+            raise RegistryError(f"unknown grant {grant_id} for workflow {wf.workflow_id}")
+        p = participants[0]
+        if grant["subject"]["node_id"] != p["node_id"]:
+            raise RegistryError(f"grant {grant_id} was issued to {grant['subject']['node_id']}, not {p['node_id']}")
+        if grant["capability"]["action"] != f"contribute:{p['role']}":
+            raise RegistryError(f"grant {grant_id} allows {grant['capability']['action']}, not contribute:{p['role']}")
+        if status != "active":
+            raise RegistryError(f"grant {grant_id} is {status}")
+        height = self.state.height + 1
+        if not grant["constraints"]["valid_from"] <= height <= grant["constraints"]["expires_at"]:
+            raise RegistryError(f"grant {grant_id} is not valid at height {height}")
+
+    def _issue(self, wf: WorkflowState, assignments: list[dict[str, str]], proof: str,
+               suffix: str) -> tuple[list[dict[str, Any]], int]:
+        """Capability grants a role assignment issues automatically (ADR 0001 §5)."""
+        seq, grants = self.state.issuer_sequence, []
+        valid_from = self.state.height + 1
+        for a in assignments:
+            seq += 1
+            role, wid = a["role"], wf.workflow_id
+            grants.append({
+                "operation": "grantCapability",
+                "grant_id": f"{wid}.grant.{role}{suffix}",
+                "network_id": self.network_id,
+                "subject": {"node_id": a["node_id"]},
+                "capability": {"resource": f"workflow:{wid}", "action": f"contribute:{role}",
+                               "scope": {"role": role, "task_kind": wf.requirements["task_kind"], "workflow_id": wid}},
+                "constraints": {"valid_from": valid_from, "expires_at": valid_from + GRANT_TTL, "max_uses": 1,
+                                "delegation": {"allowed": False}},
+                "consistency_class": "strict",
+                "issuer": selection.SELECTION_PROTOCOL,
+                "issuer_sequence": seq,
+                "nonce": hash_value({"grant": f"{wid}.{role}{suffix}", "proof": proof})[7:39],
+                "authorization_epoch": self.state.authorization_epoch,
+                "authorization_proof": proof,
+                "previous_state_hash": self.state.head_hash,
+            })
+        return grants, seq
+
+    def _pool_snapshot(self) -> list[dict[str, Any]]:
+        reviews = self.state.records.get("review", {})
+        return [{
+            "node_id": rec.node_id,
+            "operator_id": rec.operator_id,
+            "model": rec.model,
+            "model_provenance_id": rec.model_provenance_id,
+            "runtime_provenance_id": rec.runtime_provenance_id,
+            "infrastructure": list(rec.infrastructure),
+            "capabilities": rec.declared_capabilities,
+            "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
+        } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if rec.status == "Active"]
+
+    def _validate_workflow_registration(self, payload: dict[str, Any]):
+        body = payload.get("body")
+        keys = {"network_id", "requester_id", "requester_public_key", "requirements", "seed_delay", "task_hash",
+                "task_id", "workflow_id", "workflow_type"}
+        if not isinstance(body, dict) or set(body) != keys or set(payload) != {"operation", "body",
+                                                                              "requester_signature"}:
+            raise RegistryError("malformed workflow registration")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("workflow registration for a different network")
+        wid = body["workflow_id"]
+        if not isinstance(wid, str) or not _IDENTIFIER.match(wid) or len(wid) > 96:
+            raise RegistryError("workflow_id is not a valid identifier")
+        if wid in self.state.workflows or any(c["workflow"]["workflow_id"] == wid
+                                              for c in self.state.checkpoints.values()):
+            raise RegistryError(f"workflow {wid} already exists")
+        rid, rkey = body["requester_id"], body["requester_public_key"]
+        if not isinstance(rid, str) or not _IDENTIFIER.match(rid) or rid in self.state.nodes:
+            raise RegistryError("requester_id must be an identifier that is not a node id")
+        if self.state.requesters.get(rid, rkey) != rkey:
+            raise RegistryError(f"requester {rid} is bound to a different key")
+        if not verify(rkey, self.network_id, "registerWorkflow", body, payload["requester_signature"]):
+            raise RegistryError("invalid requester signature")
+        k = body["seed_delay"]
+        if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_SEED_DELAY:
+            raise RegistryError(f"seed_delay must be an integer in 1..{MAX_SEED_DELAY}")
+        _check_requirements(body["requirements"])
+        pool = self._pool_snapshot()
+
+        def commit() -> None:
+            self.state.requesters.setdefault(rid, rkey)
+            self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self.state.height + 1, body=body,
+                                                      pool=pool, pool_hash=hash_value(pool))
+
+        return commit
+
+    def _validate_beacon(self, payload: dict[str, Any]):
+        round_ = len(self.state.beacons) + 1
+        seed = payload.get("beacon_seed")
+        if not isinstance(seed, str) or not seed:
+            raise RegistryError("beacon round needs a beacon_seed")
+        if self.state.beacon_seed is not None and seed != self.state.beacon_seed:
+            raise RegistryError("beacon_seed differs from the one this ledger's beacon started with")
+        expected = {"beacon_seed": seed, "network_id": self.network_id, "round": round_,
+                    "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, seed, round_)}
+        if payload != expected:
+            raise RegistryError("beacon round does not match the stand-in beacon rule")
+
+        def commit() -> None:
+            self.state.beacon_seed = seed
+            self.state.beacons.append({"round": round_, "height": self.state.height + 1, "value": expected["value"]})
+
+        return commit
+
+    def _validate_role_assignment(self, payload: dict[str, Any]):
+        wf = self.workflow(str(payload.get("workflow_id", "")))
+        if wf.assignment is not None:
+            raise RegistryError(f"workflow {wf.workflow_id} already has a role assignment")
+        if payload != self.prepare_role_assignment(wf.workflow_id):
+            raise RegistryError("role assignment does not match the draw recomputed from the ledger")
+        self._validate_grants(payload["grants"])
+
+        def commit() -> None:
+            wf.assignment = payload
+            wf.outcome = payload["outcome"]
+            wf.current = [dict(a) for a in payload["assignments"]]
+            wf.weakened = list(payload["weakened"])
+            self._commit_grants(wf, payload["grants"])
+
+        return commit
+
+    def _validate_grants(self, grants: list[dict[str, Any]]) -> None:
+        for g in grants:
+            try:
+                schemas.validate("capability_grant", g)
+            except schemas.SchemaError as e:
+                raise RegistryError(str(e)) from e
+
+    def _commit_grants(self, wf: WorkflowState, grants: list[dict[str, Any]]) -> None:
+        for g in grants:
+            wf.grants[g["grant_id"]] = g
+            wf.grant_status[g["grant_id"]] = "active"
+        self.state.issuer_sequence += len(grants)
+
+    def _operator_of(self, wf: WorkflowState, body: dict[str, Any]) -> str:
+        holder = wf.holder(body.get("role", ""))
+        if holder is None or holder["node_id"] != body.get("node_id"):
+            raise RegistryError(f"{body.get('node_id')} does not hold role {body.get('role')} "
+                                f"in workflow {wf.workflow_id}")
+        return holder["operator_id"]
+
+    def active_grant(self, wf: WorkflowState, role: str, node_id: str) -> str | None:
+        return next((gid for gid, g in wf.grants.items() if wf.grant_status[gid] == "active"
+                     and g["subject"]["node_id"] == node_id and g["capability"]["action"] == f"contribute:{role}"),
+                    None)
+
+    def _validate_withdrawal(self, payload: dict[str, Any]):
+        if set(payload) != {"body", "signature", "result", "grants"}:
+            raise RegistryError("malformed withdrawal")
+        body = payload["body"]
+        keys = {"network_id", "node_id", "reason", "role", "signer_id", "signer_kind", "workflow_id"}
+        if not isinstance(body, dict) or set(body) != keys:
+            raise RegistryError("malformed withdrawal")
+        wf = self.workflow(str(body["workflow_id"]))
+        if body["network_id"] != self.network_id:
+            raise RegistryError("withdrawal for a different network")
+        if wf.assignment is None or wf.outcome == "insufficient":
+            raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
+        if body["reason"] not in WITHDRAWAL_REASONS:
+            raise RegistryError(f"withdrawal reason must be one of {WITHDRAWAL_REASONS}")
+        operator = self._operator_of(wf, body)
+        grant_id = self.active_grant(wf, body["role"], body["node_id"])
+        if grant_id is None:
+            raise RegistryError("the role was already contributed (or its grant revoked); it cannot be withdrawn")
+        if body["signer_kind"] == "operator" and body["signer_id"] == operator:
+            key = self.state.operators[operator]
+        elif body["signer_kind"] == "requester" and body["signer_id"] == wf.body["requester_id"] \
+                and body["reason"] == "unavailable":
+            key = wf.body["requester_public_key"]
+        else:
+            raise RegistryError("a withdrawal is signed by the node's operator, or (reason 'unavailable') "
+                                "by the workflow's requester")
+        if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
+            raise RegistryError("invalid withdrawal signature")
+        if payload != self.prepare_withdrawal({"body": body, "signature": payload["signature"]}):
+            raise RegistryError("withdrawal replacement does not match the one recomputed from the ledger")
+        self._validate_grants(payload["grants"])
+
+        def commit() -> None:
+            result = payload["result"]
+            wf.grant_status[grant_id] = "revoked"
+            wf.withdrawn_operators.add(operator)
+            wf.withdrawals.append({"role": body["role"], "node_id": body["node_id"], "operator_id": operator,
+                                   "reason": body["reason"], "signer_kind": body["signer_kind"],
+                                   "height": self.state.height + 1, "outcome": result["outcome"]})
+            self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
+            if result["outcome"] == "insufficient":
+                wf.outcome = "insufficient"
+                wf.current = [a for a in wf.current if a["role"] != body["role"]]
+                return
+            new = next(a for a in result["assignments"] if a["role"] == body["role"])
+            wf.current = [dict(new) if a["role"] == body["role"] else a for a in wf.current]
+            wf.weakened = sorted(set(wf.weakened) | set(result["weakened"]))
+            if wf.weakened:
+                wf.outcome = "assigned_weaker"
+            self._commit_grants(wf, payload["grants"])
+
+        return commit
+
+    def _validate_synthesis(self, payload: dict[str, Any]):
+        keys = {"network_id", "workflow_id", "inputs", "record", "record_hash", "checker_environment",
+                "method_reference"}
+        if set(payload) != keys:
+            raise RegistryError("malformed synthesis record")
+        if payload["network_id"] != self.network_id:
+            raise RegistryError("synthesis for a different network")
+        wf = self.workflow(str(payload["workflow_id"]))
+        if wf.assignment is None or wf.outcome == "insufficient":
+            raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
+        try:
+            schemas.validate("verification_record", payload["record"])
+        except schemas.SchemaError as e:
+            raise RegistryError(str(e)) from e
+        if hash_value(payload["record"]) != payload["record_hash"]:
+            raise RegistryError("record_hash does not match the record")
+        if payload["record"]["task_id"] != wf.body["task_id"]:
+            raise RegistryError("synthesis is for a different task than the workflow")
+        env = payload["checker_environment"]
+        if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
+            raise RegistryError("synthesis must name its checker environment (software_hash, dependencies)")
+        inputs = payload["inputs"]
+        if not isinstance(inputs, dict) or set(inputs) != set(selection.ROLES):
+            raise RegistryError("synthesis inputs must name one checkpoint per role")
+        holders = {}
+        for role in selection.ROLES:
+            ref = inputs[role]
+            cp = self.state.checkpoints.get(ref.get("checkpoint_id", "")) if isinstance(ref, dict) else None
+            if cp is None or cp["workflow"]["workflow_id"] != wf.workflow_id:
+                raise RegistryError(f"{role} input is not a checkpoint of workflow {wf.workflow_id}")
+            p = cp["participants"][0]
+            holder = wf.holder(role)
+            if p["role"] != role or holder is None or p["node_id"] != holder["node_id"]:
+                raise RegistryError(f"{role} input was not produced by the node holding that role")
+            if ref.get("content_hash") != cp["artifact"]["content_hash"]:
+                raise RegistryError(f"{role} input content hash does not match its checkpoint")
+            holders[role] = p["node_id"]
+
+        def commit() -> None:
+            first = not wf.syntheses
+            wf.syntheses.append(payload)
+            if first:  # a repeat submission (other environment, or a fault) is recorded but not counted twice
+                records.apply_synthesis(self.state.records, task_kind=wf.requirements["task_kind"],
+                                        holders=holders, record=payload["record"])
+
+        return commit
+
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def _check_requirements(req: Any) -> None:
+    if not isinstance(req, dict):
+        raise RegistryError("requirements must be an object")
+    allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility"}
+    if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
+        raise RegistryError("requirements have missing or unknown fields")
+    for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
+                          ("insufficient_policy", selection.POLICIES), ("task_kind", selection.TASK_KINDS)):
+        if req[name] not in options:
+            raise RegistryError(f"requirements.{name} must be one of {options}")
+    if (req["mode"] == "fixed") != ("fixed_roles" in req):
+        raise RegistryError("fixed_roles is required for, and only for, mode 'fixed'")
+    if "fixed_roles" in req and (not isinstance(req["fixed_roles"], dict)
+                                 or set(req["fixed_roles"]) != set(selection.ROLES)):
+        raise RegistryError("fixed_roles must name one node per role")
+    if (req["mode"] == "eligible") != ("reviewer_eligibility" in req):
+        raise RegistryError("reviewer_eligibility is required for, and only for, mode 'eligible'")
+    rules = req.get("reviewer_eligibility")
+    if rules is not None and (set(rules) != {"min_reviews", "max_missed_permille", "max_false_rejection_permille"}
+                              or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                                         for v in rules.values())
+                              or max(rules["max_missed_permille"], rules["max_false_rejection_permille"]) > 1000):
+        raise RegistryError("reviewer_eligibility needs integers min_reviews, max_missed_permille and "
+                            "max_false_rejection_permille (permille: 0..1000)")

@@ -13,7 +13,8 @@ This repository currently implements Phase 1 of the roadmap. It tests one questi
 
 What exists:
 
-- Three nodes (hypothesis, adversarial review, independent derivation + synthesis), each with its own operator, model, Ed25519 key and provenance record.
+- A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. The original three-node setup with fixed roles still runs unchanged.
+- Synthesis as a deterministic computation that anyone can reproduce from the ledger and submit; identical submissions are recorded once.
 - Signed artifacts and checkpoints, recorded in a **local hash-chained registry** that enforces the checkpoint rules of spec §8.14 and replay protection. This registry is a stand-in for the Phase 2 chain, not a blockchain.
 - Objective verification adapters: SymPy (integrals, roots, equivalence) and pytest (code).
 - Deterministic synthesis rules: model agreement never marks a claim supported.
@@ -57,6 +58,22 @@ dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl
 ```bash
 dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
 ```
+
+### Task-scoped roles: a pool and the A–D experiment
+
+`configs/pool-mock.toml` is a six-node mock pool under five declared operators, with roles drawn per task:
+
+```bash
+dgi eval --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/pool-mock
+```
+
+Compare the four role-assignment configurations of ADR 0001 §9.1 (A fixed, B random, C random with independence constraints, D C plus reviewer eligibility), each over many seeds, with seed-by-seed comparisons:
+
+```bash
+dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 10 --out eval-results/experiment
+```
+
+Two Phase 1 limits appear in every report: the randomness is a stand-in beacon that anyone who knows its seed can predict, and operator independence is only *declared* (here one person runs every "operator").
 
 > Mock results exercise the pipeline and the metrics. They say nothing about real models.
 

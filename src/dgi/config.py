@@ -1,29 +1,40 @@
 """Load a federation configuration (TOML) and assemble a local federation.
 
-See ``configs/genesis-mock.toml`` for the format. Secrets never live in the
-config: real providers read credentials from the environment.
+See ``configs/genesis-mock.toml`` (three nodes, fixed roles) and
+``configs/pool-mock.toml`` (a pool with task-scoped role assignment, ADR 0001)
+for the format. Secrets never live in the config: real providers read
+credentials from the environment.
+
+Roles: a node's ``role`` is only used by ``[selection] mode = "fixed"`` (the
+pre-ADR setup, kept as experiment configuration A). In every other mode the
+protocol draws the roles for each workflow. A config with no ``[selection]``
+table whose nodes declare exactly one hypothesis, one review and one
+synthesis/derivation node keeps the fixed setup, so existing configs behave as
+before.
 """
 
 from __future__ import annotations
 
 import hashlib
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from .artifacts import ArtifactStore
 from .keys import KeyPair
 from .node import FederationNode, LogicalClock
-from .provenance import ModelProvenance, NodeSpec, RuntimeProvenance, derive_runtime, provenance_differences
+from .provenance import (ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions, derive_runtime,
+                         provenance_differences, software_hash)
 from .providers import ModelProvider, build_provider
 from .registry import LocalRegistry, build_activation, build_provenance_update, build_registration
+from .selection import FIXED_ROLE_ALIASES, ROLES, TASK_KINDS, SelectionConfig
 from .tasks import Task
 from .transport import LocalBus
 from .verification import code_pytest
-from .workflow import Workflow
+from .workflow import Requester, Workflow
 
-ROLES = ("hypothesis", "review", "synthesis")
+REQUESTER_ID = "requester-local"
 
 # Provenance fields the software derives from what actually runs. A config
 # cannot set them: a declared prompt hash would be a claim, not a measurement.
@@ -55,9 +66,37 @@ class FederationConfig:
     nodes: list[NodeConfig]
     allow_code_execution: bool
     deterministic_keys: bool
+    selection: SelectionConfig = field(default_factory=SelectionConfig)
+    baseline_node: str = ""  # node whose model the single-model baselines use
 
     def node_for(self, role: str) -> NodeConfig:
-        return next(n for n in self.nodes if n.spec.role == role)
+        """The node configured with ``role`` (fixed-role configs). ``derivation`` and
+        the older name ``synthesis`` are the same role."""
+        role = FIXED_ROLE_ALIASES.get(role, role)
+        return next(n for n in self.nodes if FIXED_ROLE_ALIASES.get(n.spec.role) == role)
+
+
+def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
+    table = dict(raw.get("selection", {}))
+    unknown = set(table) - {"mode", "independence", "insufficient_policy", "seed_delay", "beacon_seed",
+                            "reviewer_min_reviews",
+                            "reviewer_max_missed_permille", "reviewer_max_false_rejection_permille"}
+    if unknown:
+        raise ValueError(f"unknown [selection] keys: {', '.join(sorted(unknown))}")
+    by_role: dict[str, list[str]] = {}
+    for n in nodes:
+        if n.spec.role:
+            if n.spec.role not in FIXED_ROLE_ALIASES:
+                raise ValueError(f"node {n.spec.node_id}: unknown role {n.spec.role!r}")
+            by_role.setdefault(FIXED_ROLE_ALIASES[n.spec.role], []).append(n.spec.node_id)
+    complete = sorted(by_role) == sorted(ROLES) and all(len(v) == 1 for v in by_role.values())
+    mode = table.pop("mode", "fixed" if complete and len(nodes) == 3 else "constrained")
+    if mode == "fixed" and not complete:
+        raise ValueError(f"selection mode 'fixed' needs exactly one node per role {ROLES}; got "
+                         + ", ".join(f"{r}={v}" for r, v in sorted(by_role.items())))
+    return SelectionConfig(mode=mode, fixed_roles={r: v[0] for r, v in by_role.items()} if complete else {},
+                           **{k: (int(v) if k not in ("independence", "insufficient_policy", "beacon_seed") else str(v))
+                              for k, v in table.items()})
 
 
 def load_config(path: Path) -> FederationConfig:
@@ -73,7 +112,7 @@ def load_config(path: Path) -> FederationConfig:
         spec = NodeSpec(
             node_id=n["node_id"],
             operator_id=n["operator_id"],
-            role=n["role"],
+            role=n.get("role", ""),
             model=ModelProvenance(
                 model_id=m["model_id"], family=m["family"], provider=m["provider"], version=m.get("version", "unspecified"),
                 architecture=m.get("architecture", "unknown"), known_ancestors=tuple(m.get("known_ancestors", [])),
@@ -82,19 +121,30 @@ def load_config(path: Path) -> FederationConfig:
             runtime=RuntimeProvenance(runtime_id=r.get("runtime_id", "dgi-reference-node"), version="derived",
                                       image_digest=r.get("image_digest"), sandbox=r.get("sandbox", "none")),
             infrastructure=tuple(n.get("infrastructure", [])),
+            capabilities=tuple(n.get("capabilities", TASK_KINDS)),
         )
+        bad = [c for c in spec.capabilities if c not in TASK_KINDS] or \
+            (["(none)"] if not spec.capabilities else []) or \
+            (["(duplicates)"] if len(set(spec.capabilities)) != len(spec.capabilities) else [])
+        if bad:
+            raise ValueError(f"node {spec.node_id}: capabilities must be distinct kinds from {TASK_KINDS}; "
+                             f"got {', '.join(bad)}")
         nodes.append(NodeConfig(spec=spec, provider=n["provider"]))
-    roles = sorted(n.spec.role for n in nodes)
-    if roles != sorted(ROLES):
-        raise ValueError(f"Phase 1 needs exactly one node per role {ROLES}; got {roles}")
+    if len(nodes) < 3:
+        raise ValueError("a federation needs at least three nodes (hypothesis, derivation and review)")
     if len({n.spec.node_id for n in nodes}) != len(nodes):
         raise ValueError("duplicate node_id")
     verification = raw.get("verification", {})
+    baseline = str(raw.get("evaluation", {}).get("baseline_node", ""))
+    if baseline and baseline not in {n.spec.node_id for n in nodes}:
+        raise ValueError(f"[evaluation] baseline_node {baseline!r} is not a node in this config")
     return FederationConfig(
         network_id=raw["network_id"],
         nodes=nodes,
         allow_code_execution=bool(verification.get("allow_code_execution", False)),
         deterministic_keys=bool(raw.get("deterministic_keys", False)),
+        selection=_selection(raw, nodes),
+        baseline_node=baseline,
     )
 
 
@@ -107,9 +157,21 @@ class Federation:
     nodes: dict[str, FederationNode]
     providers: dict[str, ModelProvider]
     workflow: Workflow
+    requester: Requester
 
     def by_role(self, role: str) -> FederationNode:
-        return next(n for n in self.nodes.values() if n.spec.role == role)
+        """The node *configured* with a role (fixed-role configs only)."""
+        return self.nodes[self.config.node_for(role).spec.node_id]
+
+    def baseline(self) -> FederationNode:
+        """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
+        else the configured hypothesis node, else the first node."""
+        if self.config.baseline_node:
+            return self.nodes[self.config.baseline_node]
+        try:
+            return self.by_role("hypothesis")
+        except StopIteration:
+            return self.nodes[self.config.nodes[0].spec.node_id]
 
 
 def _key(cfg: FederationConfig, state_dir: Path | None, name: str) -> KeyPair:
@@ -145,9 +207,15 @@ def effective_spec(spec: NodeSpec, provider: ModelProvider, cfg: FederationConfi
                    runtime=derive_runtime(spec.runtime, verification_policy(cfg)))
 
 
+def checker_environment(cfg: FederationConfig) -> dict[str, Any]:
+    """The environment objective checks run in, named in every synthesis record (ADR 0001 §8)."""
+    return {"software_hash": software_hash(), "dependencies": dict(dependency_versions()),
+            "verification_policy": verification_policy(cfg)}
+
+
 def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Path | None = None,
                      providers: dict[str, ModelProvider] | None = None,
-                     accept_provenance_change: bool = False) -> Federation:
+                     accept_provenance_change: bool = False, run_label: str = "") -> Federation:
     """Assemble the federation.
 
     A node whose provenance (declared or derived) differs from its registered
@@ -180,6 +248,10 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
             registry.activate_node(build_activation(cfg.network_id, spec.node_id, op_key))
         elif existing.public_key != node_key.public:
             raise ValueError(f"node {spec.node_id} is registered with a different key")
+        elif sorted(existing.declared_capabilities) != sorted(spec.capabilities):
+            raise ValueError(f"node {spec.node_id} declares capabilities {sorted(spec.capabilities)}, but it is "
+                             f"registered with {sorted(existing.declared_capabilities)}; Phase 1 has no operation "
+                             "to change them (use a new state directory)")
         elif (existing.model_provenance_id, existing.runtime_provenance_id) != \
                 (spec.model.provenance_id, spec.runtime.provenance_id):
             if not accept_provenance_change:
@@ -191,9 +263,8 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
         nodes[spec.node_id] = FederationNode(spec, node_key, provider, registry=registry, store=store, bus=bus,
                                              tasks=task_map, clock=clock)
 
-    def role(r: str) -> FederationNode:
-        return next(n for n in nodes.values() if n.spec.role == r)
-
-    workflow = Workflow(registry, role("hypothesis"), role("review"), role("synthesis"),
-                        allow_code_execution=cfg.allow_code_execution)
-    return Federation(cfg, registry, store, bus, nodes, built, workflow)
+    requester = Requester(REQUESTER_ID, key("requester"), bus, cfg.network_id, clock)
+    workflow = Workflow(registry, store, nodes, requester, cfg.selection,
+                        allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
+                        run_label=run_label)
+    return Federation(cfg, registry, store, bus, nodes, built, workflow, requester)

@@ -1,0 +1,360 @@
+"""Task-scoped role selection (ADR 0001 §4, Phase 1).
+
+Pure, deterministic functions. Anyone holding the frozen pool, the seed and the
+workflow's requirements can recompute a draw, and the registry does exactly
+that before it accepts a ``roleAssignment`` or ``recordWithdrawal`` record.
+
+The draw (ADR 0001 §4.2) is rendezvous hashing over **operators**, then over the
+chosen operator's nodes::
+
+    rank(role, o) = H(seed | workflow_id | role | o.operator_id)
+
+The assignment is the first one, in rank order (hypothesis, then derivation,
+then review), that satisfies every constraint. The same ranking is the
+replacement order when a selected node withdraws (§4.3): there is never a new
+draw and never a new seed.
+
+Constraints are never relaxed silently (§4.5). When they cannot be met, the
+outcome is ``insufficient``; only under the ``run_weaker`` policy does the
+workflow run anyway, and then every constraint it broke is listed in
+``weakened`` and travels into the synthesis record, which caps the status.
+
+Phase 1 limits, stated rather than hidden:
+
+* the seed comes from a stand-in beacon: round *r* is ``H(beacon_seed | r)``,
+  recorded in the ledger. Like a real beacon (for example drand) its values do
+  not depend on the ledger's contents, so a requester cannot steer them by
+  choosing what to register. Unlike one, anyone who knows the beacon seed can
+  compute every future round, so it is **not manipulation-resistant**
+  (``RANDOMNESS_SOURCE``);
+* operator independence is only **declared** (ADR 0001 §7): one person may run
+  every "operator" in a local pool.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, Iterable
+
+from . import diversity
+
+SELECTION_PROTOCOL = "protocol:role-selection:v1"
+RANDOMNESS_SOURCE = "local-standin-beacon"
+INDEPENDENCE_EVIDENCE = "declared"
+ROLES = ("hypothesis", "derivation", "review")
+MODES = ("fixed", "random", "constrained", "eligible")
+INDEPENDENCE_LEVELS = ("default", "strict")
+POLICIES = ("wait", "run_weaker", "cancel")
+TASK_KINDS = ("math", "code", "general")
+# Config role names accepted for fixed assignment; "synthesis" is the pre-ADR name of
+# the node that also produced the derivation.
+FIXED_ROLE_ALIASES = {"hypothesis": "hypothesis", "derivation": "derivation", "synthesis": "derivation",
+                      "review": "review"}
+
+# Constraint names, as they appear in ledger records.
+C_CAPABILITY = "capability_match"
+C_DISTINCT_NODES = "distinct_nodes"
+C_DER_OPERATOR = "derivation_operator_differs_from_hypothesis"
+C_REV_OPERATOR = "review_operator_differs_from_hypothesis"
+C_ALL_OPERATORS = "all_operators_distinct"
+C_DER_INDEPENDENT = "derivation_independent_of_hypothesis"
+C_REVIEWER_ELIGIBLE = "reviewer_eligible"
+
+STRUCTURAL = (C_CAPABILITY, C_DISTINCT_NODES)  # never weakened
+
+
+@dataclass(frozen=True)
+class SelectionConfig:
+    """The ``[selection]`` table of a federation config.
+
+    ``mode`` is one of the four configurations of the ADR 0001 §9.1 experiment:
+
+    * ``fixed`` (A): roles come from the config's ``role`` fields, as before ADR 0001;
+    * ``random`` (B): the draw, with only the structural constraints;
+    * ``constrained`` (C): the draw with the §4.4 independence constraints;
+    * ``eligible`` (D): C plus reviewer eligibility from performance records.
+    """
+
+    mode: str = "constrained"
+    independence: str = "default"
+    insufficient_policy: str = "run_weaker"
+    seed_delay: int = 1
+    beacon_seed: str = ""  # stand-in beacon seed; empty: the network id
+    reviewer_min_reviews: int = 10
+    reviewer_max_missed_permille: int = 700
+    reviewer_max_false_rejection_permille: int = 300
+    fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
+
+    def __post_init__(self) -> None:
+        for name, value, options in (("mode", self.mode, MODES), ("independence", self.independence,
+                                                                    INDEPENDENCE_LEVELS),
+                                     ("insufficient_policy", self.insufficient_policy, POLICIES)):
+            if value not in options:
+                raise ValueError(f"selection.{name} must be one of {options}, not {value!r}")
+        if self.mode == "fixed" and set(self.fixed_roles) != set(ROLES):
+            raise ValueError("selection mode 'fixed' needs one node per role "
+                             "(nodes with role = hypothesis, review and derivation/synthesis)")
+
+    def requirements(self, task_kind: str) -> dict[str, Any]:
+        req: dict[str, Any] = {"mode": self.mode, "independence": self.independence,
+                               "insufficient_policy": self.insufficient_policy, "task_kind": task_kind}
+        if self.mode == "fixed":
+            req["fixed_roles"] = dict(self.fixed_roles)
+        if self.mode == "eligible":
+            req["reviewer_eligibility"] = {
+                "min_reviews": self.reviewer_min_reviews,
+                "max_missed_permille": self.reviewer_max_missed_permille,
+                "max_false_rejection_permille": self.reviewer_max_false_rejection_permille}
+        return req
+
+
+def constraints_for(requirements: dict[str, Any]) -> list[str]:
+    """The constraints a workflow's requirements impose, in a fixed order."""
+    mode, independence = requirements["mode"], requirements["independence"]
+    out = list(STRUCTURAL)
+    if mode in ("fixed", "constrained", "eligible"):
+        # Fixed assignment is judged by the same rules as a draw, so a config that
+        # breaks them is labelled weaker rather than passed off as constrained.
+        out += [C_DER_OPERATOR, C_REV_OPERATOR]
+        if independence == "strict":
+            out += [C_ALL_OPERATORS, C_DER_INDEPENDENT]
+    if mode == "eligible":
+        out.append(C_REVIEWER_ELIGIBLE)
+    return out
+
+
+def preferences_for(requirements: dict[str, Any]) -> list[str]:
+    """Constraints the draw tries first and drops, without weakening anything, if the pool cannot meet them.
+
+    Under default independence an independent derivation contributor is not
+    required (without one the outcome can be at most ``supported``, ADR 0001
+    §4.4), but the draw looks for one first, so that ``reproduced`` stays
+    reachable whenever the pool allows it.
+    """
+    if requirements["mode"] in ("constrained", "eligible") and requirements["independence"] == "default":
+        return [C_DER_INDEPENDENT]
+    return []
+
+
+def rank_key(seed: str, workflow_id: str, role: str, key: str) -> str:
+    return hashlib.sha256(f"DGI-ROLE-DRAW|{seed}|{workflow_id}|{role}|{key}".encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Pool entries
+# ---------------------------------------------------------------------------
+
+def _as_record(entry: dict[str, Any]) -> SimpleNamespace:
+    """The attributes :func:`dgi.diversity.pair_relationships` reads."""
+    return SimpleNamespace(node_id=entry["node_id"], operator_id=entry["operator_id"], model=entry["model"],
+                           runtime_provenance_id=entry["runtime_provenance_id"],
+                           infrastructure=entry["infrastructure"])
+
+
+def independent(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """``diversity.independence`` stays the single definition (ADR 0001 §4.4)."""
+    return diversity.independence(diversity.pair_relationships(_as_record(a), _as_record(b)))
+
+
+def reviewer_eligible(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    """Published, deterministic thresholds (ADR 0001 §6.3); not a ranking.
+
+    Evidence comes from reviews of hypotheses that got a *definitive* objective
+    result (Phase 1's stand-in for hidden calibration tasks), kept per kind of
+    task. The two error rates are judged separately, each over the cases where
+    it can occur, because one rate over all reviews flatters a reviewer that
+    accepts everything whenever most hypotheses happen to be right:
+
+    * missed errors: wrong hypotheses not rejected (accepted, or "unclear");
+    * false rejections: right hypotheses rejected.
+
+    A rate counts only once it rests on ``min_reviews`` cases. Until then the
+    node is a newcomer for that rate: eligible for default workflows, so it
+    can build a record, but not for strict ones.
+    """
+    rules = requirements["reviewer_eligibility"]
+    rec = entry.get("review_records", {}).get(requirements["task_kind"], {})
+    get = lambda k: rec.get(k, 0)  # noqa: E731
+    wrong_seen = get("correct_rejections") + get("missed_errors") + get("unclear_on_wrong")
+    right_seen = get("false_rejections") + get("correct_accepts") + get("unclear_on_right")
+    checks = ((wrong_seen, get("missed_errors") + get("unclear_on_wrong"), rules["max_missed_permille"]),
+              (right_seen, get("false_rejections"), rules["max_false_rejection_permille"]))
+    for seen, bad, limit in checks:
+        if seen < rules["min_reviews"]:
+            if requirements["independence"] == "strict":
+                return False
+            continue
+        if bad * 1000 > limit * seen:
+            return False
+    return True
+
+
+def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str],
+               requirements: dict[str, Any]) -> list[str]:
+    """Constraints a (possibly partial) assignment breaks, in the given order."""
+    kind = requirements["task_kind"]
+    h, d, r = (assignment.get(role) for role in ROLES)
+    out = []
+    for c in constraints:
+        bad = False
+        if c == C_CAPABILITY:
+            bad = any(e is not None and kind not in e["capabilities"] for e in (h, d, r))
+        elif c == C_DISTINCT_NODES:
+            ids = [e["node_id"] for e in (h, d, r) if e is not None]
+            bad = len(ids) != len(set(ids))
+        elif c == C_DER_OPERATOR:
+            bad = h is not None and d is not None and h["operator_id"] == d["operator_id"]
+        elif c == C_REV_OPERATOR:
+            bad = h is not None and r is not None and h["operator_id"] == r["operator_id"]
+        elif c == C_ALL_OPERATORS:
+            ops = [e["operator_id"] for e in (h, d, r) if e is not None]
+            bad = len(ops) != len(set(ops))
+        elif c == C_DER_INDEPENDENT:
+            bad = h is not None and d is not None and not independent(h, d)["established"]
+        elif c == C_REVIEWER_ELIGIBLE:
+            bad = r is not None and not reviewer_eligible(r, requirements)
+        else:
+            raise ValueError(f"unknown constraint {c!r}")
+        if bad:
+            out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The draw
+# ---------------------------------------------------------------------------
+
+def rankings(pool: list[dict[str, Any]], seed: str, workflow_id: str) -> dict[str, list[str]]:
+    """Per role: operators in rank order (lowest hash first). Also the replacement order."""
+    operators = sorted({e["operator_id"] for e in pool})
+    return {role: sorted(operators, key=lambda o: rank_key(seed, workflow_id, role, o)) for role in ROLES}
+
+
+def _candidates(pool: list[dict[str, Any]], seed: str, workflow_id: str, role: str,
+                ranking: list[str], excluded: set[str]) -> list[dict[str, Any]]:
+    """Nodes for a role, ordered by operator rank, then by node rank within the operator."""
+    out = []
+    for op in ranking:
+        if op in excluded:
+            continue
+        nodes = [e for e in pool if e["operator_id"] == op]
+        out += sorted(nodes, key=lambda e: rank_key(seed, workflow_id, role, e["node_id"]))
+    return out
+
+
+def _search(pool, seed, workflow_id, ranks, constraints, requirements, fixed: dict[str, dict[str, Any]],
+            excluded: set[str]) -> dict[str, dict[str, Any]] | None:
+    """First assignment in rank order (lexicographic over roles) satisfying ``constraints``."""
+    options = []
+    for role in ROLES:
+        if role in fixed:
+            options.append([fixed[role]])
+        else:
+            options.append(_candidates(pool, seed, workflow_id, role, ranks[role], excluded))
+
+    def extend(i: int, partial: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+        if i == len(ROLES):
+            return partial
+        for entry in options[i]:
+            trial = {**partial, ROLES[i]: entry}
+            if not violations(trial, constraints, requirements):
+                found = extend(i + 1, trial)
+                if found is not None:
+                    return found
+        return None
+
+    return extend(0, {})
+
+
+def _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded):
+    prefs = preferences_for(requirements)
+    if prefs:
+        found = _search(pool, seed, workflow_id, ranks, constraints + prefs, requirements, fixed, excluded)
+        if found is not None:
+            return found
+    return _search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded)
+
+
+def _summary(assignment: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    return [{"role": role, "node_id": assignment[role]["node_id"], "operator_id": assignment[role]["operator_id"]}
+            for role in ROLES]
+
+
+def _notes(assignment: dict[str, dict[str, Any]] | None) -> list[str]:
+    if not assignment:
+        return []
+    ind = independent(assignment["hypothesis"], assignment["derivation"])
+    if ind["established"]:
+        return []
+    return ["hypothesis and derivation contributors are not established as independent ("
+            + "; ".join(ind["reasons"]) + "): the outcome can be at most 'supported'"]
+
+
+def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any]) -> dict[str, Any]:
+    """Compute the role assignment for a workflow. Pure and deterministic."""
+    constraints = constraints_for(requirements)
+    ranks = rankings(pool, seed, workflow_id)
+    by_id = {e["node_id"]: e for e in pool}
+    result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
+                              "rankings": ranks, "weakened": [], "unmet": []}
+
+    if requirements["mode"] == "fixed":
+        fixed_ids = requirements["fixed_roles"]
+        missing = [f"{role}: node {fixed_ids[role]} is not an Active node at the pool height"
+                   for role in ROLES if fixed_ids[role] not in by_id]
+        if missing:
+            return {**result, "outcome": "insufficient", "assignments": [], "unmet": missing, "notes": []}
+        chosen: dict[str, dict[str, Any]] | None = {role: by_id[fixed_ids[role]] for role in ROLES}
+        broken = violations(chosen, constraints, requirements)
+    else:
+        chosen = _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, {}, set())
+        broken = []
+        if chosen is None:
+            # Which constraints stand in the way: the ones the structural-only draw breaks.
+            chosen = _search(pool, seed, workflow_id, ranks, list(STRUCTURAL), requirements, {}, set())
+            broken = violations(chosen, constraints, requirements) if chosen else list(STRUCTURAL)
+
+    return _finish(result, chosen, broken, requirements)
+
+
+def _finish(result: dict[str, Any], chosen: dict[str, dict[str, Any]] | None, broken: list[str],
+            requirements: dict[str, Any]) -> dict[str, Any]:
+    if chosen is None or any(c in STRUCTURAL for c in broken):
+        unmet = broken or list(STRUCTURAL)
+        return {**result, "outcome": "insufficient", "assignments": [], "unmet": unmet, "notes": []}
+    if not broken:
+        return {**result, "outcome": "assigned", "assignments": _summary(chosen), "notes": _notes(chosen)}
+    if requirements["insufficient_policy"] == "run_weaker":
+        return {**result, "outcome": "assigned_weaker", "assignments": _summary(chosen), "weakened": broken,
+                "notes": _notes(chosen)}
+    return {**result, "outcome": "insufficient", "assignments": [], "unmet": broken, "notes": []}
+
+
+def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
+                current: list[dict[str, str]], role: str, excluded_operators: set[str]) -> dict[str, Any]:
+    """Deterministic replacement for ``role`` (ADR 0001 §4.3).
+
+    The next operator in the role's ranking that satisfies the constraints given
+    the other roles; withdrawn operators are excluded from the whole workflow.
+    """
+    constraints = constraints_for(requirements)
+    ranks = rankings(pool, seed, workflow_id)
+    by_id = {e["node_id"]: e for e in pool}
+    fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
+    result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
+                              "weakened": [], "unmet": []}
+    if requirements["mode"] == "fixed":
+        # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
+        return {**result, "outcome": "insufficient", "assignments": [],
+                "unmet": [f"{role}: fixed assignment has no replacement"], "notes": []}
+    chosen = _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded_operators)
+    broken: list[str] = []
+    if chosen is None:
+        chosen = _search(pool, seed, workflow_id, ranks, list(STRUCTURAL), requirements, fixed, excluded_operators)
+        broken = violations(chosen, constraints, requirements) if chosen else list(STRUCTURAL)
+    out = _finish(result, chosen, broken, requirements)
+    out.pop("rankings", None)
+    return out
+

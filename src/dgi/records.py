@@ -1,0 +1,80 @@
+"""Performance records: public counts per node, role and kind of task (ADR 0001 §6).
+
+Records, not scores. They are counted by the registry from synthesis records in
+the ledger, so anyone replaying the ledger gets the same numbers, and they are
+never combined into one number (spec §4.6).
+
+A review is *calibrated* when the hypothesis it reviewed got a definitive
+objective result: it failed a check (a failed check is definitive, even a
+partial one), or it passed a **complete** check. Only then is the right verdict
+known. In Phase 1 every such task acts as a calibration task; reviewers are not
+told which tasks those are, but the hidden calibration set the ADR describes
+(§6.2) is not built yet.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+REVIEW_FIELDS = ("reviews", "calibrated", "correct_rejections", "missed_errors", "unclear_on_wrong",
+                 "correct_accepts", "false_rejections", "unclear_on_right")
+CONTRIBUTION_FIELDS = ("contributions", "passed_complete_check", "passed_partial_check", "failed_check",
+                       "no_check", "provider_errors")
+
+
+def _bump(table: dict[str, Any], keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:
+    node = table
+    for k in keys[:-1]:
+        node = node.setdefault(k, {})
+    counters = node.setdefault(keys[-1], {f: 0 for f in fields})
+    for u in updates:
+        counters[u] += 1
+
+
+def definitive(check: dict[str, Any]) -> bool | None:
+    """True/False if the check settles correctness, None if it does not."""
+    if check["outcome"] == "failed":
+        return False
+    if check["outcome"] == "passed" and check.get("complete", False):
+        return True
+    return None
+
+
+def review_updates(hypothesis_check: dict[str, Any], verdict: str) -> list[str]:
+    updates = ["reviews"]
+    truth = definitive(hypothesis_check)
+    if truth is None:
+        return updates
+    updates.append("calibrated")
+    if verdict == "unclear":
+        updates.append("unclear_on_right" if truth else "unclear_on_wrong")
+    elif truth is False:
+        updates.append("correct_rejections" if verdict == "reject" else "missed_errors")
+    else:
+        updates.append("false_rejections" if verdict == "reject" else "correct_accepts")
+    return updates
+
+
+def contribution_updates(check: dict[str, Any], had_error: bool) -> list[str]:
+    updates = ["contributions"]
+    if had_error:
+        updates.append("provider_errors")
+    if check["outcome"] == "passed":
+        updates.append("passed_complete_check" if check.get("complete", False) else "passed_partial_check")
+    elif check["outcome"] == "failed":
+        updates.append("failed_check")
+    else:
+        updates.append("no_check")
+    return updates
+
+
+def apply_synthesis(records: dict[str, Any], *, task_kind: str, holders: dict[str, str],
+                    record: dict[str, Any]) -> None:
+    """Count one workflow's outcome. ``holders`` maps role -> node_id."""
+    checks = {c["subject"]: c for c in record["objective_checks"]}
+    errors = {lim.split(" provider error")[0] for lim in record["limitations"] if " provider error: " in lim}
+    _bump(records.setdefault("review", {}), (holders["review"], task_kind), REVIEW_FIELDS,
+          review_updates(checks["hypothesis"], record["review"]["verdict"]))
+    for role in ("hypothesis", "derivation"):
+        _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS,
+              contribution_updates(checks[role], role in errors))

@@ -24,7 +24,8 @@
           "subject": {"enum": ["hypothesis", "derivation"]},
           "method": {"type": "string"},
           "outcome": {"enum": ["passed", "failed", "error", "not_applicable", "skipped"]},
-          "detail": {"type": "string"}
+          "detail": {"type": "string"},
+          "complete": {"type": "boolean", "description": "Whether passing this check means the answer is correct (complete) or not (partial)."}
         }
       }
     },
@@ -65,12 +66,28 @@
             "a": {"type": "string"},
             "b": {"type": "string"},
             "established": {"type": "boolean"},
-            "reasons": {"type": "array", "items": {"type": "string"}}
+            "reasons": {"type": "array", "items": {"type": "string"}},
+            "evidence_level": {"enum": ["declared", "attested", "challenged"],
+                               "description": "What the judgement relies on (ADR 0001 §7). Phase 1: declared only."}
           }
         }
       }
     },
     "limitations": {"type": "array", "items": {"type": "string"}},
+    "role_assignment": {
+      "description": "How the contributors were chosen (ADR 0001). Absent in records made before task-scoped role assignment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "outcome", "weakened", "selection_protocol", "randomness_source", "withdrawals"],
+      "properties": {
+        "mode": {"enum": ["fixed", "random", "constrained", "eligible"]},
+        "outcome": {"enum": ["assigned", "assigned_weaker"]},
+        "weakened": {"type": "array", "items": {"type": "string"}},
+        "selection_protocol": {"type": "string"},
+        "randomness_source": {"type": "string"},
+        "withdrawals": {"type": "integer", "minimum": 0}
+      }
+    },
     "method_reference": {"type": "string"}
   }
 }

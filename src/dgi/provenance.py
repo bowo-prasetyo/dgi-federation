@@ -114,10 +114,14 @@ class NodeSpec:
     model: ModelProvenance
     runtime: RuntimeProvenance
     infrastructure: tuple[str, ...] = field(default=())  # e.g. ("cloud:provider-x", "region:eu-1")
+    # Kinds of task the node declares it can handle (ADR 0001 §4.4).
+    capabilities: tuple[str, ...] = field(default=("math", "code", "general"))
 
     @property
     def agent_id(self) -> str:
-        return f"{self.node_id}/agent-{self.role}"
+        # ``role`` is only a config preference for fixed assignment (ADR 0001): roles are
+        # task-scoped and recorded per contribution, not part of a node's identity.
+        return f"{self.node_id}/agent-{self.role}" if self.role else f"{self.node_id}/agent"
 
 
 # ---------------------------------------------------------------------------
