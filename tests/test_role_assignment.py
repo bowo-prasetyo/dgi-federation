@@ -478,3 +478,30 @@ def test_experiment_runs_all_configurations(pool_config, math_tasks):
     assert report["paired"]["C_vs_D"]["accuracy"]["equal"] == 2
     md = experiment_markdown(report)
     assert "Mock providers in use" in md and "declared" in md
+
+
+def test_experiment_compares_every_run_with_the_baselines(pool_config, math_tasks):
+    tasks = math_tasks[:20]
+    report = run_experiment(pool_config, tasks, seeds=2, configurations=("A", "C"))
+    base = report["baselines"]
+    assert base["node_id"] == pool_config.baseline_node_id()
+    assert set(base["arms"]) == {"verified_best_of_3", "single"}
+    assert "correct" not in base  # per-task values stay internal; the task lists below carry them
+    for letter, runs in (("A", 1), ("C", 2)):
+        v = report["configurations"][letter]["vs_baselines"]["verified_best_of_3"]
+        assert len(v["per_run"]) == runs
+        assert v["runs_ahead"] + v["runs_behind"] + v["runs_tied"] == runs
+        for r in v["per_run"]:
+            assert len(r["only_configuration_tasks"]) == r["only_configuration_correct"]
+            assert len(r["only_baseline_tasks"]) == r["only_baseline_correct"]
+            assert not set(r["only_configuration_tasks"]) & set(r["only_baseline_tasks"])
+    # Cross-check A's split against the per-run accuracies: A's correct count minus the
+    # baseline's equals (only A right) minus (only the baseline right).
+    a = report["configurations"]["A"]
+    r = a["vs_baselines"]["verified_best_of_3"]["per_run"][0]
+    a_correct = round(a["per_run"][0]["accuracy"] * len(tasks))
+    b_correct = round(base["arms"]["verified_best_of_3"]["accuracy"] * len(tasks))
+    assert a_correct - b_correct == r["only_configuration_correct"] - r["only_baseline_correct"]
+    md = experiment_markdown(report)
+    assert "Against the single-model baselines" in md and "Configuration A against checked best-of-3" in md
+    assert "exploratory" in md

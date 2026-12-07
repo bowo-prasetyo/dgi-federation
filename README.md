@@ -73,7 +73,7 @@ Compare the four role-assignment configurations of ADR 0001 §9.1 (A fixed, B ra
 dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 10 --out eval-results/experiment
 ```
 
-Two Phase 1 limits appear in every report: the randomness is a stand-in beacon that anyone who knows its seed can predict, and operator independence is only *declared* (here one person runs every "operator").
+Every run is also compared task by task with the baseline node's own *single answer* and *checked best-of-3*, from the same answers, with an exact sign test. Two Phase 1 limits appear in every report: the randomness is a stand-in beacon that anyone who knows its seed can predict, and operator independence is only *declared* (here one person runs every "operator").
 
 ### Real models: record once, replay for many draws
 
@@ -86,6 +86,8 @@ dgi record --config configs/colab-pool.example.toml --tasks benchmarks/math-60.j
 ```bash
 dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl --replay pool-cache --seeds 20 --out eval-results/pool-experiment
 ```
+
+A comparison picked after seeing these results is exploratory: the same answers suggest it and test it. To confirm it on fresh tasks, record and replay `benchmarks/math-60b.jsonl`, the other half of math-120, which shares no task with math-60.
 
 Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. Reports and provenance say the answers were replayed. Step-by-step cells for a five-model pool on one GPU: [Colab](docs/colab/real-pool-experiment.md), or [Kaggle](docs/kaggle/real-pool-experiment.md) as one cell that runs unattended, with `dgi record --stop-after` to finish within Kaggle's 12-hour limit.
 
