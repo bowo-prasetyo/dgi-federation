@@ -42,6 +42,21 @@ class LogicalClock:
         return self._now
 
 
+def solution_content(task: Task, provider: ModelProvider, default_model: str, *, sample: int = 0) -> dict[str, Any]:
+    """A node's answer to a task, as stored in its artifact and shown to a reviewer.
+
+    Shared by the workflow and by answer recording (``dgi.replay``), so that a
+    recorded review was made of exactly the content a live reviewer would see.
+    """
+    try:
+        result = provider.solve(task, sample=sample)
+        return {"task_id": task.task_id, "answer": result["answer"], "rationale": result["rationale"],
+                "served_model": result.get("served_model", default_model), "error": None}
+    except ProviderError as e:
+        return {"task_id": task.task_id, "answer": None, "rationale": "", "served_model": default_model,
+                "error": str(e)}
+
+
 @dataclass
 class Produced:
     artifact: SignedArtifact
@@ -141,13 +156,7 @@ class FederationNode:
     def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str, *, role: str,
               grant_id: str | None = None) -> Produced:
         self.check_grant(workflow_id, role, grant_id)
-        try:
-            result = self.provider.solve(task)
-            content = {"task_id": task.task_id, "answer": result["answer"], "rationale": result["rationale"],
-                       "served_model": result.get("served_model", self.spec.model.model_id), "error": None}
-        except ProviderError as e:
-            content = {"task_id": task.task_id, "answer": None, "rationale": "",
-                       "served_model": self.spec.model.model_id, "error": str(e)}
+        content = solution_content(task, self.provider, self.spec.model.model_id)
         return self.produce(workflow_id=workflow_id, artifact_type=artifact_type, content=content,
                             sequence=sequence, parents=[], role=role, grant_id=grant_id)
 

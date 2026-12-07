@@ -69,6 +69,16 @@ class FederationConfig:
     selection: SelectionConfig = field(default_factory=SelectionConfig)
     baseline_node: str = ""  # node whose model the single-model baselines use
 
+    def baseline_node_id(self) -> str:
+        """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
+        else the configured hypothesis node, else the first node."""
+        if self.baseline_node:
+            return self.baseline_node
+        try:
+            return self.node_for("hypothesis").spec.node_id
+        except StopIteration:
+            return self.nodes[0].spec.node_id
+
     def node_for(self, role: str) -> NodeConfig:
         """The node configured with ``role`` (fixed-role configs). ``derivation`` and
         the older name ``synthesis`` are the same role."""
@@ -164,14 +174,7 @@ class Federation:
         return self.nodes[self.config.node_for(role).spec.node_id]
 
     def baseline(self) -> FederationNode:
-        """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
-        else the configured hypothesis node, else the first node."""
-        if self.config.baseline_node:
-            return self.nodes[self.config.baseline_node]
-        try:
-            return self.by_role("hypothesis")
-        except StopIteration:
-            return self.nodes[self.config.nodes[0].spec.node_id]
+        return self.nodes[self.config.baseline_node_id()]
 
 
 def _key(cfg: FederationConfig, state_dir: Path | None, name: str) -> KeyPair:

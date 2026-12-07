@@ -1,0 +1,150 @@
+# A five-model pool for the role-assignment experiment (ADR 0001 §9.1) on one
+# Google Colab T4, served by Ollama (OpenAI-compatible API on localhost:11434).
+# See docs/colab/real-pool-experiment.md for the notebook cells.
+#
+# Workflow: record every answer once on the GPU, then replay for many seeds:
+#
+#   dgi record --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl \
+#              --cache /content/drive/MyDrive/dgi/pool-cache
+#   dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl \
+#              --replay /content/drive/MyDrive/dgi/pool-cache --seeds 20 --out eval-results/pool-experiment
+#
+# Five model families, none of them "thinking" models (thinking makes answers
+# long and slow on a T4). Their weights do not all fit in the T4's memory at
+# once; `dgi record` asks one model at a time, so each is loaded about twice.
+#
+# Operators: each node declares its own operator, so the draw has something to
+# separate. In fact one person (you) runs them all on one machine: operator
+# independence is SIMULATED (ADR 0001 §7, §9.1), and reports say so.
+#
+# Sampling is pinned (temperature 0, fixed seed) so answers are as repeatable
+# as the GPU allows; recording then fixes one answer per prompt. Changing any
+# prompt or inference setting invalidates the recorded answers: replay refuses
+# them, and you record into a new cache directory.
+#
+# Provenance: put each model's ID from `ollama list` in weights_hash, e.g.
+# weights_hash = "ollama:845dbda0ea48", so a silently re-pulled model shows up.
+#
+# Lineage: "declared" means the base model and its maker are stated in the
+# public model card; the four base models here were trained separately by
+# different organisations. That is a declaration taken from model cards, not
+# something DGI verified. Phi-4-mini is left "partial": it was trained largely
+# on synthetic data produced by other models, so its lineage is not fully
+# known, and it is never counted as independent of anything.
+#
+# The `role` fields are used only by configuration A (fixed roles).
+
+network_id = "dgi-colab-pool"
+deterministic_keys = false
+
+[selection]
+mode = "constrained"
+independence = "default"
+insufficient_policy = "run_weaker"
+seed_delay = 1
+# Reviewer eligibility (configuration D). With 40 tasks a reviewer sees about
+# 8 per run, so a low minimum is needed for the records to matter at all.
+reviewer_min_reviews = 3
+reviewer_max_missed_permille = 700
+reviewer_max_false_rejection_permille = 300
+
+[evaluation]
+baseline_node = "node-a"
+
+[verification]
+# Model-written code would run inside the Colab VM, not a sandbox. Keep off:
+# hard-60's code track is then skipped, leaving its 40 maths tasks.
+allow_code_execution = false
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "qwen2.5:7b"
+family = "qwen"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["Qwen2.5-7B"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+temperature = 0
+seed = 1
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "llama3.1:8b"
+family = "llama"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["Llama-3.1-8B"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+temperature = 0
+seed = 1
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-3"
+role = "derivation"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "gemma3:4b"
+family = "gemma"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["gemma-3-4b-pt"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+temperature = 0
+seed = 1
+
+[[nodes]]
+node_id = "node-d"
+operator_id = "operator-4"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "phi4-mini"
+family = "phi"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Phi-4-mini"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+temperature = 0
+seed = 1
+
+[[nodes]]
+node_id = "node-e"
+operator_id = "operator-5"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "granite3.3:2b"
+family = "granite"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["granite-3.3-2b-base"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+temperature = 0
+seed = 1

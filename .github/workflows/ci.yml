@@ -32,6 +32,8 @@ jobs:
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60-mock
           dgi eval --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/pool-mock
           dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 3 --out eval-results/experiment-mock > /dev/null
+          dgi record --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --cache .pool-cache > /dev/null 2>&1
+          dgi experiment --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --replay .pool-cache --seeds 3 --out eval-results/experiment-replay-mock > /dev/null
       - name: Persisted ledger round trip
         run: |
           dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl --task-id math-005 --state-dir .dgi > /dev/null

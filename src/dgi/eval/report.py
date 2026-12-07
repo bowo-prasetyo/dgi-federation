@@ -50,6 +50,10 @@ def to_markdown(report: dict[str, Any]) -> str:
     if report["uses_mock_provider"]:
         lines += ["> **Mock providers in use.** These numbers exercise the pipeline and the metrics.",
                   "> They say nothing about how real models perform.", ""]
+    if report.get("answers_replayed"):
+        lines += ["> **Answers replayed.** Each node's answers and reviews were recorded once (`dgi record`) and",
+                  "> are served from that record, so every draw sees the same answer from the same model.",
+                  "> Differences between draws come only from who was assigned which role.", ""]
     prog = report.get("progress")
     if prog and not prog["complete"]:
         lines += [f"> **Partial run: {prog['tasks_done']} of {prog['tasks_total']} tasks.** "

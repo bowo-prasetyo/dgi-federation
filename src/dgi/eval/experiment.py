@@ -29,6 +29,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from ..config import FederationConfig, build_federation
+from ..providers import ModelProvider
 from ..tasks import Task
 from .metrics import Scorer, error_correlation
 
@@ -42,9 +43,10 @@ def _ratio(a: int, b: int) -> float | None:
     return round(a / b, 4) if b else None
 
 
-def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str) -> dict[str, Any]:
+def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
+             providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
     """One configuration, one seed: per-task rows and the run's measures."""
-    fed = build_federation(cfg, tasks, run_label=label)
+    fed = build_federation(cfg, tasks, run_label=label, providers=providers)
     scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
     rows = []
     for task in tasks:
@@ -91,13 +93,18 @@ def _spread(values: list[float | int | None]) -> dict[str, Any]:
 
 def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
                    configurations: tuple[str, ...] = ("A", "B", "C", "D"),
-                   progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+                   progress: Callable[[str], None] | None = None,
+                   providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
+    """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``)."""
+    from ..replay import uses_replay
+
     if seeds < 1:
         raise ValueError("seeds must be at least 1")
     tasks = [t for t in tasks if t.kind != "code" or cfg.allow_code_execution]
     out: dict[str, Any] = {"network_id": cfg.network_id, "tasks": len(tasks), "seeds": seeds,
                            "nodes": len(cfg.nodes), "operators": len({n.spec.operator_id for n in cfg.nodes}),
                            "uses_mock_provider": any(n.spec.model.provider == "mock" for n in cfg.nodes),
+                           "answers_replayed": uses_replay(providers or {}),
                            "configurations": {}, "skipped": {}}
     for letter in configurations:
         mode = CONFIGURATIONS[letter]
@@ -112,7 +119,7 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
             if progress:
                 progress(f"{letter} ({mode}) seed {seed}")
             seeded = replace(sel, beacon_seed=f"{cfg.network_id}/experiment-seed-{seed}")
-            runs.append(run_once(replace(cfg, selection=seeded), tasks, label=label))
+            runs.append(run_once(replace(cfg, selection=seeded), tasks, label=label, providers=providers))
         out["configurations"][letter] = {
             "mode": mode,
             "runs": len(runs),
@@ -176,6 +183,10 @@ def experiment_markdown(report: dict[str, Any]) -> str:
         lines += ["> **Mock providers in use.** Each mock node's answer to each task is fixed, so differences",
                   "> between configurations come only from who was assigned which role. They say nothing",
                   "> about real models.", ""]
+    if report.get("answers_replayed"):
+        lines += ["> **Answers replayed.** Each node's answers and reviews were recorded once (`dgi record`) and",
+                  "> are served from that record, so every draw sees the same answer from the same model.",
+                  "> Differences between draws come only from who was assigned which role.", ""]
     lines += [f"{report['tasks']} tasks; pool of {report['nodes']} nodes under {report['operators']} declared "
               f"operators; {report['seeds']} seeds per randomised configuration (A is deterministic and runs once).",
               "Cells show the mean, and the range across seeds in brackets.", ""]

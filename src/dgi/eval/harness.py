@@ -31,6 +31,7 @@ from typing import Any, Callable
 
 from .. import selection
 from ..config import Federation
+from ..replay import uses_replay
 from ..providers import ModelProvider, ProviderError
 from ..tasks import Task
 from ..verification import answers_equivalent, check
@@ -324,6 +325,7 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         "baseline_node": fed.baseline().node_id,
         "selection": selection_summary(fed, rows),
         "uses_mock_provider": any(n.spec.model.provider == "mock" for n in fed.nodes.values()),
+        "answers_replayed": uses_replay(fed.providers),
         "skipped_tasks": skipped,
         "progress": {"tasks_done": len(rows), "tasks_total": tasks_total, "complete": len(rows) == tasks_total,
                      "resumed_from_earlier_runs": resumed},
