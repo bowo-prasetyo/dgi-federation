@@ -154,6 +154,7 @@ benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
                     math-120.jsonl (120 SymPy-checked tasks) + generate_math.py
                     hard-60.jsonl (complete-check, partial-check and code tracks) + generate_hard.py
 tests/              unit, integration and adversarial tests
+docs/decisions/     architecture decision records (ADRs)
 ```
 
 ## 9. Next steps
@@ -162,3 +163,4 @@ tests/              unit, integration and adversarial tests
 2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
 3. Put the code verifier inside a container sandbox before running untrusted models.
 4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.
+5. Replace the fixed one-node-per-role setup with task-scoped role assignment: roles drawn per workflow from a pool of operators, synthesis as a computation anyone can reproduce, and the four-configuration experiment. See [ADR 0001](../decisions/0001-task-scoped-role-assignment.md).
