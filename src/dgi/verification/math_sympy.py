@@ -186,15 +186,39 @@ def has_form(expr, form: str) -> bool:
     ``expanded``: no products of sums or powers of sums left (so restating
     the question, e.g. ``(x + 1)**3`` for "expand (x + 1)**3", does not pass).
     """
+    if not isinstance(expr, sympy.Expr):
+        return False
     if form == "expanded":
         return sympy.expand(expr) == expr
     raise ValueError(f"unknown form {form!r}")
 
 
-def _as_list(value) -> list:
+def _flatten(value) -> list:
+    """The values in a possibly nested list. Models sometimes wrap a list in
+    another one (``[[2, -3]]``) or write a tuple inside it; that is notation."""
     if isinstance(value, (list, tuple, sympy.Tuple)):
-        return list(value)
+        return [v for item in value for v in _flatten(item)]
     return [value]
+
+
+def _value(v):
+    if not isinstance(v, sympy.Expr):
+        raise UnsafeExpression(f"{v} is not a mathematical value")
+    return v
+
+
+def _as_list(value) -> list:
+    """The answer as a list of values; nested lists are flattened."""
+    return [_value(v) for v in _flatten(value)]
+
+
+def _scalar(value):
+    """The answer as one value. A one-element list (``[x**2]``) is read as its
+    element; a list of several values is not one answer."""
+    values = _flatten(value)
+    if len(values) != 1:
+        raise UnsafeExpression(f"expected a single expression, got a list of {len(values)}")
+    return _value(values[0])
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +228,7 @@ def _as_list(value) -> list:
 def check_antiderivative(answer: str, integrand: str, variable: str = "x") -> CheckResult:
     method = "sympy:differentiate-and-compare"
     try:
-        f, F = safe_parse(integrand), safe_parse(answer)
+        f, F = safe_parse(integrand), _scalar(safe_parse(answer))
     except UnsafeExpression as e:
         return CheckResult("failed", method, f"unparseable answer: {e}", complete=True)
     x = _SYMBOLS.get(variable) or sympy.Symbol(variable)
@@ -280,7 +304,7 @@ def check_integer_condition(answer: str, conditions: list[str], variable: str = 
 def check_equivalent(answer: str, expression: str, form: str | None = None) -> CheckResult:
     method = "sympy:symbolic-equivalence"
     try:
-        a, e = safe_parse(answer), safe_parse(expression)
+        a, e = _scalar(safe_parse(answer)), safe_parse(expression)
     except UnsafeExpression as err:
         return CheckResult("failed", method, f"unparseable answer: {err}", complete=True)
     if form and not has_form(a, form):
@@ -297,10 +321,13 @@ def check_equivalent(answer: str, expression: str, form: str | None = None) -> C
 def answers_equivalent(a: str, b: str, *, up_to_constant: bool = False, as_set: bool = False, variable: str = "x") -> bool | None:
     try:
         ea, eb = safe_parse(a), safe_parse(b)
+        if as_set:
+            la, lb = _as_list(ea), _as_list(eb)
+        else:
+            ea, eb = _scalar(ea), _scalar(eb)
     except UnsafeExpression:
         return None
     if as_set:
-        la, lb = _as_list(ea), _as_list(eb)
         return all(any(_is_zero(p - q) for q in lb) for p in la) and all(any(_is_zero(p - q) for p in la) for q in lb)
     if up_to_constant:
         ea, eb = _drop_log_abs(ea), _drop_log_abs(eb)
