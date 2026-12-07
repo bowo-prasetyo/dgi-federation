@@ -4,10 +4,10 @@
 #
 # Workflow: record every answer once on the GPU, then replay for many seeds:
 #
-#   dgi record --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl \
-#              --cache /content/drive/MyDrive/dgi/pool-cache
-#   dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl \
-#              --replay /content/drive/MyDrive/dgi/pool-cache --seeds 20 --out eval-results/pool-experiment
+#   dgi record --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl \
+#              --cache /content/drive/MyDrive/dgi/pool-cache-math60
+#   dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl \
+#              --replay /content/drive/MyDrive/dgi/pool-cache-math60 --seeds 20 --out eval-results/pool-experiment
 #
 # Five model families, none of them "thinking" models (thinking makes answers
 # long and slow on a T4). Their weights do not all fit in the T4's memory at
@@ -18,7 +18,14 @@
 # independence is SIMULATED (ADR 0001 §7, §9.1), and reports say so.
 #
 # Sampling is pinned (temperature 0, fixed seed) so answers are as repeatable
-# as the GPU allows; recording then fixes one answer per prompt. Changing any
+# as the GPU allows; recording then fixes one answer per prompt. The baseline
+# node's extra samples (self-consistency, best-of-3) use sample_temperature and
+# seed + sample: at temperature 0 they would all be the same answer.
+#
+# json_mode asks Ollama to constrain replies to a JSON object. Without it, a
+# fifth of the replies in the first run (hard-60) were not valid JSON.
+#
+# Changing any
 # prompt or inference setting invalidates the recorded answers: replay refuses
 # them, and you record into a new cache directory.
 #
@@ -53,7 +60,7 @@ baseline_node = "node-a"
 
 [verification]
 # Model-written code would run inside the Colab VM, not a sandbox. Keep off:
-# hard-60's code track is then skipped, leaving its 40 maths tasks.
+# code tasks (hard-60's code track) are then skipped; math-60 has none.
 allow_code_execution = false
 
 [[nodes]]
@@ -72,7 +79,9 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 max_tokens = 2048
 timeout = 900
+json_mode = true
 temperature = 0
+sample_temperature = 0.7
 seed = 1
 
 [[nodes]]
@@ -91,7 +100,9 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 max_tokens = 2048
 timeout = 900
+json_mode = true
 temperature = 0
+sample_temperature = 0.7
 seed = 1
 
 [[nodes]]
@@ -110,7 +121,9 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 max_tokens = 2048
 timeout = 900
+json_mode = true
 temperature = 0
+sample_temperature = 0.7
 seed = 1
 
 [[nodes]]
@@ -128,7 +141,9 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 max_tokens = 2048
 timeout = 900
+json_mode = true
 temperature = 0
+sample_temperature = 0.7
 seed = 1
 
 [[nodes]]
@@ -146,5 +161,7 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 max_tokens = 2048
 timeout = 900
+json_mode = true
 temperature = 0
+sample_temperature = 0.7
 seed = 1
