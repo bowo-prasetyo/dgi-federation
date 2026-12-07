@@ -165,6 +165,7 @@ src/dgi/
   registry.py       local hash-chained registry (mock constitutional plane), incl. role assignment
   selection.py      task-scoped role draw, constraints, replacement (ADR 0001)
   records.py        per-node, per-role, per-kind performance records
+  replay.py         record model answers once (dgi record), replay them for many draws (--replay)
   transport.py      signed in-process message bus
   node.py           federation node: produce + sign artifacts and checkpoints
   workflow.py       hypothesis -> derivation -> review -> verification -> synthesis
@@ -174,9 +175,9 @@ src/dgi/
   eval/             four-arm evaluation harness, metrics, markdown report;
                     experiment.py: role-assignment configurations A-D over many seeds
   schemas/          JSON Schemas (checkpoint, capability grant, registration, verification record)
-  cli.py            dgi run | eval | experiment | verify-ledger
+  cli.py            dgi run | eval | experiment | record | verify-ledger
 configs/            genesis-mock, correlated-mock, pool-mock (six-node pool), live.example,
-                    colab-ollama.example, ollama-code.example
+                    colab-ollama.example, colab-pool.example (five-model pool), ollama-code.example
 benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
                     math-120.jsonl (120 SymPy-checked tasks) + generate_math.py
                     hard-60.jsonl (complete-check, partial-check and code tracks) + generate_hard.py
@@ -190,4 +191,4 @@ docs/decisions/     architecture decision records (ADRs)
 2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
 3. Put the code verifier inside a container sandbox before running untrusted models.
 4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.
-5. Task-scoped role assignment ([ADR 0001](../decisions/0001-task-scoped-role-assignment.md)) is implemented for Phase 1 (§3.1), with the A–D experiment on mock models (`dgi experiment`). Next: run it on a small real pool of 4–5 open models (at most 8B parameters, loaded one after another by Ollama on one T4), and decide whether the review verdict should affect the status at all (today it is recorded as dissent only, so reviewer eligibility cannot change accuracy).
+5. Task-scoped role assignment ([ADR 0001](../decisions/0001-task-scoped-role-assignment.md)) is implemented for Phase 1 (§3.1), with the A–D experiment on mock models (`dgi experiment`). Next: run it on a small real pool of open models. `dgi record` records every answer and review a draw could need, once, on the GPU, and `--replay` runs the seeds on a CPU (`replay.py`; Colab steps in [`docs/colab/real-pool-experiment.md`](../colab/real-pool-experiment.md), config `configs/colab-pool.example.toml`). Then decide whether the review verdict should affect the status at all (today it is recorded as dissent only, so reviewer eligibility cannot change accuracy).

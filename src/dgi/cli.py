@@ -1,4 +1,4 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi verify-ledger``."""
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi verify-ledger``."""
 
 from __future__ import annotations
 
@@ -12,10 +12,24 @@ from .registry import LocalRegistry, RegistryError
 from .tasks import load_tasks
 
 
+def _replay(cfg, args):
+    """Replay providers if ``--replay`` was given, else None. Exits with a message on a bad cache."""
+    if not getattr(args, "replay", None):
+        return None
+    from .replay import CacheMismatch, replay_providers
+
+    try:
+        return replay_providers(cfg, Path(args.replay))
+    except (CacheMismatch, FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def _build(cfg, tasks, args):
     try:
         return build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None,
-                                accept_provenance_change=args.accept_provenance_change)
+                                accept_provenance_change=args.accept_provenance_change,
+                                providers=_replay(cfg, args))
     except ProvenanceChanged as e:
         print(f"error: {e}", file=sys.stderr)
         return None
@@ -76,7 +90,8 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
         print(f"unknown configuration(s) {bad}; choose from {', '.join(CONFIGURATIONS)}", file=sys.stderr)
         return 2
     report = run_experiment(cfg, tasks, seeds=args.seeds, configurations=configs,
-                            progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True))
+                            progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
+                            providers=_replay(cfg, args))
     md = experiment_markdown(report)
     if args.out:
         out = Path(args.out)
@@ -85,6 +100,23 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
         (out / "experiment.md").write_text(md, encoding="utf-8")
         print(f"wrote {out / 'experiment.json'} and {out / 'experiment.md'}", file=sys.stderr)
     print(md)
+    return 0
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    from .replay import CacheMismatch, plan_size, record
+
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    print(f"recording up to {plan_size(cfg, tasks, args.baseline_samples)} calls into {args.cache} "
+          "(answers already recorded are skipped)", file=sys.stderr)
+    try:
+        stats = record(cfg, tasks, Path(args.cache), baseline_samples=args.baseline_samples,
+                       progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True))
+    except CacheMismatch as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(stats, indent=2))
     return 0
 
 
@@ -104,6 +136,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _replay_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--replay", metavar="CACHE_DIR",
+                   help="serve answers recorded by `dgi record` instead of calling the models")
+
+
 def _provenance_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--accept-provenance-change", action="store_true",
                    help="if a node's prompts, settings, software or dependencies changed since it was registered "
@@ -120,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--task-id", action="append", help="task id to run (repeatable; default: all)")
     p.add_argument("--state-dir", help="persist keys, ledger and artifacts here (default: in memory)")
     _provenance_flag(p)
+    _replay_flag(p)
     p.set_defaults(func=_cmd_run)
 
     p = sub.add_parser("eval", help="compare the federation against single-model baselines")
@@ -130,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--state-dir")
     p.add_argument("--max-tasks", type=int, help="run at most this many new tasks, then write the report")
     _provenance_flag(p)
+    _replay_flag(p)
     p.set_defaults(func=_cmd_eval)
 
     p = sub.add_parser("experiment", help="compare role-assignment configurations A-D over many seeds (ADR 0001)")
@@ -138,7 +177,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
     p.add_argument("--configurations", default="A,B,C,D", help="comma-separated subset of A,B,C,D")
     p.add_argument("--out", help="directory for experiment.json and experiment.md")
+    _replay_flag(p)
     p.set_defaults(func=_cmd_experiment)
+
+    p = sub.add_parser("record", help="record every answer and review any role draw could need, for --replay")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True)
+    p.add_argument("--cache", required=True, help="directory for one answer file per node; a rerun resumes")
+    p.add_argument("--baseline-samples", type=int, default=3,
+                   help="answers to record from the baseline node per task, for dgi eval's baselines (default 3)")
+    p.set_defaults(func=_cmd_record)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

@@ -75,6 +75,20 @@ dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl
 
 Two Phase 1 limits appear in every report: the randomness is a stand-in beacon that anyone who knows its seed can predict, and operator independence is only *declared* (here one person runs every "operator").
 
+### Real models: record once, replay for many draws
+
+Run live, the experiment would be thousands of model calls. A draw only changes *who* answers *which* role, so `dgi record` asks every model once for everything a draw could need: its answer to each task, and its review of every other model's answer. Answers are saved after each call, so a cut-off run resumes. `--replay` (on `dgi experiment`, `dgi eval` and `dgi run`) then serves those answers, and any number of seeds runs on a CPU:
+
+```bash
+dgi record --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl --cache pool-cache
+```
+
+```bash
+dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/hard-60.jsonl --replay pool-cache --seeds 20 --out eval-results/pool-experiment
+```
+
+Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Reports and provenance say the answers were replayed. Step-by-step Colab cells for a five-model pool on one T4: [`docs/colab/real-pool-experiment.md`](docs/colab/real-pool-experiment.md).
+
 > Mock results exercise the pipeline and the metrics. They say nothing about real models.
 
 ## Running with real models
