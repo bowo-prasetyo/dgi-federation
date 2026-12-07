@@ -2,8 +2,8 @@
 
 Phase 1 uses an in-process bus so the workflow is reproducible and testable.
 The envelope format and checks are the ones a network transport will keep:
-every message is signed by the sender's node key, the sender must be an Active
-registered node, and each message id is accepted once (spec §6.1, §8.10).
+every message is signed by the sender's key, the sender must be an Active
+registered node or a workflow requester known to the ledger (ADR 0001), and each message id is accepted once (spec §6.1, §8.10).
 Routine messages are never written to the registry (spec §6.1).
 """
 
@@ -53,9 +53,10 @@ class LocalBus:
         if body.get("network_id") != self.registry.network_id:
             raise TransportError("message for another network")
         sender = body.get("sender", "")
-        if not self.registry.is_active(sender):
-            raise TransportError(f"sender {sender} is not an Active node")
-        if not verify(self.registry.public_key(sender), self.registry.network_id, MESSAGE_PURPOSE, body, env.get("signature", "")):
+        key = self.registry.sender_key(sender)
+        if key is None:
+            raise TransportError(f"sender {sender} is not an Active node or a known requester")
+        if not verify(key, self.registry.network_id, MESSAGE_PURPOSE, body, env.get("signature", "")):
             raise TransportError("bad message signature")
         if body["msg_id"] in self._seen:
             raise TransportError("replayed message")

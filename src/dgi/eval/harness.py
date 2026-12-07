@@ -3,11 +3,15 @@
 Four arms, so the effect of *verification* can be separated from the effect
 of *model diversity*:
 
-``single``              node A's model, one answer, always accepted.
-``self_consistency_3``  node A's model, three samples, majority answer.
-``verified_best_of_3``  node A's model, up to three samples, first one that
-                        passes the objective check; abstains otherwise.
-``federation``          the three-node workflow (three model calls).
+``single``              the baseline node's model, one answer, always accepted.
+``self_consistency_3``  the baseline node's model, three samples, majority answer.
+``verified_best_of_3``  the baseline node's model, up to three samples, first one
+                        that passes the objective check; abstains otherwise.
+``federation``          the workflow (three model calls), with roles assigned
+                        per task (ADR 0001) or fixed by the config.
+
+The baseline node is ``[evaluation] baseline_node``, else the node configured
+with ``role = "hypothesis"`` (see :meth:`dgi.config.Federation.baseline`).
 
 If ``federation`` does not beat ``verified_best_of_3``, model diversity added
 nothing on this task set, whatever the absolute numbers look like.
@@ -25,6 +29,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import selection
 from ..config import Federation
 from ..providers import ModelProvider, ProviderError
 from ..tasks import Task
@@ -96,9 +101,14 @@ def _remove_counters(fed: Federation, counters: dict[str, _CountingProvider]) ->
 
 def _fingerprint(fed: Federation) -> dict[str, Any]:
     """What a resumed run must share with the earlier one for rows to be comparable."""
+    sel = fed.config.selection
     return {
         "network_id": fed.config.network_id,
         "allow_code_execution": fed.config.allow_code_execution,
+        "selection": [sel.mode, sel.independence, sel.insufficient_policy, sel.seed_delay, sel.beacon_seed,
+                      sel.reviewer_min_reviews, sel.reviewer_max_missed_permille,
+                      sel.reviewer_max_false_rejection_permille],
+        "baseline_node": fed.baseline().node_id,
         # Provenance ids cover prompts, inference settings, software and dependencies, so rows
         # produced under a different setup are never mixed into one report.
         "nodes": sorted([n.spec.role, n.node_id, n.spec.model.model_id, n.spec.model.provenance_id,
@@ -155,8 +165,9 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
     acc = result.accepted_answer
     arms["federation"] = (acc, scorer.is_correct(task, acc) if acc is not None else None, result.model_calls)
 
-    hyp_ok = scorer.is_correct(task, result.hypothesis_answer)
-    der_ok = scorer.is_correct(task, result.derivation_answer)
+    # A workflow that did not run (insufficient participants) has no node answers to score.
+    hyp_ok = scorer.is_correct(task, result.hypothesis_answer) if result.ran else None
+    der_ok = scorer.is_correct(task, result.derivation_answer) if result.ran else None
     same_wrong = None
     if hyp_ok is False and der_ok is False:
         same_wrong = bool(answers_equivalent(task, result.hypothesis_answer, result.derivation_answer))
@@ -168,6 +179,9 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "track": task.track,
         "federation_status": result.status,
         "workflow_id": result.workflow_id,
+        "roles": result.roles,
+        "assignment_outcome": result.assignment_outcome,
+        "withdrawals": result.withdrawals,
         "review_verdict": result.record["review"]["verdict"],
         "answers": {arm: arms[arm][0] for arm in ARMS},
         # What each node itself answered, before review and verification, so node-level
@@ -230,7 +244,7 @@ def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], No
     done = {r["task_id"] for r in rows}
 
     counters = _install_counters(fed)
-    base = counters[fed.by_role("hypothesis").node_id]
+    base = counters[fed.baseline().node_id]
     try:
         ran = 0
         for task in tasks:
@@ -255,6 +269,28 @@ def run_eval(fed: Federation, tasks: list[Task], *, progress: Callable[[str], No
     return build_report(fed, rows, skipped=skipped, tasks_total=len(tasks), resumed=resumed)
 
 
+def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How roles were assigned over these rows, and the performance records the ledger holds."""
+    sel = fed.config.selection
+    held: dict[str, Counter] = {}
+    for r in rows:
+        for role, node_id in r.get("roles", {}).items():
+            held.setdefault(node_id, Counter())[role] += 1
+    return {
+        "mode": sel.mode,
+        "independence": sel.independence,
+        "insufficient_policy": sel.insufficient_policy,
+        "randomness_source": selection.RANDOMNESS_SOURCE,
+        "independence_evidence": selection.INDEPENDENCE_EVIDENCE,
+        "assignment_outcomes": dict(sorted(Counter(r.get("assignment_outcome") or "not recorded"
+                                                   for r in rows).items())),
+        "withdrawals": sum(r.get("withdrawals", 0) for r in rows),
+        "roles_held": {n: dict(sorted(c.items())) for n, c in sorted(held.items())},
+        "records": fed.registry.state.records,
+        "withdrawals_by_operator": dict(sorted(fed.registry.state.withdrawals_by_operator.items())),
+    }
+
+
 def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[str], tasks_total: int,
                  resumed: int = 0) -> dict[str, Any]:
     fed.registry.verify_log()  # every recorded checkpoint must replay cleanly
@@ -265,24 +301,28 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
     status_counts = Counter(r["federation_status"] for r in rows)
     reviewer = Counter()
     for r in rows:
-        if r["hypothesis_correct"] is not None:
+        if r["hypothesis_correct"] is not None and r["review_verdict"] != "none":
             reviewer[("wrong" if not r["hypothesis_correct"] else "right") + "_hyp_" + r["review_verdict"]] += 1
     counted = [r for r in rows if "actual_calls" in r]
     per_node: Counter = Counter()
     for r in counted:
         per_node.update(r["actual_calls"])
-    in_ledger = sum(1 for r in rows if f"{r['workflow_id']}.cp4" in fed.registry.state.checkpoints)
+    workflows = fed.registry.state.workflows
+    in_ledger = sum(1 for r in rows if r["workflow_id"] in workflows and workflows[r["workflow_id"]].syntheses)
 
     return {
         "network_id": fed.config.network_id,
         "nodes": {
-            n.spec.role: {"node_id": n.node_id, "operator_id": n.spec.operator_id, "model_id": n.spec.model.model_id,
+            n.node_id: {"node_id": n.node_id, "configured_role": n.spec.role, "capabilities": list(n.spec.capabilities),
+                        "operator_id": n.spec.operator_id, "model_id": n.spec.model.model_id,
                           "family": n.spec.model.family, "provider": n.spec.model.provider,
                           "model_provenance_id": n.spec.model.provenance_id,
                           "runtime_provenance_id": n.spec.runtime.provenance_id,
                           "provenance_version": fed.registry.node(n.node_id).provenance_version}
-            for n in fed.nodes.values()
+            for n in sorted(fed.nodes.values(), key=lambda n: n.node_id)
         },
+        "baseline_node": fed.baseline().node_id,
+        "selection": selection_summary(fed, rows),
         "uses_mock_provider": any(n.spec.model.provider == "mock" for n in fed.nodes.values()),
         "skipped_tasks": skipped,
         "progress": {"tasks_done": len(rows), "tasks_total": tasks_total, "complete": len(rows) == tasks_total,
@@ -299,7 +339,7 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
             # samples, so this is less than the sum of the per-arm "if run alone" counts.
             "tasks_counted": len(counted),
             "tasks_not_counted": len(rows) - len(counted),  # recorded before calls were tracked
-            "by_node": {n.node_id: {"role": n.spec.role, "model_id": n.spec.model.model_id,
+            "by_node": {n.node_id: {"role": n.spec.role or "-", "model_id": n.spec.model.model_id,
                                     "calls": per_node.get(n.node_id, 0)}
                         for n in sorted(fed.nodes.values(), key=lambda n: n.node_id)},
             "total": sum(per_node.values()),

@@ -20,7 +20,7 @@ The spec's Phase 1 criterion ("useful collaborative intelligence with verifiable
 | `single` | Node A's model, one answer, always accepted | 1 |
 | `self_consistency_3` | Node A's model, three samples, majority vote | 3 |
 | `verified_best_of_3` | Node A's model, first of up to three samples that passes the objective check, else abstain | ≤ 3 |
-| `federation` | The three-node workflow below | 3 |
+| `federation` | The workflow below (three contributions) | 3 |
 
 The call counts above are what each arm would cost if run on its own, which is the fair basis for comparing them. The evaluation does not run the baseline arms separately: they share node A's three samples, so every arm is judged on the same model outputs (needed for the paired comparison) and each task costs 6 calls rather than 10–12. The report lists both the per-arm counts and the calls actually made per node, failed calls included.
 
@@ -39,19 +39,38 @@ Mock providers make the pipeline and the metrics testable offline. **Mock number
 
 ## 3. Workflow
 
+Roles are task-scoped and assigned by the protocol ([ADR 0001](../decisions/0001-task-scoped-role-assignment.md), accepted). No node holds a permanent role, and no node coordinates.
+
 ```
-cp1 hypothesis (node A) ──┬──> cp3 adversarial review (node B) ──┐
-                          │                                      ├──> cp4 synthesis (node C)
-cp2 derivation (node C) ──┴──────────────────────────────────────┘
+registerWorkflow  (requester signs; height h; the eligible pool is frozen at h)
+beaconRound       (seed = first beacon round at height >= h + k; Phase 1 stand-in)
+roleAssignment    (deterministic draw; the registry recomputes it; issues one grant per role)
+
+cp1 hypothesis  (assigned) ──┬──> cp3 adversarial review (assigned) ──┐
+                             │                                        ├──> recordSynthesis
+cp2 derivation  (assigned) ──┴────────────────────────────────────────┘    (anyone may submit)
 ```
 
-1. **Hypothesis.** Node C, which coordinates, sends a signed request over the bus. Node A answers, signs the artifact and signs a checkpoint for it.
-2. **Independent derivation.** Node C solves the task *before* it reads the hypothesis. Its checkpoint has no parent, so the provenance graph shows the independence.
-3. **Adversarial review.** Node B checks the hypothesis artifact's signature and integrity, then reviews it. The verdict is recorded as an opinion, not as evidence.
-4. **Objective verification.** Node C runs the task's verifier on both answers.
-5. **Synthesis.** Deterministic code on node C applies the status rules and signs a `research_synthesis` artifact whose parents are cp1–cp3.
+1. **Registration and draw.** A requester registers the workflow: task, kind of task and requirements. Its id is fixed before any randomness exists. The roles are then drawn (§3.1), and each selected node receives a capability grant for its role in this workflow only.
+2. **Hypothesis.** The requester relays a signed request to the hypothesis contributor, which checks in the ledger that it holds the grant, answers, signs the artifact and signs a checkpoint that cites the grant.
+3. **Independent derivation.** Another assigned contributor solves the task without seeing the hypothesis. Its checkpoint has no parent, so the provenance graph shows the independence.
+4. **Adversarial review.** The assigned reviewer checks the hypothesis artifact's signature and integrity, then reviews it. The verdict is recorded as an opinion, not as evidence.
+5. **Objective verification and synthesis.** A deterministic computation, `compute_synthesis`, runs the task's verifier on both answers and applies the status rules. Its result is submitted as a `recordSynthesis` ledger operation that cites the three checkpoints and names the checker environment (DGI source hash, dependency versions, verification policy). The operation names no submitter, so identical computations by different members are one operation and are recorded once. Anyone can recompute it from the ledger and the artifacts (`reproduce_synthesis`). A different result under the same environment is a fault to investigate; under a different environment it is an environment difference, recorded as a second synthesis.
+
+The requester only registers the workflow and relays messages. It decides nothing: the draw, the grants and the synthesis are computed from the ledger.
 
 Each artifact is signed only by the node that produced it. A signature means "this node produced this under this provenance". It never means "this is correct" (spec §8.13).
+
+### 3.1 Role assignment (ADR 0001)
+
+- **The draw** (`selection.py`): rendezvous hashing over **operators**, then over the chosen operator's nodes, `H(seed | workflow_id | role | id)`, in the fixed order hypothesis, derivation, review. The assignment is the first in rank order that meets every constraint. An operator running ten nodes gets one ticket, not ten.
+- **Constraints** (never relaxed silently): every assigned node declares the kind of task (`capabilities`); three distinct nodes; the derivation and review contributors' operators differ from the hypothesis contributor's. `independence = "strict"` adds: all three operators distinct and the derivation contributor established as independent (`diversity.independence`). Under default independence the draw *prefers* an independent derivation contributor and, if the pool has none, records that the outcome can be at most `supported`.
+- **Insufficient participants:** if the frozen pool cannot meet the constraints, the `roleAssignment` records `insufficient` and the unmet constraints. The workflow's policy then applies: `cancel` (status `insufficient_participants`), `wait` (status `pending`; Phase 1 does not retry automatically) or `run_weaker` (runs, labelled `assigned_weaker`, the broken constraints listed in the synthesis record, and never `reproduced`).
+- **Grants:** each assignment issues a `grantCapability` record per role (`issuer = protocol:role-selection:v1`, `authorization_proof` = the hash of the assignment, scoped to the workflow, single use, non-delegable). A checkpoint of a registered workflow is accepted only with an unused, unrevoked grant whose subject and action match its participant and role.
+- **Withdrawal and replacement:** a node's operator can withdraw it, and the requester can record it as unavailable (a claim Phase 1 cannot verify). The replacement is the next operator in the same ranking that meets the constraints: no new draw, no new seed. The withdrawn operator cannot be drawn again in that workflow, its grant is revoked, and the withdrawal counts in its public record.
+- **Performance records** (`records.py`): counted by the registry from synthesis records, per node, role and kind of task. They are records, not scores. A review is *calibrated* when the hypothesis got a definitive objective result (it failed a check, or passed a complete one). Mode `eligible` excludes a reviewer whose missed-error rate or false-rejection rate, each over at least `reviewer_min_reviews` calibrated cases, exceeds its published threshold. Rates are judged separately because one error rate over all reviews flatters a reviewer that accepts everything when most hypotheses are right.
+- **Modes:** `fixed` (configuration A: the config's `role` fields, the pre-ADR setup), `random` (B: structural constraints only), `constrained` (C) and `eligible` (D). A three-node config with one hypothesis, one review and one synthesis/derivation node and no `[selection]` table stays `fixed`, so existing configs and their numbers are unchanged; the correlated config is now labelled `assigned_weaker`, because its hypothesis and derivation nodes share an operator.
+- **Phase 1 stand-ins, stated in every report:** the seed comes from `local-standin-beacon`: round *r* is `H(beacon_seed | r)`. Like a real beacon, it does not depend on the ledger's contents. Unlike one, anyone who knows the beacon seed can compute every future round, so it is **not manipulation-resistant**. Operator independence is **declared** only: in a local pool one person runs every "operator".
 
 ## 4. Status rules (spec §4.7)
 
@@ -116,15 +135,19 @@ Safety notes:
 - **Registry** (`registry.py`): an append-only JSONL log. Each entry commits to the previous entry's hash. Loading replays and re-validates every entry. It implements:
   - `registerNode` (operator signature plus node proof-of-possession; an operator id is bound to its first key) and `activateNode`;
   - `recordCheckpoint`, with the rules of spec §8.14: no self-reference, parents must already exist (which rules out cycles and future references), same workflow, parent sequence lower than child, every participant signs exactly once, signers must be Active, participant provenance must match registration, signer sequences strictly increase, authorization epoch and height may not be in the future;
-  - replay protection through unique operation ids and per-signer sequences.
-- **Transport** (`transport.py`): an in-process bus with signed envelopes. Only Active registered senders are accepted, each message id is accepted once, and routine messages are never written to the registry (spec §6.1).
+  - replay protection through unique operation ids and per-signer sequences;
+  - task-scoped roles (§3.1): `registerWorkflow` (requester signature; the pool snapshot is taken at this height), `beaconRound`, `roleAssignment` and `recordWithdrawal` (both recomputed by the registry from its own state and rejected if they differ, grants included), and `recordSynthesis` (inputs must be the role holders' checkpoints, with matching content hashes; the first synthesis of a workflow updates the performance records). Ledgers written before these operations replay unchanged; checkpoints of workflows that were never registered need no grant.
+- **Transport** (`transport.py`): an in-process bus with signed envelopes. Only Active registered nodes and requesters known to the ledger are accepted as senders, each message id is accepted once, and routine messages are never written to the registry (spec §6.1).
 
 ## 7. Deliberately out of scope for Phase 1
 
 | Item | Phase | Note |
 |---|---|---|
 | BFT consensus, validators, finality | 2 | The registry is single-writer. `finality_status` is always `local_mock`. |
-| Capability enforcement, gateways, revocation, quotas | 3–4 | The capability **schema** exists (`schemas/capability_grant.schema.json`), including `consistency_class`. |
+| Capability enforcement by gateways, quotas | 3–4 | Role grants are issued, checked on checkpoints and revoked on withdrawal by the registry (§3.1). Gateways that enforce capabilities on resources do not exist yet. |
+| A manipulation-resistant randomness beacon | 2 | Phase 1 uses `local-standin-beacon` (§3.1). |
+| Attested operator independence | open | Phase 1 independence is declared only (ADR 0001 §7, §10). |
+| Hidden calibration tasks | open | Every task with a definitive check counts as calibration (§3.1); a separately managed hidden set is not built (ADR 0001 §6.2, §10). |
 | Suspension, reinstatement, exit, key rotation | 2 | |
 | Network transport and discovery | 3 | |
 | Provenance attestation (proving a node runs the setup it declares) | 4+ | Phase 1 provenance is self-reported; see §6. |
@@ -139,17 +162,21 @@ src/dgi/
   keys.py           Ed25519 keys, domain-separated signatures
   provenance.py     model / runtime / node provenance records
   artifacts.py      content-addressed store, signed artifact envelopes
-  registry.py       local hash-chained registry (mock constitutional plane)
+  registry.py       local hash-chained registry (mock constitutional plane), incl. role assignment
+  selection.py      task-scoped role draw, constraints, replacement (ADR 0001)
+  records.py        per-node, per-role, per-kind performance records
   transport.py      signed in-process message bus
   node.py           federation node: produce + sign artifacts and checkpoints
   workflow.py       hypothesis -> derivation -> review -> verification -> synthesis
   diversity.py      descriptive verification-diversity metadata
   verification/     SymPy and pytest adapters
   providers/        mock, Anthropic (SDK), OpenAI-compatible (stdlib HTTP)
-  eval/             four-arm evaluation harness, metrics, markdown report
+  eval/             four-arm evaluation harness, metrics, markdown report;
+                    experiment.py: role-assignment configurations A-D over many seeds
   schemas/          JSON Schemas (checkpoint, capability grant, registration, verification record)
-  cli.py            dgi run | eval | verify-ledger
-configs/            genesis-mock, correlated-mock, live.example, colab-ollama.example, ollama-code.example
+  cli.py            dgi run | eval | experiment | verify-ledger
+configs/            genesis-mock, correlated-mock, pool-mock (six-node pool), live.example,
+                    colab-ollama.example, ollama-code.example
 benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
                     math-120.jsonl (120 SymPy-checked tasks) + generate_math.py
                     hard-60.jsonl (complete-check, partial-check and code tracks) + generate_hard.py
@@ -163,4 +190,4 @@ docs/decisions/     architecture decision records (ADRs)
 2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
 3. Put the code verifier inside a container sandbox before running untrusted models.
 4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.
-5. Replace the fixed one-node-per-role setup with task-scoped role assignment: roles drawn per workflow from a pool of operators, synthesis as a computation anyone can reproduce, and the four-configuration experiment. See [ADR 0001](../decisions/0001-task-scoped-role-assignment.md).
+5. Task-scoped role assignment ([ADR 0001](../decisions/0001-task-scoped-role-assignment.md)) is implemented for Phase 1 (§3.1), with the A–D experiment on mock models (`dgi experiment`). Next: run it on a small real pool of 4–5 open models (at most 8B parameters, loaded one after another by Ollama on one T4), and decide whether the review verdict should affect the status at all (today it is recorded as dissent only, so reviewer eligibility cannot change accuracy).

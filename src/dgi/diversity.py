@@ -9,12 +9,13 @@ unknown, never as independent.
 from __future__ import annotations
 
 from itertools import combinations
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
-from .registry import NodeRecord
+if TYPE_CHECKING:
+    from .registry import NodeRecord
 
 
-def pair_relationships(a: NodeRecord, b: NodeRecord) -> dict[str, Any]:
+def pair_relationships(a: "NodeRecord", b: "NodeRecord") -> dict[str, Any]:
     ancestors_a = set(a.model.get("known_ancestors", [])) | {a.model["model_id"]}
     ancestors_b = set(b.model.get("known_ancestors", [])) | {b.model["model_id"]}
     return {
@@ -59,7 +60,7 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
     return {"a": pair["a"], "b": pair["b"], "established": not reasons, "reasons": reasons}
 
 
-def describe(records: Iterable[NodeRecord]) -> dict[str, Any]:
+def describe(records: Iterable["NodeRecord"]) -> dict[str, Any]:
     recs = sorted(records, key=lambda r: r.node_id)
     pairs = [pair_relationships(a, b) for a, b in combinations(recs, 2)]
     warnings = []

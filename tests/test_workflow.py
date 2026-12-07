@@ -1,6 +1,5 @@
 """End-to-end workflow and the synthesis status rules."""
 
-import json
 
 import pytest
 
@@ -93,11 +92,16 @@ def test_served_model_mismatch_is_flagged(mock_config, tasks, task_map):
 def test_derivation_is_independent_of_hypothesis(fed, task_map):
     result = fed.workflow.run(task_map["math-002"])
     cps = fed.registry.state.checkpoints
-    cp1, cp2, cp3, cp4 = (cps[c] for c in result.checkpoint_ids)
+    cp1, cp2, cp3 = (cps[c] for c in result.checkpoint_ids)
     assert cp2["provenance"]["parent_checkpoint_ids"] == []  # derivation did not build on the hypothesis
     assert cp3["provenance"]["parent_checkpoint_ids"] == [cp1["checkpoint_id"]]
-    assert set(cp4["provenance"]["parent_checkpoint_ids"]) == {cp1["checkpoint_id"], cp2["checkpoint_id"], cp3["checkpoint_id"]}
-    assert [c["participants"][0]["node_id"] for c in (cp1, cp2, cp3, cp4)] == ["node-a", "node-c", "node-b", "node-c"]
+    # Fixed mode (the genesis config): the configured roles, recorded per contribution.
+    assert [(c["participants"][0]["node_id"], c["participants"][0]["role"]) for c in (cp1, cp2, cp3)] == \
+        [("node-a", "hypothesis"), ("node-c", "derivation"), ("node-b", "review")]
+    # Synthesis is a ledger computation that names its inputs, not a checkpoint by any node.
+    synthesis = fed.registry.workflow(result.workflow_id).syntheses[0]
+    assert {r: i["checkpoint_id"] for r, i in synthesis["inputs"].items()} == \
+        {"hypothesis": cp1["checkpoint_id"], "derivation": cp2["checkpoint_id"], "review": cp3["checkpoint_id"]}
 
 
 def test_reviewer_never_sees_reference_answers(mock_config, tasks, task_map):
@@ -107,10 +111,11 @@ def test_reviewer_never_sees_reference_answers(mock_config, tasks, task_map):
     assert set(shown) == {"task_id", "answer", "rationale", "served_model", "error"}
 
 
-def test_synthesis_artifact_matches_record(fed, task_map):
+def test_synthesis_record_in_ledger_matches_result(fed, task_map):
     result = fed.workflow.run(task_map["math-003"])
-    stored = json.loads(fed.store.get(result.artifacts["synthesis"].content_hash))
-    assert stored == result.record
+    synthesis = fed.registry.workflow(result.workflow_id).syntheses[0]
+    assert synthesis["record"] == result.record
+    assert synthesis["checker_environment"]["software_hash"].startswith("sha256:")
     fed.registry.verify_log()
 
 
@@ -118,7 +123,8 @@ def test_full_benchmark_run_produces_valid_ledger(fed, tasks):
     for t in tasks:
         fed.workflow.run(t)
     fed.registry.verify_log()
-    assert len(fed.registry.state.checkpoints) == 4 * len(tasks)
+    assert len(fed.registry.state.checkpoints) == 3 * len(tasks)
+    assert all(len(wf.syntheses) == 1 for wf in fed.registry.state.workflows.values())
 
 
 def test_workflow_is_reproducible(mock_config, tasks):

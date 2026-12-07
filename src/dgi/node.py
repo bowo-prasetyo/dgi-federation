@@ -1,4 +1,9 @@
-"""A federation node: one operator, one model, one key, one role.
+"""A federation node: one operator, one model, one key.
+
+Roles are not part of a node's identity (ADR 0001): for each workflow the
+protocol assigns them and issues a task-scoped capability grant, and a node
+contributes only under a grant the ledger shows it holds. Without a registered
+workflow (ledgers written before ADR 0001), no grant is involved.
 
 A node signs only what it produced itself. Each artifact gets a checkpoint
 signed by its producer; a signature means "this node produced this artifact
@@ -17,7 +22,7 @@ from .canonical import canonical_bytes
 from .keys import KeyPair
 from .provenance import NodeSpec
 from .providers import ModelProvider, ProviderError
-from .registry import FINALITY_STATUS, LocalRegistry, checkpoint_signing_body
+from .registry import FINALITY_STATUS, LocalRegistry, RegistryError, checkpoint_signing_body
 from .tasks import Task
 from .transport import LocalBus
 
@@ -64,14 +69,30 @@ class FederationNode:
     def node_id(self) -> str:
         return self.spec.node_id
 
-    def participant(self) -> dict[str, str]:
+    def participant(self, role: str) -> dict[str, str]:
         return {
             "agent_id": self.spec.agent_id,
             "model_provenance_id": self.spec.model.provenance_id,
             "node_id": self.node_id,
-            "role": self.spec.role,
+            "role": role,
             "runtime_provenance_id": self.spec.runtime.provenance_id,
         }
+
+    def check_grant(self, workflow_id: str, role: str, grant_id: str | None) -> None:
+        """Refuse work the ledger does not show this node was assigned (ADR 0001 §5)."""
+        if workflow_id not in self.registry.state.workflows:
+            if grant_id is not None:
+                raise ValueError(f"grant {grant_id} names an unregistered workflow")
+            return
+        if grant_id is None:
+            raise ValueError(f"workflow {workflow_id} is registered: a role grant is required")
+        try:
+            grant, status = self.registry.grant(workflow_id, grant_id)
+        except RegistryError as e:
+            raise ValueError(str(e)) from e
+        if grant["subject"]["node_id"] != self.node_id or grant["capability"]["action"] != f"contribute:{role}" \
+                or status != "active":
+            raise ValueError(f"grant {grant_id} does not authorise {self.node_id} to contribute:{role}")
 
     def _next_sequence(self) -> int:
         self._seq = max(self._seq + 1, self.registry.next_sequence(self.node_id))
@@ -79,7 +100,7 @@ class FederationNode:
 
     # -- producing artifacts -------------------------------------------------------
     def produce(self, *, workflow_id: str, artifact_type: str, content: dict[str, Any], sequence: int,
-                parents: list[str]) -> Produced:
+                parents: list[str], role: str, grant_id: str | None = None) -> Produced:
         artifact = sign_artifact(
             network_id=self.network_id, key=self.key, node_id=self.node_id, agent_id=self.spec.agent_id,
             model_provenance_id=self.spec.model.provenance_id, runtime_provenance_id=self.spec.runtime.provenance_id,
@@ -87,6 +108,13 @@ class FederationNode:
             created_at=self.clock(), store=self.store,
         )
         signer_seq = self._next_sequence()
+        authorization: dict[str, Any] = {
+            "authorization_epoch": self.registry.authorization_epoch,
+            "ledger_height": self.registry.height,
+            "finality_status": FINALITY_STATUS,
+        }
+        if grant_id is not None:
+            authorization["capability_grant_id"] = grant_id
         checkpoint = {
             "operation": "recordCheckpoint",
             "checkpoint_id": f"{workflow_id}.cp{sequence}",
@@ -98,13 +126,9 @@ class FederationNode:
                 "content_location": f"local-store:{artifact.content_hash}",
                 "format": "application/json",
             },
-            "participants": [self.participant()],
+            "participants": [self.participant(role)],
             "provenance": {"parent_checkpoint_ids": parents, "method_reference": METHOD_REFERENCE},
-            "authorization": {
-                "authorization_epoch": self.registry.authorization_epoch,
-                "ledger_height": self.registry.height,
-                "finality_status": FINALITY_STATUS,
-            },
+            "authorization": authorization,
             "signer_sequences": {self.node_id: signer_seq},
             "nonce": hashlib.sha256(f"{self.key.public}|{signer_seq}".encode()).hexdigest()[:32],
             "timestamp": self.clock(),
@@ -114,7 +138,9 @@ class FederationNode:
         return Produced(artifact, checkpoint, content)
 
     # -- role actions ------------------------------------------------------------
-    def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str) -> Produced:
+    def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str, *, role: str,
+              grant_id: str | None = None) -> Produced:
+        self.check_grant(workflow_id, role, grant_id)
         try:
             result = self.provider.solve(task)
             content = {"task_id": task.task_id, "answer": result["answer"], "rationale": result["rationale"],
@@ -123,10 +149,11 @@ class FederationNode:
             content = {"task_id": task.task_id, "answer": None, "rationale": "",
                        "served_model": self.spec.model.model_id, "error": str(e)}
         return self.produce(workflow_id=workflow_id, artifact_type=artifact_type, content=content,
-                            sequence=sequence, parents=[])
+                            sequence=sequence, parents=[], role=role, grant_id=grant_id)
 
     def review(self, task: Task, hypothesis: SignedArtifact, workflow_id: str, sequence: int,
-               parent: str) -> Produced:
+               parent: str, *, grant_id: str | None = None) -> Produced:
+        self.check_grant(workflow_id, "review", grant_id)
         author_key = self.registry.public_key(hypothesis.signer)
         if not verify_artifact(hypothesis, author_key, self.network_id):
             raise ValueError("refusing to review an artifact with an invalid signature")
@@ -141,17 +168,18 @@ class FederationNode:
                        "verdict": "unclear", "concerns": [], "served_model": self.spec.model.model_id,
                        "error": str(e)}
         return self.produce(workflow_id=workflow_id, artifact_type="adversarial_review", content=content,
-                            sequence=sequence, parents=[parent])
+                            sequence=sequence, parents=[parent], role="review", grant_id=grant_id)
 
     # -- message handling ----------------------------------------------------------
     def _handle(self, body: dict[str, Any]) -> dict[str, Any]:
         p = body["payload"]
         task = self.tasks[p["task_id"]]
         if body["kind"] == "solve":
-            out = self.solve(task, p["workflow_id"], p["sequence"], p["artifact_type"])
+            out = self.solve(task, p["workflow_id"], p["sequence"], p["artifact_type"],
+                             role=p.get("role", "hypothesis"), grant_id=p.get("grant_id"))
         elif body["kind"] == "review":
             art = SignedArtifact(**p["artifact"])
-            out = self.review(task, art, p["workflow_id"], p["sequence"], p["parent"])
+            out = self.review(task, art, p["workflow_id"], p["sequence"], p["parent"], grant_id=p.get("grant_id"))
         else:
             raise ValueError(f"unsupported request kind {body['kind']!r}")
         reply = {"artifact": out.artifact.to_dict(), "checkpoint": out.checkpoint}

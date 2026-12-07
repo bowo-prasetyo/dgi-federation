@@ -17,6 +17,34 @@ def _num(v: Any) -> str:
     return "n/a" if v is None else str(v)
 
 
+def _selection_section(sel: dict[str, Any] | None) -> list[str]:
+    if not sel:
+        return []
+    lines = ["", "## Role assignment (ADR 0001)", "",
+             f"Mode **{sel['mode']}**, independence `{sel['independence']}`, insufficient-participants policy "
+             f"`{sel['insufficient_policy']}`. Seed source: `{sel['randomness_source']}` (a Phase 1 stand-in: anyone "
+             "who knows its beacon seed can compute future rounds, so it is not manipulation-resistant). Operator independence is "
+             f"**{sel['independence_evidence']}** only: one person may run every operator in a local pool.", "",
+             "Assignment outcomes: " + ", ".join(f"{k} {v}" for k, v in sel["assignment_outcomes"].items())
+             + f"; withdrawals: {sel['withdrawals']}.", ""]
+    if sel["roles_held"]:
+        lines += ["| Node | Hypothesis | Derivation | Review |", "|---|---|---|---|"]
+        for node_id, c in sel["roles_held"].items():
+            lines.append(f"| {node_id} | {c.get('hypothesis', 0)} | {c.get('derivation', 0)} | {c.get('review', 0)} |")
+    reviews = sel.get("records", {}).get("review", {})
+    if reviews:
+        lines += ["", "Reviewer records (counts, not scores; *calibrated* = the hypothesis got a definitive "
+                  "objective result):", "",
+                  "| Node | Kind | Reviews | Calibrated | Wrong hypotheses: caught / missed / unclear "
+                  "| Right hypotheses: accepted / rejected / unclear |", "|---|---|---|---|---|---|"]
+        for node_id, kinds in sorted(reviews.items()):
+            for kind, c in sorted(kinds.items()):
+                lines.append(f"| {node_id} | {kind} | {c['reviews']} | {c['calibrated']} | {c['correct_rejections']} / "
+                             f"{c['missed_errors']} / {c['unclear_on_wrong']} | {c['correct_accepts']} / "
+                             f"{c['false_rejections']} / {c['unclear_on_right']} |")
+    return lines
+
+
 def to_markdown(report: dict[str, Any]) -> str:
     lines = ["# DGI Phase 1 evaluation", ""]
     if report["uses_mock_provider"]:
@@ -26,17 +54,21 @@ def to_markdown(report: dict[str, Any]) -> str:
     if prog and not prog["complete"]:
         lines += [f"> **Partial run: {prog['tasks_done']} of {prog['tasks_total']} tasks.** "
                   "Run the same command again to continue.", ""]
-    lines += ["## Nodes", "", "| Role | Node | Operator | Model | Family | Provider | Provenance (model / runtime) |",
-              "|---|---|---|---|---|---|---|"]
-    for role, n in sorted(report["nodes"].items()):
+    lines += ["## Nodes", "", "| Node | Configured role | Operator | Model | Family | Provider | "
+              "Provenance (model / runtime) |", "|---|---|---|---|---|---|---|"]
+    for key, n in sorted(report["nodes"].items()):
         prov = "n/a"
         if "model_provenance_id" in n:
             prov = (f"v{n['provenance_version']}: `{_short(n['model_provenance_id'])}` / "
                     f"`{_short(n['runtime_provenance_id'])}`")
-        lines.append(f"| {role} | {n['node_id']} | {n['operator_id']} | {n['model_id']} | {n['family']} | "
+        role = n.get("configured_role", key) or "-"  # reports written before ADR 0001 were keyed by role
+        lines.append(f"| {n['node_id']} | {role} | {n['operator_id']} | {n['model_id']} | {n['family']} | "
                      f"{n['provider']} | {prov} |")
     lines += ["", "Provenance ids cover the declared model record and what actually ran: system prompts, "
               "inference settings, endpoint, DGI source, dependency versions and verification policy."]
+    if report.get("baseline_node"):
+        lines.append(f"Single-model baselines use `{report['baseline_node']}`.")
+    lines += _selection_section(report.get("selection"))
     lines += ["", "## Arms", "",
               "| Arm | Accuracy | Precision (correct / accepted) | Coverage | Wrong but accepted | Abstained "
               "| Model calls (if run alone) |",
