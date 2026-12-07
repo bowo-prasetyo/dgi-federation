@@ -144,3 +144,55 @@ def test_cache_is_bounded(fresh_cache, monkeypatch):
     for i in range(5):
         cp.run_tests(f"x = {i}", "def test(): pass")
     assert cp.cache_stats().size == 2
+
+
+# ---------------------------------------------------------------------------
+# Answer shapes. Answers are model output; no shape may crash a run. A real
+# model wrote "[[2, -3, sqrt(3), -sqrt(3)]]" and stopped the Colab experiment.
+# ---------------------------------------------------------------------------
+
+def _task(verifier):
+    from dgi.tasks import Task
+    return Task(task_id="t", kind="math", prompt="p", answer_format="", verifier=verifier, reference={"answer": "0"})
+
+
+ROOTS = {"type": "sympy_roots", "equation": "x**2 - 4", "variable": "x"}
+
+
+@pytest.mark.parametrize("answer, outcome", [
+    ("[[2, -2]]", "passed"),            # a list wrapped in a list is notation
+    ("[(2, -2)]", "passed"),            # so is a tuple inside it
+    ("[2, [-2]]", "passed"),
+    ("[[2, -3, sqrt(3), -sqrt(3)]]", "failed"),  # the answer that crashed: now simply wrong
+    ("[[]]", "failed"),
+])
+def test_nested_root_lists_are_read_not_crashed_on(answer, outcome):
+    assert check(_task(ROOTS), answer, allow_code_execution=False).outcome == outcome
+
+
+@pytest.mark.parametrize("verifier, answer, outcome", [
+    ({"type": "sympy_antiderivative", "integrand": "2*x"}, "[x**2]", "passed"),   # one-element list = its element
+    ({"type": "sympy_antiderivative", "integrand": "2*x"}, "[x**2, 1]", "failed"),
+    ({"type": "sympy_equivalent", "expression": "1"}, "[[1]]", "passed"),
+    ({"type": "sympy_equivalent", "expression": "1"}, "[1, 2]", "failed"),
+    ({"type": "sympy_equivalent", "expression": "x + 1", "form": "expanded"}, "[x, 1]", "failed"),
+])
+def test_lists_where_one_value_is_expected(verifier, answer, outcome):
+    assert check(_task(verifier), answer, allow_code_execution=False).outcome == outcome
+
+
+def test_agreement_on_odd_shapes_is_undetermined_not_a_crash():
+    eq = _task({"type": "sympy_equivalent", "expression": "1"})
+    assert answers_equivalent(eq, "[1, 2]", "1") is None
+    assert answers_equivalent(eq, "[1]", "1") is True
+    assert answers_equivalent(_task(ROOTS), "[[2, -2]]", "[-2, 2]") is True
+
+
+def test_a_checker_that_raises_gives_error_not_an_exception(monkeypatch):
+    from dgi.verification import math_sympy
+
+    def boom(*a, **k):
+        raise TypeError("unexpected shape")
+    monkeypatch.setattr(math_sympy, "check_roots", boom)
+    result = check(_task(ROOTS), "[2, -2]", allow_code_execution=False)
+    assert result.outcome == "error" and "could not evaluate" in result.detail

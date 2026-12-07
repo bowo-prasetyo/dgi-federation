@@ -16,6 +16,20 @@ __all__ = ["CheckResult", "check", "answers_equivalent"]
 
 
 def check(task: Task, answer: str | None, *, allow_code_execution: bool) -> CheckResult:
+    """Run the task's objective check on an answer.
+
+    The answer is model output, so its shape is never trusted: if a checker
+    raises on it, the result is ``error`` (the check could not decide), never
+    an exception that stops the run.
+    """
+    try:
+        return _check(task, answer, allow_code_execution=allow_code_execution)
+    except Exception as e:  # noqa: BLE001 - any checker failure on model output
+        return CheckResult("error", task.verifier.get("type", "none"),
+                           f"the checker could not evaluate this answer ({type(e).__name__}: {str(e)[:200]})")
+
+
+def _check(task: Task, answer: str | None, *, allow_code_execution: bool) -> CheckResult:
     v = task.verifier
     vtype = v.get("type", "none")
     if answer is None or not str(answer).strip():
@@ -43,7 +57,15 @@ def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
     """Whether two candidate answers agree. ``None`` means agreement cannot be determined.
 
     Agreement is recorded as a signal; it is never treated as evidence of truth.
+    If comparing the two raises, agreement cannot be determined.
     """
+    try:
+        return _equivalent(task, a, b)
+    except Exception:  # noqa: BLE001 - model output of any shape
+        return None
+
+
+def _equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
     if a is None or b is None:
         return None
     vtype = task.verifier.get("type", "none")
