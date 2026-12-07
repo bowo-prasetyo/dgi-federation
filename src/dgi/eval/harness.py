@@ -165,6 +165,7 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "kind": task.kind,
         "category": task.category or task.kind,
         "difficulty": task.difficulty,
+        "track": task.track,
         "federation_status": result.status,
         "workflow_id": result.workflow_id,
         "review_verdict": result.record["review"]["verdict"],
@@ -290,6 +291,7 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         "paired": {other: paired_comparison([r["correct"]["federation"] for r in rows],
                                             [r["correct"][other] for r in rows])
                    for other in ("verified_best_of_3", "single")},
+        "by_track": _breakdown(rows, "track"),
         "by_difficulty": _breakdown(rows, "difficulty"),
         "by_category": _breakdown(rows, "category"),
         "actual_calls": {

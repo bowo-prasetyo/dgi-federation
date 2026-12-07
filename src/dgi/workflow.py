@@ -17,7 +17,11 @@ audited and tested. The central rules:
   (spec §1.3, §4.5);
 * "reproduced" means *independently* reproduced, so it also requires the
   hypothesis and derivation nodes to be established as independent in the
-  registry (spec §4.3, §4.4). Node count is not independence.
+  registry (spec §4.3, §4.4). Node count is not independence;
+* when the objective check is only partial (it can pass a wrong answer), two
+  answers that both pass it but disagree are a material disagreement: the
+  status is "disputed" and no answer is accepted (spec §4.7). This is where an
+  independent second model can catch what the check misses.
 """
 
 from __future__ import annotations
@@ -70,7 +74,11 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     limitations: list[str] = []
     accepted, accepted_from = None, None
 
-    if hyp_check.outcome == "passed":
+    if hyp_check.outcome == "passed" and der_check.outcome == "passed" and agrees is False and not hyp_check.complete:
+        status = "disputed"
+        dissent.append("hypothesis and independent derivation both passed a partial objective check but disagree; "
+                       "the check cannot tell which (if either) is right")
+    elif hyp_check.outcome == "passed":
         accepted, accepted_from = h, "hypothesis"
         status = "supported"
         if der_check.outcome == "passed":

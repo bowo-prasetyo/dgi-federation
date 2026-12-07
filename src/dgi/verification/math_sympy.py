@@ -35,6 +35,8 @@ _FUNCTIONS = {
     "sinh": sympy.sinh, "cosh": sympy.cosh, "tanh": sympy.tanh, "Abs": sympy.Abs, "abs": sympy.Abs,
     # Common alternative spellings, so a correct answer is not failed for notation.
     "arcsin": sympy.asin, "arccos": sympy.acos, "arctan": sympy.atan,
+    # Used by integer-condition checks; harmless in an answer.
+    "Mod": sympy.Mod, "factorial": sympy.factorial,
 }
 _CONSTANTS = {
     "pi": sympy.pi, "E": sympy.E, "I": sympy.I, "oo": sympy.oo,
@@ -211,19 +213,35 @@ def check_antiderivative(answer: str, integrand: str, variable: str = "x") -> Ch
                        "d/dx(answer) equals integrand" if ok else "d/dx(answer) differs from integrand", complete=True)
 
 
-def check_roots(answer: str, equation: str, variable: str = "x") -> CheckResult:
-    """Every candidate must satisfy ``equation = 0`` and the set must be complete (over C)."""
-    method = "sympy:substitute-and-solveset"
+def check_roots(answer: str, equation: str, variable: str = "x", *, complete: bool = True,
+                domain: str = "complex") -> CheckResult:
+    """Every candidate must satisfy ``equation = 0``.
+
+    With ``complete`` (the default) the set must also contain every root, so the
+    check decides correctness. With ``complete=False`` it only confirms that each
+    listed value is a root: a list that misses roots still passes. That is a
+    deliberately *partial* check, the kind many real verifiers are, used by the
+    hard benchmark to measure what happens when "verified" and "correct" differ.
+    ``domain="real"`` asks for the real roots only.
+    """
+    method = "sympy:substitute-and-solveset" if complete else "sympy:substitute-only"
     try:
         expr = safe_parse(equation)
         candidates = _as_list(safe_parse(answer))
     except UnsafeExpression as e:
-        return CheckResult("failed", method, f"unparseable answer: {e}", complete=True)
+        return CheckResult("failed", method, f"unparseable answer: {e}", complete=complete)
     x = _SYMBOLS.get(variable) or sympy.Symbol(variable)
+    if not candidates:
+        return CheckResult("failed", method, "no roots given", complete=complete)
     for c in candidates:
         if not _is_zero(expr.subs(x, c)):
-            return CheckResult("failed", method, f"{c} is not a root", complete=True)
-    true_roots = sympy.solveset(expr, x, domain=sympy.S.Complexes)
+            return CheckResult("failed", method, f"{c} is not a root", complete=complete)
+        if domain == "real" and not _is_zero(sympy.im(c)):
+            return CheckResult("failed", method, f"{c} is not real", complete=complete)
+    if not complete:
+        return CheckResult("passed", method, "every candidate is a root (completeness not checked)", complete=False)
+    space = sympy.S.Reals if domain == "real" else sympy.S.Complexes
+    true_roots = sympy.solveset(expr, x, domain=space)
     if not isinstance(true_roots, sympy.FiniteSet):
         return CheckResult("error", method, "root set is not finite; completeness cannot be checked")
     cand_set = sympy.FiniteSet(*[sympy.nsimplify(c) for c in candidates])
@@ -231,6 +249,32 @@ def check_roots(answer: str, equation: str, variable: str = "x") -> CheckResult:
     if missing:
         return CheckResult("failed", method, f"missing roots: {missing}", complete=True)
     return CheckResult("passed", method, "all candidates are roots and the set is complete", complete=True)
+
+
+_POSITIVE_INTEGER = re.compile(r"^\s*\+?([0-9]{1,12})\s*$")
+
+
+def check_integer_condition(answer: str, conditions: list[str], variable: str = "n",
+                            upper_bound: int = 10**6) -> CheckResult:
+    """The answer must be a positive integer for which every condition expression is 0.
+
+    For a question such as "the smallest positive n with ...", this confirms
+    the property but **not** minimality, so it is a partial check: a larger n
+    with the same property also passes. Answers must be plain digits within
+    ``upper_bound``, so a model cannot make the check evaluate a huge number.
+    """
+    method = "sympy:integer-conditions"
+    m = _POSITIVE_INTEGER.match(str(answer).strip().strip("$"))
+    if not m:
+        return CheckResult("failed", method, "answer is not a positive integer")
+    value = int(m.group(1))
+    if not 0 < value <= upper_bound:
+        return CheckResult("failed", method, f"answer is outside 1..{upper_bound}")
+    n = _SYMBOLS.get(variable) or sympy.Symbol(variable)
+    for cond in conditions:
+        if sympy.simplify(safe_parse(cond).subs(n, value)) != 0:
+            return CheckResult("failed", method, f"condition {cond} is not 0 for {variable} = {value}")
+    return CheckResult("passed", method, "every condition holds (minimality not checked)", complete=False)
 
 
 def check_equivalent(answer: str, expression: str, form: str | None = None) -> CheckResult:

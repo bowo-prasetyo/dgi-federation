@@ -58,7 +58,7 @@ def to_markdown(report: dict[str, Any]) -> str:
                   "| Federation vs | Only federation correct | Only the other arm correct | p |", "|---|---|---|---|"]
         for other, c in paired.items():
             lines.append(f"| {other} | {c['only_first_correct']} | {c['only_second_correct']} | {_num(c['p_value'])} |")
-    for title, key in (("By difficulty", "by_difficulty"), ("By category", "by_category")):
+    for title, key in (("By track", "by_track"), ("By difficulty", "by_difficulty"), ("By category", "by_category")):
         groups = report.get(key) or {}
         if len(groups) < 2:
             continue
