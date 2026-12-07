@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -238,15 +239,24 @@ def plan_size(cfg: FederationConfig, tasks: list[Task], baseline_samples: int) -
     return solves + reviews
 
 
+class _OutOfTime(Exception):
+    pass
+
+
 def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baseline_samples: int = 3,
            providers: dict[str, ModelProvider] | None = None,
-           progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+           progress: Callable[[str], None] | None = None,
+           stop_after: float | None = None) -> dict[str, Any]:
     """Record everything any draw could ask of any node. Resumable; returns call counts.
 
     Order: every node's answers (node by node), then every node's reviews of the
     other nodes' answers (reviewer by reviewer), so each model is loaded about
     twice even on a GPU that holds one model at a time. Tasks a node does not
     declare a capability for are skipped: no draw assigns them to it.
+
+    ``stop_after`` (seconds) stops before the next call once that much time has
+    passed, for hosts that end a session at a fixed limit. The result then says
+    ``"complete": false``; recording again into the same directory resumes.
     """
     if baseline_samples < 1:
         raise ValueError("baseline_samples must be at least 1")
@@ -262,6 +272,11 @@ def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baselin
     model = {n.spec.node_id: n.spec.model.model_id for n in cfg.nodes}
     baseline = cfg.baseline_node_id()
     total, done = plan_size(cfg, tasks, baseline_samples), 0
+    deadline = None if stop_after is None else time.monotonic() + stop_after
+
+    def due() -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _OutOfTime
 
     def tick(label: str) -> None:
         nonlocal done
@@ -270,31 +285,39 @@ def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baselin
             progress(f"[{done}/{total}] {label}")
 
     answers: dict[tuple[str, str], dict[str, Any]] = {}
-    for node_id, provider in rec.items():  # phase 1: answers
-        for t in tasks:
-            if t.kind not in caps[node_id]:
-                continue
-            answers[(node_id, t.task_id)] = solution_content(t, provider, model[node_id])
-            tick(f"{node_id} solves {t.task_id}")
-            if node_id == baseline:
-                for s in range(1, baseline_samples):
-                    solution_content(t, provider, model[node_id], sample=s)
-                    tick(f"{node_id} solves {t.task_id} (baseline sample {s})")
-    for reviewer, provider in rec.items():  # phase 2: reviews of every other node's answer
-        for t in tasks:
-            if t.kind not in caps[reviewer]:
-                continue
-            for author in rec:
-                if author == reviewer or (author, t.task_id) not in answers:
+    complete = True
+    try:
+        for node_id, provider in rec.items():  # phase 1: answers
+            for t in tasks:
+                if t.kind not in caps[node_id]:
                     continue
-                try:
-                    provider.review(t, answers[(author, t.task_id)])
-                except ProviderError:
-                    pass  # recorded; replay raises the same error, as the live workflow would see it
-                tick(f"{reviewer} reviews {author}'s answer to {t.task_id}")
-    return {"tasks": len(tasks), "calls_planned": total,
-            "live_calls": {n: p.live_calls for n, p in rec.items()},
-            "from_cache": total - sum(p.live_calls for p in rec.values())}
+                due()
+                answers[(node_id, t.task_id)] = solution_content(t, provider, model[node_id])
+                tick(f"{node_id} solves {t.task_id}")
+                if node_id == baseline:
+                    for s in range(1, baseline_samples):
+                        due()
+                        solution_content(t, provider, model[node_id], sample=s)
+                        tick(f"{node_id} solves {t.task_id} (baseline sample {s})")
+        for reviewer, provider in rec.items():  # phase 2: reviews of every other node's answer
+            for t in tasks:
+                if t.kind not in caps[reviewer]:
+                    continue
+                for author in rec:
+                    if author == reviewer or (author, t.task_id) not in answers:
+                        continue
+                    due()
+                    try:
+                        provider.review(t, answers[(author, t.task_id)])
+                    except ProviderError:
+                        pass  # recorded; replay raises the same error, as the live workflow would see it
+                    tick(f"{reviewer} reviews {author}'s answer to {t.task_id}")
+    except _OutOfTime:
+        complete = False
+
+    live_calls = sum(p.live_calls for p in rec.values())
+    return {"tasks": len(tasks), "calls_planned": total, "complete": complete, "calls_done": done,
+            "live_calls": {n: p.live_calls for n, p in rec.items()}, "from_cache": done - live_calls}
 
 
 def uses_replay(providers: dict[str, ModelProvider]) -> bool:

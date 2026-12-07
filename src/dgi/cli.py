@@ -113,11 +113,16 @@ def _cmd_record(args: argparse.Namespace) -> int:
           "(answers already recorded are skipped)", file=sys.stderr)
     try:
         stats = record(cfg, tasks, Path(args.cache), baseline_samples=args.baseline_samples,
-                       progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True))
+                       progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
+                       stop_after=None if args.stop_after is None else args.stop_after * 60)
     except CacheMismatch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(json.dumps(stats, indent=2))
+    if not stats["complete"]:
+        print(f"stopped after {args.stop_after:g} minutes with {stats['calls_done']} of {stats['calls_planned']} "
+              "calls recorded; run the same command again to continue", file=sys.stderr)
+        return 3
     return 0
 
 
@@ -201,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", required=True, help="directory for one answer file per node; a rerun resumes")
     p.add_argument("--baseline-samples", type=int, default=3,
                    help="answers to record from the baseline node per task, for dgi eval's baselines (default 3)")
+    p.add_argument("--stop-after", type=float, metavar="MINUTES",
+                   help="stop cleanly before the next call after this many minutes (exit code 3); a rerun resumes")
     p.set_defaults(func=_cmd_record)
 
     p = sub.add_parser("reparse", help="parse recorded replies again with the current parser, into a new cache")

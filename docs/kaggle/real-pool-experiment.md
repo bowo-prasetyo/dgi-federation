@@ -1,0 +1,125 @@
+# Real-model role-assignment experiment on Kaggle
+
+The same experiment as [the Colab version](../colab/real-pool-experiment.md): five open-weight models from different families, served by Ollama on one machine, record their answers to `benchmarks/math-60.jsonl` once. The role-assignment configurations A–D of [ADR 0001 §9.1](../decisions/0001-task-scoped-role-assignment.md#91-the-experiment) are then replayed from those answers. The Colab page explains the method, the expected numbers and the limits the reports state. This page covers only what is different on Kaggle.
+
+**Why Kaggle.** Free Colab GPU time runs out, and a Colab session ends when nobody is at the browser. A Kaggle notebook that is *saved as a version* runs on Kaggle's servers by itself, for up to 12 hours, with a free weekly GPU quota. You can close the tab.
+
+**How it differs from Colab.**
+
+- **One cell, run as a saved version** (Save Version → Save & Run All). There is no Google Drive. Everything goes to `/kaggle/working`, which Kaggle keeps as the version's output when the run ends.
+- **A time budget instead of reconnecting.** Kaggle ends a run at 12 hours, and a run that is ended keeps nothing. So `dgi record --stop-after` stops cleanly after 10 hours, and the cell then saves what it has. If the recording did not finish, the next version carries on from the saved answers (see [Continuing](#continuing-an-unfinished-recording)).
+- **The queue.** A saved version can wait hours for a GPU when Kaggle is busy. It runs by itself once it starts.
+
+## Before you start
+
+- **Phone verification** (Settings → Phone Verification). Kaggle gives GPU and Internet access only to verified accounts.
+- **GPU quota** (Settings → Quotas). The recording needs up to about 10 hours of it.
+- **Only one run at a time.** Cancel any other queued or running version (**Active Events** at the bottom left → stop). Also stop any interactive draft session (the **⏻** icon), because it uses the same quota.
+
+## Set up the notebook
+
+1. **Create → New Notebook.** Delete every cell Kaggle adds, so the notebook is empty.
+2. In the right-hand panel, under **Session options**:
+   - **Accelerator:** *GPU P100* or *GPU T4 x2*. Either works; when one has a long queue, try the other.
+   - **Internet:** on. It is needed to install Ollama, download the models and clone the code.
+3. Add **one** code cell and paste the cell below into it.
+4. **Save Version → Save & Run All (Commit) → Save.** You can close the tab. The run carries on by itself.
+
+## The cell
+
+```python
+import glob, os, shutil, subprocess, sys, time, urllib.request
+assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
+
+W = "/kaggle/working"
+CACHE, OUT = f"{W}/pool-cache-math60", f"{W}/pool-results-math60"
+CONFIG, TASKS = "configs/colab-pool.example.toml", "benchmarks/math-60.jsonl"
+MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"]
+RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
+LOG = open(f"{W}/run.log", "a")
+
+def say(text):
+    print(text, flush=True); LOG.write(text + "\n"); LOG.flush()
+
+def sh(cmd, check=False):
+    """Run a command, showing its output here and in run.log as it comes."""
+    say("$ " + (cmd if isinstance(cmd, str) else " ".join(cmd)))
+    p = subprocess.Popen(cmd, shell=isinstance(cmd, str), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        say(line.rstrip())
+    if p.wait() and check:
+        raise SystemExit(f"failed: {cmd}")
+    return p.returncode
+
+# 1. Answers an earlier version of this notebook recorded, if its output is attached as input
+os.makedirs(CACHE, exist_ok=True)
+for f in glob.glob("/kaggle/input/**/pool-cache-math60/*.jsonl", recursive=True):
+    if not os.path.exists(os.path.join(CACHE, os.path.basename(f))):
+        shutil.copy(f, CACHE)
+say(f"answers carried over: {sorted(os.listdir(CACHE)) or 'none'}")
+
+# 2. Ollama and the five models (about 17 GB)
+sh("apt-get -qq install -y zstd > /dev/null; curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
+os.environ["OLLAMA_CONTEXT_LENGTH"] = "8192"
+subprocess.Popen(["ollama", "serve"], stdout=open(f"{W}/ollama.log", "w"), stderr=subprocess.STDOUT)
+for _ in range(60):
+    try:
+        urllib.request.urlopen("http://localhost:11434/api/version", timeout=2); break
+    except Exception:
+        time.sleep(1)
+for m in MODELS:
+    sh(f"ollama pull {m} > /dev/null 2>&1", check=True)
+sh(["ollama", "list"])
+
+# 3. The code
+sh("rm -rf /kaggle/temp/dgi-federation && git clone -q https://github.com/bowo-prasetyo/dgi-federation.git "
+   "/kaggle/temp/dgi-federation && pip install -q -e /kaggle/temp/dgi-federation", check=True)
+os.chdir("/kaggle/temp/dgi-federation")
+sh(["git", "log", "--oneline", "-1"])
+
+# 4. Record (resumes from the answers carried over; stops cleanly when time is short)
+status = sh(["dgi", "record", "--config", CONFIG, "--tasks", TASKS, "--cache", CACHE,
+             "--stop-after", str(RECORD_MINUTES)])
+
+# 5. The experiment and the four-arm evaluation, replayed from the recorded answers
+if status == 0:
+    sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", CACHE,
+        "--seeds", "20", "--out", f"{OUT}/experiment"])
+    sh(["dgi", "eval", "--config", CONFIG, "--tasks", TASKS, "--replay", CACHE, "--out", f"{OUT}/eval"])
+elif status == 3:
+    say("NOT FINISHED: the time budget ran out. Save a new version with this output attached as input "
+        "to continue (docs/kaggle/real-pool-experiment.md, 'Continuing').")
+else:
+    say(f"RECORDING FAILED (exit code {status}): see the lines above.")
+
+# 6. One file to download
+sh(f"cd {W} && zip -qr dgi-math60.zip pool-cache-math60 pool-results-math60 run.log ollama.log")
+for report in (f"{OUT}/experiment/experiment.md", f"{OUT}/eval/report.md"):
+    if os.path.exists(report):
+        say(open(report).read())
+```
+
+## While it runs
+
+Open the notebook and choose **View Active Events** to see that it is running. The log shows the same lines as Colab: `[done/1620] node-a solves …`. Measure the speed from the first lines. If one call takes 5–20 s, the 1,620 calls take about 2.5–9 hours.
+
+## When it finishes
+
+The version's page lists everything under **Output**:
+
+- **`dgi-math60.zip`**: download this one file. It holds the recorded answers (`pool-cache-math60/`), the reports (`pool-results-math60/experiment/experiment.md` and `pool-results-math60/eval/report.md`), and the logs.
+- The end of the log prints both reports, so you can read them without downloading anything.
+
+Send the two reports for analysis. The recorded answers let anyone rerun the analysis exactly, without a GPU (`--replay`).
+
+## Continuing an unfinished recording
+
+If the log ends with `NOT FINISHED`, the answers recorded so far are in this version's output. To continue:
+
+1. Open the notebook in the editor (**Edit**).
+2. **Add Input** (right-hand panel) → **Your Work** → choose *this notebook*, and add its latest version's output.
+3. **Save Version → Save & Run All** again, with the cell unchanged.
+
+The cell copies the attached answers into `/kaggle/working` (step 1 prints `answers carried over: [...]`), and `dgi record` asks only for what is missing. Answers recorded under other prompts or settings are refused rather than mixed in.
+
+If the run *failed* instead, nothing it recorded is lost either: the answers written before the failure are in the output. Read the lines before `RECORDING FAILED` in the log, then continue in the same way once the cause is fixed.

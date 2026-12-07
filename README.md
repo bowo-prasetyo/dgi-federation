@@ -87,7 +87,7 @@ dgi record --config configs/colab-pool.example.toml --tasks benchmarks/math-60.j
 dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl --replay pool-cache --seeds 20 --out eval-results/pool-experiment
 ```
 
-Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. Reports and provenance say the answers were replayed. Step-by-step Colab cells for a five-model pool on one T4: [`docs/colab/real-pool-experiment.md`](docs/colab/real-pool-experiment.md).
+Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. Reports and provenance say the answers were replayed. Step-by-step cells for a five-model pool on one GPU: [Colab](docs/colab/real-pool-experiment.md), or [Kaggle](docs/kaggle/real-pool-experiment.md) as one cell that runs unattended, with `dgi record --stop-after` to finish within Kaggle's 12-hour limit.
 
 > Mock results exercise the pipeline and the metrics. They say nothing about real models.
 

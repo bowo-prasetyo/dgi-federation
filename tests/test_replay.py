@@ -63,6 +63,23 @@ def test_recording_resumes_after_a_cut_off_write(pool_config, hard_tasks, tmp_pa
     assert first["calls_planned"] == again["calls_planned"]
 
 
+def test_a_time_budget_stops_cleanly_and_a_rerun_resumes(pool_config, hard_tasks, tmp_path, monkeypatch):
+    import itertools
+
+    import dgi.replay as replay_mod
+    tasks = hard_tasks[:6]
+    clock = itertools.count()  # each look at the clock is one "second" later
+    monkeypatch.setattr(replay_mod.time, "monotonic", lambda: float(next(clock)))
+    first = record(pool_config, tasks, tmp_path, stop_after=10)
+    assert first["complete"] is False and 0 < first["calls_done"] < first["calls_planned"]
+    assert sum(first["live_calls"].values()) == first["calls_done"]
+    monkeypatch.undo()
+    rest = record(pool_config, tasks, tmp_path)
+    assert rest["complete"] is True and rest["calls_done"] == rest["calls_planned"]
+    assert sum(rest["live_calls"].values()) == rest["calls_planned"] - first["calls_done"]  # nothing asked twice
+    assert rest["from_cache"] == first["calls_done"]
+
+
 def test_nodes_are_not_asked_for_kinds_they_cannot_handle(pool_config, hard_tasks, tmp_path):
     record(pool_config, hard_tasks, tmp_path)
     code_ids = {t.task_id for t in hard_tasks if t.kind == "code"}

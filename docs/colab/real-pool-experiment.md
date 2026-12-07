@@ -16,6 +16,8 @@ It runs in two phases:
 
 **Why math-60.** The first run used hard-60. Those tasks were beyond these 2–8B models, so the configurations had nothing to differ on; see [the first run](#the-first-run-hard-60) below. math-60 is every second task of math-120, spread over three difficulties, so each model should solve a fair share. Every math-60 check is complete: an answer that passes is right. Configurations can therefore differ in who solves which task (accuracy, rescue rate, reproduced), and in how reviewers judge right and wrong answers. They cannot differ in wrong answers that a check let through.
 
+**Out of Colab GPU time?** The same run works as one Kaggle notebook that runs by itself for up to 12 hours: [`docs/kaggle/real-pool-experiment.md`](../kaggle/real-pool-experiment.md).
+
 **Limits the reports state.** One person runs every "operator", so operator independence is simulated (declared, not real). The answers are recorded once and replayed, so the run repeats exactly. A new live recording could differ slightly, because sampling at temperature 0 on a GPU is not perfectly deterministic.
 
 ## Cells
@@ -49,7 +51,8 @@ os.makedirs(CACHE, exist_ok=True); os.makedirs(OUT, exist_ok=True)
 ```
 
 ```python
-import subprocess, time, urllib.request
+import os, subprocess, time, urllib.request
+os.environ['OLLAMA_CONTEXT_LENGTH'] = '8192'  # room for a long review prompt plus a 2,048-token reply
 server = subprocess.Popen(['ollama', 'serve'], stdout=open('/content/ollama.log', 'w'), stderr=subprocess.STDOUT)
 for _ in range(60):
     try:
