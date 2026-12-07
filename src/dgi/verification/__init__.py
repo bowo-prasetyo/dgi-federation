@@ -23,7 +23,11 @@ def check(task: Task, answer: str | None, *, allow_code_execution: bool) -> Chec
     if vtype == "sympy_antiderivative":
         return math_sympy.check_antiderivative(answer, v["integrand"], v.get("variable", "x"))
     if vtype == "sympy_roots":
-        return math_sympy.check_roots(answer, v["equation"], v.get("variable", "x"))
+        return math_sympy.check_roots(answer, v["equation"], v.get("variable", "x"),
+                                      complete=v.get("complete", True), domain=v.get("domain", "complex"))
+    if vtype == "integer_condition":
+        return math_sympy.check_integer_condition(answer, v["conditions"], v.get("variable", "n"),
+                                                  v.get("upper_bound", 10**6))
     if vtype == "sympy_equivalent":
         return math_sympy.check_equivalent(answer, v["expression"], v.get("form"))
     if vtype == "pytest":
@@ -48,7 +52,7 @@ def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
         return math_sympy.answers_equivalent(a, b, up_to_constant=True, variable=var)
     if vtype == "sympy_roots":
         return math_sympy.answers_equivalent(a, b, as_set=True, variable=var)
-    if vtype == "sympy_equivalent":
+    if vtype in ("sympy_equivalent", "integer_condition"):
         return math_sympy.answers_equivalent(a, b)
     if vtype == "pytest":
         return None  # two programs cannot be compared for equivalence in general

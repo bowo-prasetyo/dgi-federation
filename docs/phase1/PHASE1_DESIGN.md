@@ -57,6 +57,7 @@ Each artifact is signed only by the node that produced it. A signature means "th
 
 | Hypothesis check | Derivation check | Status | Accepted answer |
 |---|---|---|---|
+| passed (partial check) | passed, but the answers **differ** | `disputed` | none |
 | passed | passed, nodes established as independent | `reproduced` | hypothesis |
 | passed | passed, independence **not** established | `supported` | hypothesis |
 | passed | not passed | `supported` | hypothesis |
@@ -71,6 +72,7 @@ Rules that always hold:
 - **`reproduced` means independently reproduced** (spec §4.3, §4.4). It requires the hypothesis node and the derivation node to be *established* as independent from their registered records: different operators, different model families, no shared known ancestry, and fully declared lineage on both sides. Otherwise the status is `supported` and the reasons are listed. The verified answer is still accepted; only the strength of the claim changes. This is a yes/no gate with stated reasons, not a score (spec §4.6). Shared hosting or a shared provider is recorded but does not block it, because it is an availability risk rather than evidence of shared reasoning.
 - Reviewer disagreement with the objective result is kept in `dissent`. It is never discarded.
 - Partial-coverage checks (visible tests) are disclosed in `limitations`.
+- **A partial check cannot settle a disagreement.** When the check can pass a wrong answer (`complete` is false) and the hypothesis and the derivation both pass it with different answers, the status is `disputed` and nothing is accepted. This is the case where a second, independent model adds something an objective check cannot: it exposes a wrong answer that the check let through. With a complete check, two passing answers are equivalent by construction, so the rule never fires there. Code answers cannot be compared for equivalence, so on the code track the rule cannot fire either; that is a known gap (differential testing of the two programs would close it).
 - A provider error, or a reply served by a different model than the registered one (for example a provider-side fallback), is recorded as a limitation.
 - Diversity relationships (same operator, family, provider, ancestry, infrastructure; unknown lineage) are recorded descriptively, with **no score** (spec §4.6).
 
@@ -80,6 +82,8 @@ Rules that always hold:
 |---|---|---|
 | `sympy_antiderivative` | differentiate the answer, compare with the integrand | complete |
 | `sympy_roots` | substitute each root; compare with `solveset` for completeness | complete |
+| `sympy_roots` with `complete = false` | substitute each root only (optionally `domain = "real"`); missing roots are not detected | **partial** |
+| `integer_condition` | the answer is a positive integer (plain digits, bounded) for which every condition expression is 0; for "the smallest n such that …" minimality is not checked | **partial** |
 | `sympy_equivalent` | symbolic difference simplifies to zero; with `form = "expanded"` the answer must also be fully expanded | complete |
 | `pytest` | run visible tests against the candidate module | **partial** (hidden tests used for scoring only) |
 | `none` | none; general-reasoning tasks | n/a |
@@ -145,15 +149,16 @@ src/dgi/
   eval/             four-arm evaluation harness, metrics, markdown report
   schemas/          JSON Schemas (checkpoint, capability grant, registration, verification record)
   cli.py            dgi run | eval | verify-ledger
-configs/            genesis-mock, correlated-mock, live.example
+configs/            genesis-mock, correlated-mock, live.example, colab-ollama.example, ollama-code.example
 benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
                     math-120.jsonl (120 SymPy-checked tasks) + generate_math.py
+                    hard-60.jsonl (complete-check, partial-check and code tracks) + generate_hard.py
 tests/              unit, integration and adversarial tests
 ```
 
 ## 9. Next steps
 
-1. Run `configs/live.example.toml` with three genuinely different model families on a larger benchmark (at least 100 tasks per kind) and publish the four-arm table and the error correlations.
+1. Run `configs/live.example.toml` with three genuinely different model families on a larger benchmark (at least 100 tasks per kind) and publish the four-arm table and the error correlations. On math-120 (all checks complete) Qwen3 8B alone was right on 118 of 120 and `verified_best_of_3` on 120, so a second model had nothing to add; `hard-60` is the follow-up, built so that "verified" and "correct" can differ.
 2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
 3. Put the code verifier inside a container sandbox before running untrusted models.
 4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.

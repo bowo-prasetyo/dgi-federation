@@ -31,6 +31,7 @@ class Task:
     mock: dict[str, Any] = field(default_factory=dict)
     category: str = ""    # e.g. "antiderivative"; used only to break down evaluation results
     difficulty: str = ""  # e.g. "easy" | "medium" | "hard"; likewise
+    track: str = ""       # e.g. "complete-check" | "partial-check" | "code"; likewise
 
     def public_view(self) -> dict[str, Any]:
         """What nodes are allowed to see: no reference answer, no mock fixtures."""
@@ -53,6 +54,7 @@ class Task:
             mock=d.get("mock", {}),
             category=str(d.get("category", "")),
             difficulty=str(d.get("difficulty", "")),
+            track=str(d.get("track", "")),
         )
 
 

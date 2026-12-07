@@ -96,6 +96,22 @@ The report adds results by difficulty and by category, and a paired comparison o
 
 Answers are accepted in common notations, not only SymPy syntax: `7i` and `i√43` for complex numbers, `e^3`, `π/4`, `["5i", "-5i"]`, and simple LaTeX such as `\frac{1}{2}\arctan(x)`. Decimals in place of exact values are still marked wrong.
 
+### Hard benchmark: where checks can be fooled
+
+On `math-120` every check is complete, so whatever passes it is right, and a second model has nothing to add: Qwen3 8B with a checker (`verified_best_of_3`) got all 120 tasks. `benchmarks/hard-60.jsonl` (made by `benchmarks/generate_hard.py`) is built to show where a federation can matter. It has three tracks of 20 tasks, interleaved so a partial run still covers all three:
+
+- **complete-check**: harder maths whose check still decides correctness (antiderivatives with partial fractions or repeated integration by parts, closed-form sums, quartics with nested radicals).
+- **partial-check**: maths whose check confirms a necessary condition only. For "the smallest n such that …" the condition is checked but not minimality; for "all real roots" each listed value must be a root, but missing roots are not detected. A plausible wrong answer passes.
+- **code**: a few visible tests that the nodes see; hidden edge-case tests decide the score. Needs code execution.
+
+When both the hypothesis and the derivation pass a partial check but disagree, the federation marks the task `disputed` and accepts nothing, instead of trusting the check. The report adds a breakdown by track.
+
+```bash
+dgi eval --config configs/colab-ollama.example.toml --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60
+```
+
+That skips the 20 code tasks. To include them, use `configs/ollama-code.example.toml`, which turns code execution on: model-written code then runs in the notebook VM without a real sandbox, so only do it on a throwaway session with nothing private attached.
+
 ## Task format
 
 `benchmarks/*.jsonl`, one task per line:

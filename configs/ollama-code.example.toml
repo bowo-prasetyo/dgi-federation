@@ -1,0 +1,70 @@
+# The Colab/Kaggle federation (see colab-ollama.example.toml) with code
+# execution ON, for the code track of benchmarks/hard-60.jsonl.
+#
+#   dgi eval --config configs/ollama-code.example.toml \
+#            --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60
+#
+# WARNING: model-written code then runs inside the notebook VM with resource
+# limits but no real sandbox: it can read files and use the network there.
+# Only use this on a throwaway VM (a fresh Colab or Kaggle session) with no
+# secrets or private data attached, and with models you run yourself. With
+# colab-ollama.example.toml instead, the 20 code tasks are skipped and the
+# two maths tracks still run.
+#
+network_id = "dgi-colab"
+deterministic_keys = false
+
+[verification]
+# See the warning at the top of this file.
+allow_code_execution = true
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-colab"
+role = "hypothesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "qwen3:8b"
+family = "qwen"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Qwen3-8B-Base"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 12000
+timeout = 1800
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-colab"
+role = "review"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "gemma3:4b"
+family = "gemma"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["gemma-3-4b-pt"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 4096
+timeout = 900
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-colab"
+role = "synthesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "phi4-mini"
+family = "phi"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Phi-4-mini"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 4096
+timeout = 900
