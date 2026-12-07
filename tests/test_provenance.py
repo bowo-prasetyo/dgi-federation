@@ -34,7 +34,7 @@ class OfflinePrompted(PromptedProvider):
     def inference_settings(self):
         return {"provider_type": "offline-test", "sdk": "none", **self.settings}
 
-    def _complete(self, system, user):  # pragma: no cover - not used
+    def _complete(self, system, user, *, sample=0):  # pragma: no cover - not used
         raise AssertionError
 
     def solve(self, task, *, sample=0):

@@ -53,7 +53,7 @@ class AnthropicProvider(PromptedProvider):
             "sdk": sdk,
         }
 
-    def _complete(self, system: str, user: str) -> tuple[str, str]:
+    def _complete(self, system: str, user: str, *, sample: int = 0) -> tuple[str, str]:
         kwargs: dict[str, Any] = {
             "model": self.model_id,
             "max_tokens": self.max_tokens,

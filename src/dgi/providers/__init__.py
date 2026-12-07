@@ -34,6 +34,7 @@ def build_provider(model_id: str, family: str, cfg: dict[str, Any]) -> ModelProv
             json_mode=bool(cfg.get("json_mode", False)),
             temperature=_decimal(cfg.get("temperature")), top_p=_decimal(cfg.get("top_p")),
             seed=int(cfg["seed"]) if "seed" in cfg else None,
+            sample_temperature=_decimal(cfg.get("sample_temperature")),
         )
     raise ValueError(f"unknown provider type {ptype!r}")
 

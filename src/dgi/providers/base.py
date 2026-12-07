@@ -25,7 +25,14 @@ from ..tasks import Task
 
 
 class ProviderError(Exception):
-    pass
+    """A call that produced no usable result. ``raw`` keeps the model's reply
+    text when there was one (e.g. unparseable or truncated), so it can be
+    parsed again later without asking the model again."""
+
+    def __init__(self, message: str = "", *, raw: str | None = None) -> None:
+        super().__init__(message)
+        self.raw = raw
+        self.served: str | None = None
 
 
 class ProviderRefusal(ProviderError):
@@ -127,9 +134,48 @@ def parse_json_object(text: str, required_keys: tuple[str, ...] = ()) -> dict[st
     Tries each ``{`` in turn and returns the first JSON object that has at
     least one of ``required_keys`` (any object if none are given). This copes
     with prose or stray braces before the actual reply.
+
+    LaTeX backslashes the model did not escape are repaired first (see
+    :func:`repair_json_escapes`); if the repaired text has no valid object,
+    the reply as written is tried.
     """
     text = strip_fences(strip_reasoning(text).strip())
-    decoder = json.JSONDecoder()
+    repaired = repair_json_escapes(text)
+    try:
+        return _first_object(repaired, required_keys)
+    except ProviderError:
+        if repaired == text:
+            raise
+    return _first_object(text, required_keys)
+
+
+# LaTeX commands whose first letter makes a *valid* JSON escape (\b \f \n \r \t \u),
+# so "\frac" would silently decode to a form feed and "rac". Listed explicitly:
+# a newline followed by ordinary text must stay a newline.
+_LATEX_LIKE_ESCAPES = ("frac", "tfrac", "times", "theta", "tanh", "tan", "text", "tau", "to", "right", "rho",
+                       "rfloor", "rceil", "rangle", "neq", "nabla", "ne", "nu", "beta", "binom", "bar", "bmod",
+                       "big", "underline", "uparrow", "Rightarrow", "Big")
+_LATEX_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\(" + "|".join(sorted(_LATEX_LIKE_ESCAPES, key=len, reverse=True))
+                           + r")(?![A-Za-z])")
+_INVALID_ESCAPE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?=[^"\\/bfnrtu])')
+
+
+def repair_json_escapes(text: str) -> str:
+    """Double the backslashes of LaTeX written inside JSON strings.
+
+    Small models often write ``\\sqrt{3}`` or ``\\frac{1}{2}`` in a JSON string
+    without escaping the backslash. ``\\s`` is not a JSON escape, so the reply
+    fails to parse; ``\\f`` is one, so the reply parses into the wrong text (a
+    form feed and "rac"). Both are repaired. A correctly escaped backslash is
+    left alone, and so is a line break (``\\n``) followed by ordinary text.
+    """
+    text = _LATEX_ESCAPE.sub(lambda m: m.group(1) + "\\\\" + m.group(2), text)
+    return _INVALID_ESCAPE.sub(lambda m: m.group(1) + "\\\\", text)
+
+
+def _first_object(text: str, required_keys: tuple[str, ...]) -> dict[str, Any]:
+    # strict=False: models put literal line breaks and tabs inside strings.
+    decoder = json.JSONDecoder(strict=False)
     start = text.find("{")
     if start < 0:
         raise ProviderError("model reply contained no JSON object")
@@ -189,14 +235,38 @@ class PromptedProvider(ModelProvider):
         base = super().describe()
         return {"prompts": prompt_description(), "inference": {**base["inference"], **self.inference_settings()}}
 
+    #: The reply text of the last call, kept so a recording can store it.
+    last_raw: str | None = None
+
     @abstractmethod
-    def _complete(self, system: str, user: str) -> tuple[str, str]:
-        """Return (reply text, model that served the reply)."""
+    def _complete(self, system: str, user: str, *, sample: int = 0) -> tuple[str, str]:
+        """Return (reply text, model that served the reply).
+
+        ``sample`` > 0 asks for an extra, independent sample of the same
+        prompt (baselines); a provider pinned to one seed must vary it.
+        """
+
+    def _ask(self, kind: str, system: str, user: str, *, sample: int = 0) -> dict[str, Any]:
+        self.last_raw = None
+        text, served = self._complete(system, user, sample=sample)
+        self.last_raw = text
+        try:
+            return parse_reply(kind, text, served)
+        except ProviderError as e:
+            e.raw, e.served = text, served
+            raise
 
     def solve(self, task: Task, *, sample: int = 0) -> dict[str, Any]:
-        text, served = self._complete(SOLVE_SYSTEM, solve_prompt(task))
-        return {**normalize_solution(parse_json_object(text, ("answer",))), "served_model": served}
+        return self._ask("solve", SOLVE_SYSTEM, solve_prompt(task), sample=sample)
 
     def review(self, task: Task, hypothesis: dict[str, Any]) -> dict[str, Any]:
-        text, served = self._complete(REVIEW_SYSTEM, review_prompt(task, hypothesis))
+        return self._ask("review", REVIEW_SYSTEM, review_prompt(task, hypothesis))
+
+
+def parse_reply(kind: str, text: str, served: str) -> dict[str, Any]:
+    """A reply's structured result. Also used to parse recorded replies again."""
+    if kind == "solve":
+        return {**normalize_solution(parse_json_object(text, ("answer",))), "served_model": served}
+    if kind == "review":
         return {**normalize_review(parse_json_object(text, ("verdict",))), "served_model": served}
+    raise ValueError(f"unknown reply kind {kind!r}")

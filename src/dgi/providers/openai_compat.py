@@ -21,7 +21,8 @@ from .base import PromptedProvider, ProviderError
 class OpenAICompatibleProvider(PromptedProvider):
     def __init__(self, model_id: str, *, base_url: str, api_key_env: str | None = None,
                  max_tokens: int = 4096, timeout: int = 600, json_mode: bool = False,
-                 temperature: str | None = None, top_p: str | None = None, seed: int | None = None) -> None:
+                 temperature: str | None = None, top_p: str | None = None, seed: int | None = None,
+                 sample_temperature: str | None = None) -> None:
         """``max_tokens`` must leave room for any thinking a reasoning model does.
 
         ``json_mode`` asks the server to constrain the reply to a JSON object
@@ -33,8 +34,15 @@ class OpenAICompatibleProvider(PromptedProvider):
         server or model is updated, so set them for comparable runs.
         Decimal values are given as strings (e.g. "0.6") so provenance can
         record them exactly.
+
+        Extra samples of the same prompt (``sample`` > 0, used by the
+        self-consistency and best-of-n baselines) use ``sample_temperature``
+        and seed ``seed + sample``. Without them, a model pinned to
+        temperature 0 and one seed returns the same answer every time, and
+        those baselines silently become the single-model baseline.
         """
-        for name, value in (("temperature", temperature), ("top_p", top_p)):
+        for name, value in (("temperature", temperature), ("top_p", top_p),
+                            ("sample_temperature", sample_temperature)):
             if value is not None:
                 float(value)  # must parse as a number
         self.model_id = model_id
@@ -46,6 +54,7 @@ class OpenAICompatibleProvider(PromptedProvider):
         self.temperature = None if temperature is None else str(temperature)
         self.top_p = None if top_p is None else str(top_p)
         self.seed = seed
+        self.sample_temperature = None if sample_temperature is None else str(sample_temperature)
 
     def inference_settings(self) -> dict[str, Any]:
         unset = "server_default"
@@ -56,10 +65,12 @@ class OpenAICompatibleProvider(PromptedProvider):
             "json_mode": self.json_mode,
             "sampling": {"temperature": self.temperature or unset, "top_p": self.top_p or unset,
                          "seed": self.seed if self.seed is not None else unset},
+            "extra_samples": {"temperature": self.sample_temperature or self.temperature or unset,
+                              "seed": "seed + sample" if self.seed is not None else unset},
             "sdk": "urllib (stdlib)",
         }
 
-    def _complete(self, system: str, user: str) -> tuple[str, str]:
+    def _complete(self, system: str, user: str, *, sample: int = 0) -> tuple[str, str]:
         payload: dict[str, Any] = {
             "model": self.model_id,
             "max_tokens": self.max_tokens,
@@ -67,12 +78,13 @@ class OpenAICompatibleProvider(PromptedProvider):
         }
         if self.json_mode:
             payload["response_format"] = {"type": "json_object"}
-        if self.temperature is not None:
-            payload["temperature"] = float(self.temperature)
+        temperature = self.sample_temperature if sample and self.sample_temperature is not None else self.temperature
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
         if self.top_p is not None:
             payload["top_p"] = float(self.top_p)
         if self.seed is not None:
-            payload["seed"] = self.seed
+            payload["seed"] = self.seed + sample
         headers = {"Content-Type": "application/json"}
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)
@@ -94,5 +106,5 @@ class OpenAICompatibleProvider(PromptedProvider):
         except (KeyError, IndexError, TypeError) as e:
             raise ProviderError(f"unexpected response shape: {str(body)[:300]}") from e
         if choice.get("finish_reason") == "length":
-            raise ProviderError("reply truncated at max_tokens")
+            raise ProviderError("reply truncated at max_tokens", raw=text)
         return text, body.get("model") or self.model_id

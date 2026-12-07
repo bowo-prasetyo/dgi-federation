@@ -1,4 +1,5 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi verify-ledger``."""
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reparse``,
+``dgi verify-ledger``."""
 
 from __future__ import annotations
 
@@ -120,6 +121,20 @@ def _cmd_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reparse(args: argparse.Namespace) -> int:
+    from .replay import reparse
+
+    try:
+        stats = reparse(Path(args.cache), Path(args.out))
+    except (ValueError, FileNotFoundError, FileExistsError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(stats, indent=2))
+    print("Answers that changed or were recovered have not been reviewed yet: run `dgi record` with "
+          f"--cache {args.out} to ask only for the missing reviews.", file=sys.stderr)
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     if not path.exists():
@@ -187,6 +202,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--baseline-samples", type=int, default=3,
                    help="answers to record from the baseline node per task, for dgi eval's baselines (default 3)")
     p.set_defaults(func=_cmd_record)
+
+    p = sub.add_parser("reparse", help="parse recorded replies again with the current parser, into a new cache")
+    p.add_argument("--cache", required=True, help="the recorded answers")
+    p.add_argument("--out", required=True, help="a new directory for the reparsed answers")
+    p.set_defaults(func=_cmd_reparse)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

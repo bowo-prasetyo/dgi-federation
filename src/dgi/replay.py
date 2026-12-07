@@ -45,7 +45,7 @@ from .canonical import hash_value
 from .config import FederationConfig
 from .node import solution_content
 from .providers import ModelProvider, ProviderError, build_provider
-from .providers.base import review_prompt, solve_prompt
+from .providers.base import parse_reply, review_prompt, solve_prompt
 from .tasks import Task
 
 CACHE_FORMAT = "dgi-answer-cache/1"
@@ -123,8 +123,10 @@ class AnswerCache:
         return self.entries.get(key)
 
     def put(self, key: str, kind: str, task_id: str, *, result: dict[str, Any] | None = None,
-            error: str | None = None) -> None:
-        entry = {"key": key, "kind": kind, "task_id": task_id, "result": result, "error": error}
+            error: str | None = None, raw: str | None = None, served: str | None = None) -> None:
+        entry: dict[str, Any] = {"key": key, "kind": kind, "task_id": task_id, "result": result, "error": error}
+        if raw is not None:  # the reply as the model wrote it, so it can be parsed again (`dgi reparse`)
+            entry["raw"], entry["served"] = raw, served
         self._write(entry)
         self.entries[key] = entry
 
@@ -149,12 +151,15 @@ class RecordingProvider(ModelProvider):
         entry = self.cache.get(key)
         if entry is None:
             self.live_calls += 1
+            if hasattr(self.inner, "last_raw"):
+                self.inner.last_raw = None
             try:
                 result = fn()
             except ProviderError as e:
-                self.cache.put(key, kind, task.task_id, error=str(e))
+                self.cache.put(key, kind, task.task_id, error=str(e), raw=e.raw, served=e.served)
                 raise
-            self.cache.put(key, kind, task.task_id, result=result)
+            self.cache.put(key, kind, task.task_id, result=result, raw=getattr(self.inner, "last_raw", None),
+                           served=result.get("served_model"))
             return dict(result)
         return _answer(entry)
 
@@ -294,3 +299,57 @@ def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baselin
 
 def uses_replay(providers: dict[str, ModelProvider]) -> bool:
     return any(isinstance(p, ReplayProvider) for p in providers.values())
+
+
+TRUNCATED = "reply truncated"
+
+
+def reparse(src: Path, dest: Path) -> dict[str, dict[str, int]]:
+    """Parse every recorded reply again with the current parser, into a new cache.
+
+    Only entries that kept the model's reply text (``raw``) can be parsed
+    again; a reply cut off at the token limit stays a failure, because the
+    answer it would have given is not in it. Nothing is asked of any model.
+
+    An answer that changes, or that failed before and parses now, was never
+    reviewed in its new form, so replay would miss those reviews. Run
+    ``dgi record`` on the new cache afterwards: it asks only for what is
+    missing.
+    """
+    if dest.resolve() == src.resolve():
+        raise ValueError("write the reparsed cache to a new directory; the recording is kept as it was")
+    files = sorted(src.glob("*.jsonl"))
+    if not files:
+        raise FileNotFoundError(f"no recorded answers in {src}")
+    dest.mkdir(parents=True, exist_ok=True)
+    stats: dict[str, dict[str, int]] = {}
+    for path in files:
+        out = dest / path.name
+        if out.exists():
+            raise FileExistsError(f"{out} already exists")
+        old = AnswerCache(path)
+        header = {**old.header, "reparsed": {"from_format": old.header["format"], "parser": "dgi.providers.base"}}
+        new = AnswerCache(out, header)
+        s = {"entries": 0, "recovered": 0, "changed": 0, "newly_failed": 0, "still_failed": 0, "no_reply_text": 0}
+        for e in old.entries.values():
+            s["entries"] += 1
+            result, error = e["result"], e["error"]
+            if "raw" not in e:
+                s["no_reply_text"] += 1
+            elif not (error or "").startswith(TRUNCATED):
+                try:
+                    result, error = parse_reply(e["kind"], e["raw"], e.get("served") or old.header["model_id"]), None
+                except ProviderError as err:
+                    result, error = None, str(err)
+                if e["error"] is not None and error is None:
+                    s["recovered"] += 1
+                elif e["error"] is None and error is not None:
+                    s["newly_failed"] += 1
+                elif error is None and result != e["result"]:
+                    s["changed"] += 1
+            if error is not None:
+                s["still_failed"] += 1
+            new.put(e["key"], e["kind"], e["task_id"], result=result, error=error, raw=e.get("raw"),
+                    served=e.get("served"))
+        stats[path.stem] = s
+    return stats
