@@ -167,3 +167,40 @@ def test_rows_from_before_call_tracking_are_not_guessed(tmp_path, bench):
     ac = report["actual_calls"]
     assert ac["tasks_counted"] == 2 and ac["tasks_not_counted"] == 2 and ac["total"] == 12
     assert "Not counted: 2 task(s)" in to_markdown(report)
+
+
+# --- the confirmation set ------------------------------------------------------
+
+CONFIRM = ROOT / "benchmarks" / "math-confirm.jsonl"
+
+
+def test_confirmation_set_is_fresh_and_balanced():
+    confirm = load_tasks(CONFIRM)
+    assert len(confirm) == 201
+    for level in ("easy", "medium", "hard"):
+        assert sum(t.difficulty == level for t in confirm) == 67
+    earlier = load_tasks(BENCH) + load_tasks(ROOT / "benchmarks" / "hard-60.jsonl")
+    assert not {t.prompt for t in confirm} & {t.prompt for t in earlier}
+    assert not {t.task_id for t in confirm} & {t.task_id for t in earlier}
+    assert len({t.prompt for t in confirm}) == len(confirm)
+
+
+def test_confirmation_references_pass_and_distractors_fail():
+    for t in load_tasks(CONFIRM):
+        assert check(t, t.reference["answer"], allow_code_execution=False).outcome == "passed", t.task_id
+        for d in t.mock["distractors"]:
+            assert check(t, d, allow_code_execution=False).outcome == "failed", (t.task_id, d)
+
+
+def test_generator_reproduces_both_benchmarks(tmp_path):
+    """The generator's defaults still give math-120, and the documented options give math-confirm."""
+    import subprocess
+    import sys
+
+    gen = ROOT / "benchmarks" / "generate_math.py"
+    out = subprocess.run([sys.executable, str(gen)], capture_output=True, text=True, check=True, cwd=ROOT)
+    assert out.stdout == BENCH.read_text(encoding="utf-8")
+    out = subprocess.run([sys.executable, str(gen), "--seed", "20261208", "--scale", "5/3",
+                          "--exclude", "benchmarks/math-120.jsonl", "--exclude", "benchmarks/hard-60.jsonl",
+                          "--id-prefix", "c", "--wider"], capture_output=True, text=True, check=True, cwd=ROOT)
+    assert out.stdout == CONFIRM.read_text(encoding="utf-8")
