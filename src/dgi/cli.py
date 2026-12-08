@@ -1,4 +1,4 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reparse``,
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reviews``, ``dgi reparse``,
 ``dgi verify-ledger``."""
 
 from __future__ import annotations
@@ -105,10 +105,26 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    from .replay import CacheMismatch, plan_size, record
+    from .replay import CacheMismatch, cache_path, carry_answers, plan_size, record
 
     cfg = load_config(Path(args.config))
     tasks = load_tasks(Path(args.tasks))
+    if args.answers_from:
+        started = [n.spec.node_id for n in cfg.nodes if cache_path(Path(args.cache), n.spec.node_id).exists()]
+        if not started:
+            try:
+                carried = carry_answers(cfg, Path(args.answers_from), Path(args.cache))
+            except (CacheMismatch, FileNotFoundError, FileExistsError, ValueError) as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
+            print(f"carried {sum(carried.values())} recorded answers from {args.answers_from}; "
+                  "only the reviews are asked of the models", file=sys.stderr)
+        elif len(started) < len(cfg.nodes):
+            print(f"error: {args.cache} holds a partial recording ({', '.join(started)}); "
+                  "use a new directory", file=sys.stderr)
+            return 2
+        else:
+            print(f"{args.cache} already holds the carried answers: resuming", file=sys.stderr)
     print(f"recording up to {plan_size(cfg, tasks, args.baseline_samples)} calls into {args.cache} "
           "(answers already recorded are skipped)", file=sys.stderr)
     try:
@@ -123,6 +139,27 @@ def _cmd_record(args: argparse.Namespace) -> int:
         print(f"stopped after {args.stop_after:g} minutes with {stats['calls_done']} of {stats['calls_planned']} "
               "calls recorded; run the same command again to continue", file=sys.stderr)
         return 3
+    return 0
+
+
+def _cmd_reviews(args: argparse.Namespace) -> int:
+    from .eval.reviews import render_review_audit, review_audit
+
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    try:
+        audit = review_audit(cfg, tasks, Path(args.cache))
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    md = render_review_audit(audit)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "reviews.json").write_text(json.dumps(audit, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "reviews.md").write_text(md, encoding="utf-8")
+        print(f"wrote {out / 'reviews.json'} and {out / 'reviews.md'}", file=sys.stderr)
+    print(md)
     return 0
 
 
@@ -206,9 +243,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", required=True, help="directory for one answer file per node; a rerun resumes")
     p.add_argument("--baseline-samples", type=int, default=3,
                    help="answers to record from the baseline node per task, for dgi eval's baselines (default 3)")
+    p.add_argument("--answers-from", metavar="CACHE_DIR",
+                   help="start from the answers (not the reviews) of an earlier recording, so only reviews are "
+                        "recorded: for a review-prompt change, judged on exactly the same answers")
     p.add_argument("--stop-after", type=float, metavar="MINUTES",
                    help="stop cleanly before the next call after this many minutes (exit code 3); a rerun resumes")
     p.set_defaults(func=_cmd_record)
+
+    p = sub.add_parser("reviews", help="score every review in a recording against the objective check")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True)
+    p.add_argument("--cache", required=True, help="the recorded answers and reviews")
+    p.add_argument("--out", help="directory for reviews.json and reviews.md")
+    p.set_defaults(func=_cmd_reviews)
 
     p = sub.add_parser("reparse", help="parse recorded replies again with the current parser, into a new cache")
     p.add_argument("--cache", required=True, help="the recorded answers")
