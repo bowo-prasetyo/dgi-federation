@@ -31,7 +31,7 @@ The same experiment as [the Colab version](../colab/real-pool-experiment.md): fi
 import glob, os, shutil, subprocess, sys, time, urllib.request
 assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
 
-SET = "math-60"  # or "math-60b": the held-out half of math-120, for confirming what math-60 suggested
+SET = "math-60"  # or "math-60b" / "math-confirm" (201 new tasks): see "Confirming on held-out tasks"
 W = "/kaggle/working"
 NAME = SET.replace("-", "")
 CACHE, OUT = f"{W}/pool-cache-{NAME}", f"{W}/pool-results-{NAME}"
@@ -117,6 +117,8 @@ Send the two reports for analysis. The recorded answers let anyone rerun the ana
 ## Confirming on held-out tasks
 
 A result found on math-60 is tested on the same answers that suggested it, so it is only exploratory. To confirm it, run the same cell on fresh tasks: in a **new** notebook, change the first line to `SET = "math-60b"`. math-60b is the other half of math-120 (20 easy, 20 medium, 20 hard), with no task in common with math-60. Everything else is the same, and the output is named `dgi-math60b.zip`. Decide which comparison is being confirmed before the run, and read only that one as the confirmation; the rest of the report is again exploratory.
+
+**Size the test first.** Only the tasks where exactly one side is right count, and with 5 of them even 5 to 0 gives p = 0.0625. math-60b turned out that way ([the record](../results/a-vs-best-of-3.md)). For a larger test use `SET = "math-confirm"`: 201 newly generated tasks that share no prompt with math-120. It is 5,427 calls, about **4.5 hours** of recording plus about 20 minutes of replay on a T4, so it fits in one run (the 10-hour budget is unchanged), and uses about 5 hours of the weekly GPU quota. The output is named `dgi-mathconfirm.zip`.
 
 ## Continuing an unfinished recording
 

@@ -87,7 +87,7 @@ dgi record --config configs/colab-pool.example.toml --tasks benchmarks/math-60.j
 dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl --replay pool-cache --seeds 20 --out eval-results/pool-experiment
 ```
 
-A comparison picked after seeing these results is exploratory: the same answers suggest it and test it. To confirm it on fresh tasks, record and replay `benchmarks/math-60b.jsonl`, the other half of math-120, which shares no task with math-60.
+A comparison picked after seeing these results is exploratory: the same answers suggest it and test it. To confirm it on fresh tasks, record and replay `benchmarks/math-60b.jsonl`, the other half of math-120, which shares no task with math-60, or `benchmarks/math-confirm.jsonl`, 201 newly generated tasks for a test with enough differing tasks to decide. What was tested, how, and with what result is recorded in [docs/results](docs/results/a-vs-best-of-3.md).
 
 Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. Reports and provenance say the answers were replayed. Step-by-step cells for a five-model pool on one GPU: [Colab](docs/colab/real-pool-experiment.md), or [Kaggle](docs/kaggle/real-pool-experiment.md) as one cell that runs unattended, with `dgi record --stop-after` to finish within Kaggle's 12-hour limit.
 

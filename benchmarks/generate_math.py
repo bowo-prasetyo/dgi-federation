@@ -2,6 +2,12 @@
 
     python benchmarks/generate_math.py > benchmarks/math-120.jsonl
 
+A fresh set for confirming a result, with another seed, more tasks per level,
+no prompt in common with math-120, and its own task ids:
+
+    python benchmarks/generate_math.py --seed 20261208 --scale 5/3 --id-prefix c --wider \
+        --exclude benchmarks/math-120.jsonl --exclude benchmarks/hard-60.jsonl > benchmarks/math-confirm.jsonl
+
 The output is deterministic (fixed seed). Every task is validated before it is
 written: the reference answer must pass the task's own verifier, and every
 mock distractor must fail it. Categories and difficulties are recorded so the
@@ -18,9 +24,12 @@ Categories (difficulty easy / medium / hard within each):
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import sys
+from fractions import Fraction
+from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import sympy
@@ -271,6 +280,32 @@ EXPAND: dict[str, list[Callable[[random.Random], Any]]] = {
 }
 
 
+# More templates, used only with --wider: the pools above are too small for a fresh set that
+# repeats no math-120 prompt. Adding them to the pools above would change math-120 itself.
+WIDER: dict[str, dict[str, list[Callable[[random.Random], tuple]]]] = {
+    "definite_integral": {
+        "easy": [
+            lambda r: (cos(x), 0, pi / r.choice([2, 3, 6])),
+            lambda r: (r.randint(2, 5) * x ** 2, 0, r.randint(1, 3)),
+            lambda r: (1 / x, 1, r.randint(2, 7)),
+        ],
+        "medium": [
+            lambda r: (x * exp(r.randint(2, 3) * x), 0, 1),
+            lambda r: (1 / (1 + x ** 2), 0, r.choice([sqrt(3), 1 / sqrt(3)])),
+            lambda r: (x * cos(x), 0, pi / 2),
+            lambda r: (exp(-x), 0, r.randint(1, 4)),
+            lambda r: (1 / sqrt(x), 1, r.choice([4, 9, 16])),
+        ],
+        "hard": [
+            lambda r: (exp(x) * sin(x), 0, pi),
+            lambda r: (x ** 2 * sin(x), 0, pi),
+            lambda r: (1 / (x ** 2 + r.randint(2, 4) ** 2), 0, 1),
+            lambda r: (x ** 2 * log(x), 1, sympy.E),
+            lambda r: (cos(x) ** 2, 0, pi),
+        ],
+    },
+}
+
 # ---------------------------------------------------------------------------
 
 PLAN = [  # category, builder, templates, tasks per difficulty
@@ -283,18 +318,23 @@ PLAN = [  # category, builder, templates, tasks per difficulty
 ]
 
 
-def generate() -> Iterator[dict]:
-    rng = random.Random(SEED)
+def generate(seed: int = SEED, scale: Fraction = Fraction(1), exclude: frozenset[str] = frozenset(),
+             wider: bool = False) -> Iterator[dict]:
+    """``scale`` multiplies the tasks per level (rounded); prompts in ``exclude`` are never made;
+    ``wider`` adds the WIDER templates."""
+    rng = random.Random(seed)
     for category, build, templates, per_level, unpack in PLAN:
+        wanted = round(per_level * scale)
         for difficulty in ("easy", "medium", "hard"):
+            pool = templates[difficulty] + (WIDER.get(category, {}).get(difficulty, []) if wider else [])
             made: list[dict] = []
-            seen: set[str] = set()
+            seen: set[str] = set(exclude)
             attempts = 0
-            while len(made) < per_level:
+            while len(made) < wanted:
                 attempts += 1
-                if attempts > 500:
+                if attempts > 2000:
                     raise RuntimeError(f"cannot make enough {difficulty} {category} tasks")
-                tpl = templates[difficulty][attempts % len(templates[difficulty])]
+                tpl = pool[attempts % len(pool)]
                 args = tpl(rng)
                 t = build(difficulty, *args) if unpack else build(difficulty, args)
                 if t is None or t["prompt"] in seen or not valid(t):
@@ -321,15 +361,34 @@ def valid(t: dict) -> bool:
     return all(check(task_obj, d, allow_code_execution=False).outcome == "failed" for d in t["mock"]["distractors"])
 
 
-def main() -> int:
-    tasks = list(generate())
+def _prompts(path: Path) -> set[str]:
+    return {json.loads(line)["prompt"] for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("//")}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--seed", type=int, default=SEED)
+    ap.add_argument("--scale", type=Fraction, default=Fraction(1), help="tasks per level, times this (rounded)")
+    ap.add_argument("--exclude", type=Path, action="append", default=[],
+                    help="a benchmark whose prompts must not be repeated (can be given more than once)")
+    ap.add_argument("--id-prefix", default="", help="put before each task number, e.g. c: antiderivative-c001")
+    ap.add_argument("--wider", action="store_true", help="add the extra templates (WIDER) to the pools")
+    args = ap.parse_args(argv)
+    exclude = frozenset().union(*(_prompts(p) for p in args.exclude)) if args.exclude else frozenset()
+    tasks = list(generate(args.seed, args.scale, exclude, args.wider))
+    extra = ""
+    if args.scale != 1 or args.exclude or args.id_prefix or args.wider:
+        extra = (f", --scale {args.scale}" + "".join(f", --exclude {p.as_posix()}" for p in args.exclude)
+                 + (f", --id-prefix {args.id_prefix}" if args.id_prefix else "")
+                 + (", --wider" if args.wider else ""))
     print("// DGI maths benchmark: generated by benchmarks/generate_math.py "
-          f"(seed {SEED}); do not edit by hand.")
+          f"(seed {args.seed}{extra}); do not edit by hand.")
     print("// Every reference answer passes its own verifier and every mock distractor fails it.")
     counters: dict[str, int] = {}
     for t in tasks:
         counters[t["category"]] = counters.get(t["category"], 0) + 1
-        out = {"task_id": f"{t['category']}-{counters[t['category']]:03d}", **t}
+        out = {"task_id": f"{t['category']}-{args.id_prefix}{counters[t['category']]:03d}", **t}
         print(json.dumps(out, ensure_ascii=False))
     print(f"{len(tasks)} tasks", file=sys.stderr)
     return 0
