@@ -146,7 +146,10 @@ def _append(path: Path, obj: dict[str, Any]) -> None:
         os.fsync(f.fileno())
 
 
-def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, allow: bool) -> dict[str, Any]:
+def baseline_arms(task: Task, base: ModelProvider, scorer: Scorer,
+                  allow: bool) -> tuple[list[str | None], dict[str, tuple[str | None, bool | None, int]]]:
+    """The baseline node's three samples, and the three single-model arms built from them:
+    each arm as (answer, correct, model calls if run alone)."""
     samples = [_sample(base, task, i) for i in range(3)]
     arms: dict[str, tuple[str | None, bool | None, int]] = {}
 
@@ -161,6 +164,11 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
             chosen = s
             break
     arms["verified_best_of_3"] = (chosen, scorer.is_correct(task, chosen) if chosen is not None else None, used)
+    return samples, arms
+
+
+def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, allow: bool) -> dict[str, Any]:
+    samples, arms = baseline_arms(task, base, scorer, allow)
 
     result = fed.workflow.run(task)
     acc = result.accepted_answer

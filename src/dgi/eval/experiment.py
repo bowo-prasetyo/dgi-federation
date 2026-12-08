@@ -17,6 +17,11 @@ constraints. One favourable draw
 is not evidence, so every measure is reported with its spread across seeds,
 and C vs D is also compared seed by seed. A is deterministic and runs once.
 
+Every run is also compared task by task with the single-model baselines of the
+evaluation (``single`` and ``verified_best_of_3``, both from the baseline node),
+computed once from the same answers. Only tasks where exactly one side is right
+carry information; the p-value is the exact two-sided sign test on them.
+
 The mock providers make each node's answer to each task fixed, so on mock
 models the differences between configurations come only from *who* was
 assigned *which* role. That is the point of running it on mocks first.
@@ -31,9 +36,11 @@ from typing import Any, Callable
 from ..config import FederationConfig, build_federation
 from ..providers import ModelProvider
 from ..tasks import Task
-from .metrics import Scorer, error_correlation
+from .harness import baseline_arms
+from .metrics import Scorer, error_correlation, paired_comparison
 
 CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible"}
+BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "reproduced", "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -106,6 +113,8 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
                            "uses_mock_provider": any(n.spec.model.provider == "mock" for n in cfg.nodes),
                            "answers_replayed": uses_replay(providers or {}),
                            "configurations": {}, "skipped": {}}
+    base = baselines(cfg, tasks, providers=providers)
+    out["baselines"] = {k: v for k, v in base.items() if k != "correct"}
     for letter in configurations:
         mode = CONFIGURATIONS[letter]
         try:
@@ -125,10 +134,62 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
             "runs": len(runs),
             "measures": {m: _spread([r["measures"][m] for r in runs]) for m in MEASURES},
             "per_run": [{"label": r["label"], **r["measures"]} for r in runs],
+            "vs_baselines": {arm: _against(runs, base["correct"][arm]) for arm in BASELINE_ARMS},
         }
     out["paired"] = {f"{a}_vs_{b}": _paired(out["configurations"][a], out["configurations"][b])
                      for a, b in PAIRS if a in out["configurations"] and b in out["configurations"]}
     return out
+
+
+def baselines(cfg: FederationConfig, tasks: list[Task], *,
+              providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
+    """The baseline node's single-model arms on every task, from the same answers the runs see."""
+    fed = build_federation(cfg, tasks, run_label="baselines", providers=providers)
+    node = fed.baseline()
+    scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
+    correct: dict[str, list[bool | None]] = {arm: [] for arm in BASELINE_ARMS}
+    calls: dict[str, int] = {arm: 0 for arm in BASELINE_ARMS}
+    for task in tasks:
+        _, arms = baseline_arms(task, node.provider, scorer, cfg.allow_code_execution)
+        for arm in BASELINE_ARMS:
+            correct[arm].append(arms[arm][1])
+            calls[arm] += arms[arm][2]
+    return {
+        "node_id": node.node_id,
+        "model_id": node.spec.model.model_id,
+        "arms": {arm: {"accuracy": _ratio(sum(1 for c in correct[arm] if c is True), len(tasks)),
+                       "wrong_accepted": sum(1 for c in correct[arm] if c is False),
+                       "abstained": sum(1 for c in correct[arm] if c is None),
+                       "model_calls": calls[arm]} for arm in BASELINE_ARMS},
+        "correct": correct,
+    }
+
+
+def _against(runs: list[dict[str, Any]], baseline: list[bool | None]) -> dict[str, Any]:
+    """Each run against one baseline arm, task by task (abstaining counts as not correct)."""
+    per_run = []
+    for r in runs:
+        mine = [x["correct"] for x in r["rows"]]
+        c = paired_comparison(mine, baseline)
+        per_run.append({
+            "label": r["label"], "only_configuration_correct": c["only_first_correct"],
+            "only_baseline_correct": c["only_second_correct"], "p_value": c["p_value"],
+            "only_configuration_tasks": [x["task_id"] for x, b in zip(r["rows"], baseline)
+                                         if x["correct"] is True and b is not True],
+            "only_baseline_tasks": [x["task_id"] for x, b in zip(r["rows"], baseline)
+                                    if b is True and x["correct"] is not True],
+        })
+    ahead = sum(1 for x in per_run if x["only_configuration_correct"] > x["only_baseline_correct"])
+    behind = sum(1 for x in per_run if x["only_configuration_correct"] < x["only_baseline_correct"])
+    ps = [x["p_value"] for x in per_run if x["p_value"] is not None]
+    return {
+        "per_run": per_run,
+        "only_configuration_correct": _spread([x["only_configuration_correct"] for x in per_run]),
+        "only_baseline_correct": _spread([x["only_baseline_correct"] for x in per_run]),
+        "runs_ahead": ahead, "runs_behind": behind, "runs_tied": len(per_run) - ahead - behind,
+        "p_value": {"median": round(statistics.median(ps), 4) if ps else None,
+                    "min": min(ps) if ps else None, "max": max(ps) if ps else None},
+    }
 
 
 PAIRS = (("B", "C"), ("C", "D"))
@@ -151,6 +212,55 @@ def _paired(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
                 worse += 1
         out[m] = {"second_better": better, "second_worse": worse, "equal": same}
     return out
+
+
+_ARM_LABELS = {"verified_best_of_3": "checked best-of-3", "single": "single answer"}
+
+
+def _baseline_section(report: dict[str, Any]) -> list[str]:
+    base = report.get("baselines")
+    if not base:
+        return []
+    n = report["tasks"]
+    lines = ["", "## Against the single-model baselines (same tasks)", "",
+             (f"The baselines use `{base['node_id']}` ({base['model_id']}) alone, on the same recorded answers: "
+              "*single answer* takes its first answer; *checked best-of-3* takes the first of up to three "
+              "answers that passes the objective check, and abstains otherwise. Only tasks where exactly one "
+              "side is right carry information; p is the exact two-sided sign test on those tasks."), "",
+             "| Baseline | Accuracy | Wrong but accepted | Abstained | Model calls |", "|---|---|---|---|---|"]
+    for arm in BASELINE_ARMS:
+        a = base["arms"][arm]
+        lines.append(f"| {_ARM_LABELS[arm]} | {a['accuracy']:g} | {a['wrong_accepted']} | {a['abstained']} | "
+                     f"{a['model_calls']} |")
+    for arm in BASELINE_ARMS:
+        lines += ["", (f"**Against {_ARM_LABELS[arm]}.** A runs once, so its row is one paired test. "
+                       "B–D show the mean over seeds (range in brackets), and in how many seeds the "
+                       "configuration was ahead, behind or tied."), "",
+                  ("| Configuration | Only the configuration right | Only the baseline right | p | "
+                   "Seeds ahead / behind / tied |"), "|---|---|---|---|---|"]
+        for letter, conf in report["configurations"].items():
+            v = conf.get("vs_baselines", {}).get(arm)
+            if not v:
+                continue
+            p = v["p_value"]
+            if conf["runs"] == 1:
+                p_cell = "n/a" if p["median"] is None else f"{p['median']:g}"
+                seeds = "-"
+            else:
+                p_cell = "n/a" if p["median"] is None else f"median {p['median']:g} ({p['min']:g}–{p['max']:g})"
+                seeds = f"{v['runs_ahead']} / {v['runs_behind']} / {v['runs_tied']}"
+            lines.append(f"| {letter} ({conf['mode']}) | {_cell(v['only_configuration_correct'])} | "
+                         f"{_cell(v['only_baseline_correct'])} | {p_cell} | {seeds} |")
+        a_run = report["configurations"].get("A", {}).get("vs_baselines", {}).get(arm)
+        if a_run and a_run["per_run"]:
+            r = a_run["per_run"][0]
+            lines += ["", f"Configuration A against {_ARM_LABELS[arm]}, task by task: only A right on "
+                      + (", ".join(f"`{t}`" for t in r["only_configuration_tasks"]) or "none")
+                      + "; only the baseline right on "
+                      + (", ".join(f"`{t}`" for t in r["only_baseline_tasks"]) or "none") + "."]
+    lines += ["", (f"Out of {n} tasks. The seeds of B–D are draws over the same tasks and answers, not "
+                   "independent samples, so their p-values must not be counted or combined as separate tests.")]
+    return lines
 
 
 _LABELS = {
@@ -203,6 +313,7 @@ def experiment_markdown(report: dict[str, Any]) -> str:
                   "| Measure | Better | Worse | Equal |", "|---|---|---|---|"]
         for m, c in measures.items():
             lines.append(f"| {_LABELS[m]} | {c['second_better']} | {c['second_worse']} | {c['equal']} |")
+    lines += _baseline_section(report)
     for letter, reason in report["skipped"].items():
         lines += ["", f"Configuration {letter} skipped: {reason}"]
     lines += [
@@ -214,6 +325,9 @@ def experiment_markdown(report: dict[str, Any]) -> str:
         "exists for the drawn pair and the draw moves on to another pair.",
         "- Operator independence is *declared*: one person runs every operator here. Configuration C's "
         "independence is simulated, not real (ADR 0001 §7, §9.1).",
+        ("- **Comparisons with the baselines are exploratory** when a configuration was chosen after seeing "
+         "these results: the same answers then suggest the comparison and test it. A confirmation needs tasks "
+         "the comparison was not chosen on (for math-60, `benchmarks/math-60b.jsonl`)."),
         "- The seed comes from a stand-in beacon (`local-standin-beacon`): anyone who knows its seed can "
         "compute future rounds, so it is not manipulation-resistant.",
     ]

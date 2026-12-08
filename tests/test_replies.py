@@ -176,3 +176,12 @@ def test_math_60_is_every_second_task_of_math_120():
     assert sub == full[::2]
     assert sorted({t.difficulty for t in sub}) == ["easy", "hard", "medium"]
     assert all(sum(t.difficulty == d for t in sub) == 20 for d in ("easy", "medium", "hard"))
+
+
+def test_math_60b_is_the_other_half_of_math_120():
+    full = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")
+    held_out = load_tasks(ROOT / "benchmarks" / "math-60b.jsonl")
+    assert held_out == full[1::2]
+    sub_ids = {t.task_id for t in load_tasks(ROOT / "benchmarks" / "math-60.jsonl")}
+    assert not sub_ids & {t.task_id for t in held_out}
+    assert all(sum(t.difficulty == d for t in held_out) == 20 for d in ("easy", "medium", "hard"))

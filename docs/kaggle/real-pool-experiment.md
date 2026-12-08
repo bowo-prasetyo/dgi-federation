@@ -31,9 +31,11 @@ The same experiment as [the Colab version](../colab/real-pool-experiment.md): fi
 import glob, os, shutil, subprocess, sys, time, urllib.request
 assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
 
+SET = "math-60"  # or "math-60b": the held-out half of math-120, for confirming what math-60 suggested
 W = "/kaggle/working"
-CACHE, OUT = f"{W}/pool-cache-math60", f"{W}/pool-results-math60"
-CONFIG, TASKS = "configs/colab-pool.example.toml", "benchmarks/math-60.jsonl"
+NAME = SET.replace("-", "")
+CACHE, OUT = f"{W}/pool-cache-{NAME}", f"{W}/pool-results-{NAME}"
+CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
 MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"]
 RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
 LOG = open(f"{W}/run.log", "a")
@@ -53,7 +55,7 @@ def sh(cmd, check=False):
 
 # 1. Answers an earlier version of this notebook recorded, if its output is attached as input
 os.makedirs(CACHE, exist_ok=True)
-for f in glob.glob("/kaggle/input/**/pool-cache-math60/*.jsonl", recursive=True):
+for f in glob.glob(f"/kaggle/input/**/pool-cache-{NAME}/*.jsonl", recursive=True):
     if not os.path.exists(os.path.join(CACHE, os.path.basename(f))):
         shutil.copy(f, CACHE)
 say(f"answers carried over: {sorted(os.listdir(CACHE)) or 'none'}")
@@ -93,7 +95,7 @@ else:
     say(f"RECORDING FAILED (exit code {status}): see the lines above.")
 
 # 6. One file to download
-sh(f"cd {W} && zip -qr dgi-math60.zip pool-cache-math60 pool-results-math60 run.log ollama.log")
+sh(f"cd {W} && zip -qr dgi-{NAME}.zip pool-cache-{NAME} pool-results-{NAME} run.log ollama.log")
 for report in (f"{OUT}/experiment/experiment.md", f"{OUT}/eval/report.md"):
     if os.path.exists(report):
         say(open(report).read())
@@ -111,6 +113,10 @@ The version's page lists everything under **Output**:
 - The end of the log prints both reports, so you can read them without downloading anything.
 
 Send the two reports for analysis. The recorded answers let anyone rerun the analysis exactly, without a GPU (`--replay`).
+
+## Confirming on held-out tasks
+
+A result found on math-60 is tested on the same answers that suggested it, so it is only exploratory. To confirm it, run the same cell on fresh tasks: in a **new** notebook, change the first line to `SET = "math-60b"`. math-60b is the other half of math-120 (20 easy, 20 medium, 20 hard), with no task in common with math-60. Everything else is the same, and the output is named `dgi-math60b.zip`. Decide which comparison is being confirmed before the run, and read only that one as the confirmation; the rest of the report is again exploratory.
 
 ## Continuing an unfinished recording
 
