@@ -171,10 +171,12 @@ class FederationNode:
             result = self.provider.review(task, hyp_content)
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,
                        "verdict": result["verdict"], "concerns": result["concerns"],
+                       "own_answer": result.get("own_answer", ""),
                        "served_model": result.get("served_model", self.spec.model.model_id), "error": None}
         except ProviderError as e:
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,
-                       "verdict": "unclear", "concerns": [], "served_model": self.spec.model.model_id,
+                       "verdict": "unclear", "concerns": [], "own_answer": "",
+                       "served_model": self.spec.model.model_id,
                        "error": str(e)}
         return self.produce(workflow_id=workflow_id, artifact_type="adversarial_review", content=content,
                             sequence=sequence, parents=[parent], role="review", grant_id=grant_id)

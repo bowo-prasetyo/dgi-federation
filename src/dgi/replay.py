@@ -239,6 +239,67 @@ def plan_size(cfg: FederationConfig, tasks: list[Task], baseline_samples: int) -
     return solves + reviews
 
 
+def answer_behaviour(behaviour: dict[str, Any]) -> dict[str, Any]:
+    """The part of a node's recorded behaviour that determines its answers (``solve``).
+
+    Everything except the review prompt: inference settings, the solve system
+    prompt and the solve template. Answers recorded under one review prompt
+    are the answers the node gives under another.
+    """
+    prompts = behaviour.get("prompts")
+    if prompts is None:
+        return behaviour
+    return {"inference": behaviour.get("inference"), "solve_system": prompts.get("solve_system"),
+            "solve_template": (prompts.get("templates") or {}).get("solve_prompt")}
+
+
+def carry_answers(cfg: FederationConfig, src: Path, dest: Path,
+                  providers: dict[str, ModelProvider] | None = None) -> dict[str, int]:
+    """Start a new recording with the answers (not the reviews) of an earlier one.
+
+    For re-recording only the reviews after a review-prompt change, so the
+    new reviews judge exactly the answers the old ones did. Each node's
+    answers are carried only if everything that determines them is unchanged
+    (:func:`answer_behaviour`); otherwise :class:`CacheMismatch` is raised and
+    nothing is written for that node. ``dest`` must not hold a recording yet.
+    """
+    if dest.resolve() == src.resolve():
+        raise ValueError("carry the answers into a new directory; the earlier recording is kept as it was")
+    live = providers or _live(cfg)
+    olds: dict[str, AnswerCache] = {}
+    for n in cfg.nodes:
+        node_id = n.spec.node_id
+        path = cache_path(src, node_id)
+        if not path.exists():
+            raise FileNotFoundError(f"no recorded answers for {node_id}: {path}")
+        if cache_path(dest, node_id).exists():
+            raise FileExistsError(f"{cache_path(dest, node_id)} already exists: carry answers into a new directory")
+        old = AnswerCache(path)
+        if old.header["node_id"] != node_id or old.header["model_id"] != n.spec.model.model_id:
+            raise CacheMismatch(f"{path} holds answers of {old.header['node_id']} ({old.header['model_id']}), "
+                                f"not {node_id} ({n.spec.model.model_id})")
+        if hash_value(answer_behaviour(old.header["behaviour"])) != \
+                hash_value(answer_behaviour(live[node_id].describe())):
+            raise CacheMismatch(f"{path}: {node_id}'s inference settings or solve prompt differ from those its "
+                                "answers were recorded with, so they are not the answers it would give now.")
+        olds[node_id] = old
+    carried: dict[str, int] = {}
+    for n in cfg.nodes:
+        node_id = n.spec.node_id
+        old = olds[node_id]
+        header = {**_header(node_id, n.spec.model.model_id, live[node_id].describe()),
+                  "answers_from": {"behaviour_hash": old.header["behaviour_hash"]}}
+        new = AnswerCache(cache_path(dest, node_id), header)
+        carried[node_id] = 0
+        for e in old.entries.values():
+            if e["kind"] != "solve":
+                continue
+            new.put(e["key"], e["kind"], e["task_id"], result=e["result"], error=e["error"], raw=e.get("raw"),
+                    served=e.get("served"))
+            carried[node_id] += 1
+    return carried
+
+
 class _OutOfTime(Exception):
     pass
 

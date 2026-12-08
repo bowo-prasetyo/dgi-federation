@@ -5,7 +5,9 @@ A provider answers one *role request* and returns a structured result:
 * ``solve`` (hypothesis, independent derivation, baselines) ->
   ``{"answer": str, "rationale": str}``
 * ``review`` (adversarial verification) ->
-  ``{"verdict": "accept" | "reject" | "unclear", "concerns": [str, ...]}``
+  ``{"verdict": "accept" | "reject" | "unclear", "concerns": [str, ...], "own_answer": str}``
+  (``own_answer``: the reviewer's own result, worked out before comparing;
+  empty when the reply gave none)
 
 Every result also carries ``served_model``: the model that actually produced
 it, which can differ from the registered one (e.g. a provider-side fallback).
@@ -72,7 +74,7 @@ class ModelProvider(ABC):
 # Bump when the prompts or templates below change meaning. Any edit changes
 # the system_prompt_hash anyway (it covers the texts and template source);
 # the version is a readable label for that change.
-PROMPT_TEMPLATE_VERSION = "dgi-prompts/1"
+PROMPT_TEMPLATE_VERSION = "dgi-prompts/2"
 
 SOLVE_SYSTEM = """You are one node in a federation of independent AI systems. \
 Solve the task yourself. Another system will check your answer with objective tools \
@@ -82,13 +84,25 @@ do not hedge inside the answer field.
 Reply with one JSON object and nothing else:
 {"answer": "<answer in the requested format>", "rationale": "<brief reasoning>"}"""
 
+# dgi-prompts/2 review prompt. Version 1 said "Accept only if you could not
+# find a problem"; small reviewers then rejected most right answers for their
+# rationale, their form, or errors they did not show (docs/results/reviewer-prompt.md).
 REVIEW_SYSTEM = """You are the adversarial verifier in a federation of independent AI systems. \
-Another system proposed the answer below. Try to break it: look for counterexamples, \
-unstated assumptions, missing cases and errors. Accept only if you could not find a problem. \
-Your verdict is recorded as a review opinion, not as proof.
+Another system proposed the answer below. Your job is to decide whether its final answer is correct.
+
+1. Work the task out yourself first. Do not trust the proposed answer or its rationale.
+2. Compare your result with the proposed answer. Answers that mean the same thing are the same answer, \
+whatever their form: unsimplified, rearranged, factored differently or in other notation.
+3. Look hard for a real error in the proposed answer: a wrong value, sign, term, factor, root or case.
+4. Judge the answer, not the explanation. A short, informal or missing rationale is not an error.
+
+Reply "reject" only if you found a specific error in the proposed answer, and name it in concerns. \
+Reply "accept" if your result agrees with the proposed answer and you found no error. \
+Reply "unclear" if you cannot tell. Your verdict is recorded as a review opinion, not as proof.
 
 Reply with one JSON object and nothing else:
-{"verdict": "accept" | "reject" | "unclear", "concerns": ["<specific concern>", ...]}"""
+{"own_answer": "<your own answer, in the requested format>", "verdict": "accept" | "reject" | "unclear", \
+"concerns": ["<specific error in the proposed answer>", ...]}"""
 
 
 def solve_prompt(task: Task) -> str:
@@ -207,7 +221,11 @@ def normalize_review(obj: dict[str, Any]) -> dict[str, Any]:
     concerns = obj.get("concerns") or []
     if not isinstance(concerns, list):
         concerns = [str(concerns)]
-    return {"verdict": verdict, "concerns": [str(c)[:1000] for c in concerns][:20]}
+    own = obj.get("own_answer")
+    if own is not None and not isinstance(own, str):
+        own = json.dumps(own)
+    return {"verdict": verdict, "concerns": [str(c)[:1000] for c in concerns][:20],
+            "own_answer": strip_fences(own or "").strip()[:4000]}
 
 
 def _source_hash(fn: Any) -> str:

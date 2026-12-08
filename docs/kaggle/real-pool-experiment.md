@@ -32,9 +32,11 @@ import glob, os, shutil, subprocess, sys, time, urllib.request
 assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
 
 SET = "math-60"  # or "math-60b" / "math-confirm" (201 new tasks): see "Confirming on held-out tasks"
+REVIEWS_ONLY = False  # True: re-record only the reviews of an attached recording: see "Re-recording only the reviews"
 W = "/kaggle/working"
 NAME = SET.replace("-", "")
-CACHE, OUT = f"{W}/pool-cache-{NAME}", f"{W}/pool-results-{NAME}"
+TAG = NAME + ("-reviews" if REVIEWS_ONLY else "")
+CACHE, OUT = f"{W}/pool-cache-{TAG}", f"{W}/pool-results-{TAG}"
 CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
 MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"]
 RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
@@ -55,10 +57,17 @@ def sh(cmd, check=False):
 
 # 1. Answers an earlier version of this notebook recorded, if its output is attached as input
 os.makedirs(CACHE, exist_ok=True)
-for f in glob.glob(f"/kaggle/input/**/pool-cache-{NAME}/*.jsonl", recursive=True):
+for f in glob.glob(f"/kaggle/input/**/pool-cache-{TAG}/*.jsonl", recursive=True):
     if not os.path.exists(os.path.join(CACHE, os.path.basename(f))):
         shutil.copy(f, CACHE)
 say(f"answers carried over: {sorted(os.listdir(CACHE)) or 'none'}")
+EARLIER = None  # REVIEWS_ONLY: the full recording whose answers are reviewed again
+if REVIEWS_ONLY:
+    found = sorted(glob.glob(f"/kaggle/input/**/pool-cache-{NAME}", recursive=True))
+    if not found:
+        raise SystemExit(f"REVIEWS_ONLY needs an earlier recording attached as input (pool-cache-{NAME})")
+    EARLIER = found[0]
+    say(f"reviewing again the answers in {EARLIER}")
 
 # 2. Ollama and the five models (about 17 GB)
 sh("apt-get -qq install -y zstd > /dev/null; curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
@@ -81,13 +90,16 @@ sh(["git", "log", "--oneline", "-1"])
 
 # 4. Record (resumes from the answers carried over; stops cleanly when time is short)
 status = sh(["dgi", "record", "--config", CONFIG, "--tasks", TASKS, "--cache", CACHE,
-             "--stop-after", str(RECORD_MINUTES)])
+             "--stop-after", str(RECORD_MINUTES)] + (["--answers-from", EARLIER] if EARLIER else []))
 
 # 5. The experiment and the four-arm evaluation, replayed from the recorded answers
 if status == 0:
     sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", CACHE,
         "--seeds", "20", "--out", f"{OUT}/experiment"])
     sh(["dgi", "eval", "--config", CONFIG, "--tasks", TASKS, "--replay", CACHE, "--out", f"{OUT}/eval"])
+    if EARLIER:  # every review scored, before and after, on the same answers
+        sh(["dgi", "reviews", "--config", CONFIG, "--tasks", TASKS, "--cache", EARLIER, "--out", f"{OUT}/reviews-before"])
+    sh(["dgi", "reviews", "--config", CONFIG, "--tasks", TASKS, "--cache", CACHE, "--out", f"{OUT}/reviews"])
 elif status == 3:
     say("NOT FINISHED: the time budget ran out. Save a new version with this output attached as input "
         "to continue (docs/kaggle/real-pool-experiment.md, 'Continuing').")
@@ -95,8 +107,9 @@ else:
     say(f"RECORDING FAILED (exit code {status}): see the lines above.")
 
 # 6. One file to download
-sh(f"cd {W} && zip -qr dgi-{NAME}.zip pool-cache-{NAME} pool-results-{NAME} run.log ollama.log")
-for report in (f"{OUT}/experiment/experiment.md", f"{OUT}/eval/report.md"):
+sh(f"cd {W} && zip -qr dgi-{TAG}.zip pool-cache-{TAG} pool-results-{TAG} run.log ollama.log")
+for report in (f"{OUT}/experiment/experiment.md", f"{OUT}/eval/report.md", f"{OUT}/reviews-before/reviews.md",
+               f"{OUT}/reviews/reviews.md"):
     if os.path.exists(report):
         say(open(report).read())
 ```
@@ -119,6 +132,20 @@ Send the two reports for analysis. The recorded answers let anyone rerun the ana
 A result found on math-60 is tested on the same answers that suggested it, so it is only exploratory. To confirm it, run the same cell on fresh tasks: in a **new** notebook, change the first line to `SET = "math-60b"`. math-60b is the other half of math-120 (20 easy, 20 medium, 20 hard), with no task in common with math-60. Everything else is the same, and the output is named `dgi-math60b.zip`. Decide which comparison is being confirmed before the run, and read only that one as the confirmation; the rest of the report is again exploratory.
 
 **Size the test first.** Only the tasks where exactly one side is right count, and with 5 of them even 5 to 0 gives p = 0.0625. math-60b turned out that way ([the record](../results/a-vs-best-of-3.md)). For a larger test use `SET = "math-confirm"`: 201 newly generated tasks that share no prompt with math-120. It is 5,427 calls, about **4.5 hours** of recording plus about 20 minutes of replay on a T4, so it fits in one run (the 10-hour budget is unchanged), and uses about 5 hours of the weekly GPU quota. The output is named `dgi-mathconfirm.zip`.
+
+## Re-recording only the reviews
+
+A change to the review prompt changes no answer, only the reviews. To measure it on exactly the answers an earlier run recorded, re-record only the reviews:
+
+1. In a **new** notebook, set `SET` to the earlier run's set and `REVIEWS_ONLY = True`.
+2. **Add Input** → **Your Work** → choose the earlier run's notebook (for math-confirm, the one whose output is `dgi-mathconfirm.zip`), and add its output.
+3. **Save Version → Save & Run All**.
+
+`dgi record --answers-from` copies the earlier answers, after checking that everything that produced them (the inference settings and the solve prompt) is unchanged, and asks the models only for the reviews. At the end, `dgi reviews` scores every review against the objective check twice: the earlier reviews (`reviews-before/reviews.md`) and the new ones (`reviews/reviews.md`), on the same answers. The experiment and evaluation reports are replayed with the new reviews. The output is named `dgi-{set}-reviews.zip`, for example `dgi-mathconfirm-reviews.zip`.
+
+For math-confirm that is 4,020 reviews. The current review prompt asks each reviewer to work the task out first, so a review takes longer than before: allow up to about 7 hours. If it stops with `NOT FINISHED`, continue as below with both the earlier recording and this notebook's output attached.
+
+**Replaying an earlier recording.** A recording replays only with the prompts it was recorded under. Runs 1–3 of [the A against best-of-3 record](../results/a-vs-best-of-3.md) were recorded with review prompt `dgi-prompts/1`; to replay them, check out a commit from before the change, such as `89e57df`. `dgi reviews` reads any recording.
 
 ## Continuing an unfinished recording
 
