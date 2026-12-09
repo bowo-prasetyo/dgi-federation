@@ -228,11 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     _replay_flag(p)
     p.set_defaults(func=_cmd_eval)
 
-    p = sub.add_parser("experiment", help="compare role-assignment configurations A-D over many seeds (ADR 0001)")
+    p = sub.add_parser("experiment", help="compare role-assignment configurations A-E over many seeds (ADR 0001)")
     p.add_argument("--config", required=True, help="a pool config, e.g. configs/pool-mock.toml")
     p.add_argument("--tasks", required=True)
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
-    p.add_argument("--configurations", default="A,B,C,D", help="comma-separated subset of A,B,C,D")
+    p.add_argument("--configurations", default="A,B,C,D,E", help="comma-separated subset of A,B,C,D,E")
     p.add_argument("--out", help="directory for experiment.json and experiment.md")
     _replay_flag(p)
     p.set_defaults(func=_cmd_experiment)

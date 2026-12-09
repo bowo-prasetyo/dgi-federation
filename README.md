@@ -59,7 +59,7 @@ dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl
 dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
 ```
 
-### Task-scoped roles: a pool and the A–D experiment
+### Task-scoped roles: a pool and the A–E experiment
 
 `configs/pool-mock.toml` is a six-node mock pool under five declared operators, with roles drawn per task:
 
@@ -67,7 +67,7 @@ dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
 dgi eval --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/pool-mock
 ```
 
-Compare the four role-assignment configurations of ADR 0001 §9.1 (A fixed, B random, C random with independence constraints, D C plus reviewer eligibility), each over many seeds, with seed-by-seed comparisons:
+Compare the role-assignment configurations of ADR 0001 §9.1 (A fixed, B random, C random with independence constraints, D C plus reviewer eligibility) and §14 (E, D plus contributor eligibility: weak solvers kept out of the hypothesis and derivation roles), each over many seeds, with seed-by-seed comparisons:
 
 ```bash
 dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 10 --out eval-results/experiment

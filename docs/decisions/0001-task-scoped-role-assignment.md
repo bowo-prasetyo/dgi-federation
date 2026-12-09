@@ -282,7 +282,7 @@ Where the implementation refines the text above, and why. The design document ([
 
 ## 14. Amendment 1: contributor eligibility
 
-- **Status:** Proposed (2026-12-09). Not implemented. Nothing in §1–§13 changes until it is accepted.
+- **Status:** Proposed (2026-12-09). Implemented only as experiment configuration E (mode `eligible_contributors`), for the test in §14.4; no default changes. Nothing in §1–§13 changes until it is accepted. Results: [contributor eligibility](../results/contributor-eligibility.md).
 
 ### 14.1 Context
 

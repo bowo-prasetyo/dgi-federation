@@ -54,6 +54,15 @@ seed_delay = 1
 reviewer_min_reviews = 3
 reviewer_max_missed_permille = 700
 reviewer_max_false_rejection_permille = 300
+# Mode "eligible_contributors" (experiment configuration E, ADR 0001 §14): a node may
+# take the hypothesis or derivation role on a kind of task only once, over at least
+# `contributor_min_contributions` answers with a definitive check, at least this share
+# passed; until then it is a newcomer (eligible for default workflows only). If fewer
+# than `contributor_min_operators` operators are eligible, the threshold is not applied
+# and the workflow is labelled weaker (or not run, under the wait/cancel policies).
+contributor_min_contributions = 20
+contributor_min_right_permille = 300
+contributor_min_operators = 3
 
 [evaluation]
 baseline_node = "node-a"

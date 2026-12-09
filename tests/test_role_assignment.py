@@ -408,6 +408,156 @@ def test_eligible_mode_stops_drawing_a_poor_reviewer(pool_config, math_tasks):
     assert rec["missed_errors"] > rec["correct_rejections"]  # the mock rubber-stamps
 
 
+# ---------------------------------------------------------------------------
+# Contributor eligibility (configuration E, ADR 0001 §14)
+# ---------------------------------------------------------------------------
+
+CONTRIB_RULES = {"min_contributions": 10, "min_right_permille": 300, "min_operators": 3}
+CONTRIBUTORS = _req(mode="eligible_contributors",
+                    reviewer_eligibility=ELIGIBLE["reviewer_eligibility"], contributor_eligibility=CONTRIB_RULES)
+
+
+def _with_contributions(entry, hyp=(0, 0), der=(0, 0), partial=0, kind="math"):
+    """``hyp`` and ``der``: (passed a complete check, failed a check)."""
+    entry = copy.deepcopy(entry)
+    entry["contribution_records"] = {
+        role: {kind: {"passed_complete_check": right, "failed_check": wrong, "passed_partial_check": partial,
+                      "contributions": right + wrong + partial}}
+        for role, (right, wrong) in (("hypothesis", hyp), ("derivation", der))}
+    return entry
+
+
+@pytest.mark.parametrize("hyp, der, partial, default_ok, strict_ok", [
+    ((0, 0), (0, 0), 0, True, False),  # newcomer: may build a record, but not on strict work
+    ((1, 8), (0, 0), 0, True, False),  # 9 definitive answers: still too few to judge
+    ((2, 8), (0, 0), 0, False, False),  # 10 definitive, 20% right
+    ((3, 7), (0, 0), 0, True, True),  # exactly 30% right meets the threshold
+    ((1, 6), (2, 1), 0, True, True),  # hypothesis and derivation are pooled: 3 of 10
+    ((0, 4), (0, 0), 30, True, False),  # partial passes are not definitive, so they do not count
+])
+def test_contributor_eligibility_is_a_threshold_on_definitive_answers(hyp, der, partial, default_ok, strict_ok):
+    entry = _with_contributions(_entry("n", "op", "alpha"), hyp=hyp, der=der, partial=partial)
+    assert selection.contributor_eligible(entry, CONTRIBUTORS) is default_ok
+    assert selection.contributor_eligible(entry, {**CONTRIBUTORS, "independence": "strict"}) is strict_ok
+
+
+def test_contributor_eligibility_is_per_kind_of_task():
+    entry = _with_contributions(_entry("n", "op", "alpha"), hyp=(0, 20), kind="code")
+    assert selection.contributor_eligible(entry, CONTRIBUTORS)  # a newcomer at math
+    assert not selection.contributor_eligible(entry, {**CONTRIBUTORS, "task_kind": "code"})
+
+
+WEAK = (1, 19)
+CONTRIB_POOL = [_entry("p1", "op-1", "alpha"), _entry("p2", "op-2", "beta"), _entry("p3", "op-3", "gamma"),
+                _entry("p4", "op-4", "delta"), _entry("p5", "op-5", "epsilon")]
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_weak_solvers_are_never_drawn_to_solve(seed):
+    pool = [_with_contributions(e, hyp=WEAK) if e["node_id"] == "p5" else e for e in CONTRIB_POOL]
+    out = selection.draw(pool, f"sha256:{seed}", f"wf-{seed}", CONTRIBUTORS)
+    a = {x["role"]: x["node_id"] for x in out["assignments"]}
+    assert out["outcome"] == "assigned" and not out["weakened"]
+    assert "p5" not in (a["hypothesis"], a["derivation"])  # it may still review
+    assert selection.C_CONTRIBUTOR_ELIGIBLE in out["constraints_applied"]
+
+
+def test_the_threshold_does_not_change_who_is_drawn_when_everyone_meets_it():
+    """A threshold, not a ranking: with no one excluded, E draws exactly what D draws."""
+    d_req = {k: v for k, v in CONTRIBUTORS.items() if k != "contributor_eligibility"} | {"mode": "eligible"}
+    for i in range(20):
+        e = selection.draw(CONTRIB_POOL, f"sha256:{i}", f"wf-{i}", CONTRIBUTORS)["assignments"]
+        assert e == selection.draw(CONTRIB_POOL, f"sha256:{i}", f"wf-{i}", d_req)["assignments"]
+
+
+@pytest.mark.parametrize("policy, outcome", [("run_weaker", "assigned_weaker"), ("wait", "insufficient"),
+                                             ("cancel", "insufficient")])
+def test_too_few_eligible_operators_is_reported_not_hidden(policy, outcome):
+    """Three of five operators weak: a draw over the two left would be predictable (§14.2, item 3)."""
+    pool = [_with_contributions(e, hyp=WEAK) if e["node_id"] in ("p1", "p2", "p3") else e for e in CONTRIB_POOL]
+    out = selection.draw(pool, "sha256:s", "wf-1", {**CONTRIBUTORS, "insufficient_policy": policy})
+    assert out["outcome"] == outcome
+    if outcome == "assigned_weaker":
+        assert out["weakened"] == [selection.C_CONTRIBUTOR_POOL]
+        # The threshold is not applied, so the draw is the one D would make.
+        d_req = {k: v for k, v in CONTRIBUTORS.items() if k != "contributor_eligibility"} | {"mode": "eligible"}
+        assert out["assignments"] == selection.draw(pool, "sha256:s", "wf-1", d_req)["assignments"]
+    else:
+        assert out["unmet"] == [selection.C_CONTRIBUTOR_POOL] and out["assignments"] == []
+
+
+def test_operators_not_nodes_count_towards_the_minimum_pool():
+    pool = [_with_contributions(e, hyp=WEAK) if e["node_id"] in ("p3", "p4", "p5") else e for e in CONTRIB_POOL]
+    pool.append(_entry("p1b", "op-1", "alpha-2"))  # a second eligible node under op-1 adds no operator
+    assert not selection.contributor_pool_met(pool, CONTRIBUTORS)
+    assert selection.contributor_pool_met(pool, {**CONTRIBUTORS, "contributor_eligibility":
+                                                 {**CONTRIB_RULES, "min_operators": 2}})
+
+
+def test_replacement_keeps_to_the_contributor_threshold():
+    pool = [_with_contributions(e, hyp=WEAK) if e["node_id"] == "p5" else e for e in CONTRIB_POOL]
+    for i in range(20):
+        first = selection.draw(pool, f"sha256:{i}", f"wf-{i}", CONTRIBUTORS)
+        hyp = next(x for x in first["assignments"] if x["role"] == "hypothesis")
+        out = selection.replacement(pool, f"sha256:{i}", f"wf-{i}", CONTRIBUTORS, first["assignments"],
+                                    "hypothesis", {hyp["operator_id"]})
+        new = next(x for x in out["assignments"] if x["role"] == "hypothesis")
+        assert new["node_id"] not in ("p5", hyp["node_id"])
+
+
+def test_registry_checks_contributor_requirements(pool_config):
+    from dgi.registry import _check_requirements
+
+    _check_requirements(CONTRIBUTORS)
+    for bad in ({k: v for k, v in CONTRIBUTORS.items() if k != "contributor_eligibility"},
+                {**CONTRIBUTORS, "contributor_eligibility": {**CONTRIB_RULES, "min_right_permille": 1001}},
+                {**CONTRIBUTORS, "contributor_eligibility": {"min_contributions": 10}},
+                {**ELIGIBLE, "contributor_eligibility": CONTRIB_RULES}):
+        with pytest.raises(RegistryError, match="contributor_eligibility"):
+            _check_requirements(bad)
+    req = replace(pool_config.selection, mode="eligible_contributors").requirements("math")
+    assert req["contributor_eligibility"] == {"min_contributions": 20, "min_right_permille": 300, "min_operators": 3}
+    assert "reviewer_eligibility" in req
+
+
+def test_eligible_contributors_mode_keeps_weak_solvers_out(pool_config, math_tasks):
+    """End to end on the mock pool, with a threshold high enough to exclude someone."""
+    sel = replace(pool_config.selection, mode="eligible_contributors", contributor_min_contributions=5,
+                  contributor_min_right_permille=650)
+    cfg = replace(pool_config, selection=sel)
+    fed = build_federation(cfg, math_tasks)
+    req = sel.requirements("math")
+    excluded = weakened = 0
+    for t in math_tasks:
+        r = fed.workflow.run(t)
+        wf = fed.registry.workflow(r.workflow_id)
+        if selection.C_CONTRIBUTOR_POOL in wf.weakened:
+            weakened += 1
+            assert r.status != "reproduced"
+            continue
+        for role in ("hypothesis", "derivation"):  # judged on the record frozen at this workflow's height
+            entry = next(e for e in wf.pool if e["node_id"] == r.roles[role])
+            assert selection.contributor_eligible(entry, req)
+        excluded += sum(1 for e in wf.pool if not selection.contributor_eligible(e, req))
+    assert excluded > 0, "the threshold should exclude some node for part of the run"
+    fed.registry.verify_log()
+    records = fed.registry.state.records["contribution"]
+    assert set(records) <= {"node-a", "node-b", "node-c", "node-d", "node-e", "node-f"}
+
+
+def test_experiment_counts_workflows_short_of_eligible_solvers(pool_config, math_tasks):
+    from dgi.eval.experiment import run_once
+
+    # Everyone needs 95% right after 3 answers: soon too few operators are eligible.
+    sel = replace(pool_config.selection, mode="eligible_contributors", contributor_min_contributions=3,
+                  contributor_min_right_permille=950)
+    out = run_once(replace(pool_config, selection=sel), math_tasks[:40], label="s1")
+    short = out["measures"]["contributor_pool_short"]
+    assert 0 < short < 40
+    assert out["measures"]["insufficient"] == 0  # run_weaker: they run, labelled weaker
+    assert all(x["status"] != "reproduced" for x in out["rows"] if x["contributor_pool_short"])
+
+
 def test_persisted_pool_ledger_replays(pool_config, math_tasks, tmp_path):
     fed = build_federation(pool_config, math_tasks[:6], state_dir=tmp_path)
     for t in math_tasks[:6]:
@@ -466,18 +616,21 @@ def test_config_rejects_bad_selection(tmp_path):
 
 def test_experiment_runs_all_configurations(pool_config, math_tasks):
     report = run_experiment(pool_config, math_tasks[:20], seeds=2)
-    assert set(report["configurations"]) == {"A", "B", "C", "D"}
+    assert set(report["configurations"]) == {"A", "B", "C", "D", "E"}
     assert report["configurations"]["A"]["runs"] == 1 and report["configurations"]["B"]["runs"] == 2
     c = report["configurations"]["C"]["measures"]
     assert c["same_operator_pairs"]["max"] == 0  # constraint holds in every run
     assert c["independent_pairs"]["min"] == 20  # the draw prefers an independent derivation contributor
     assert report["configurations"]["C"]["measures"]["wrong_accepted"]["runs"] == 2
-    assert set(report["paired"]) == {"B_vs_C", "C_vs_D"}
+    assert set(report["paired"]) == {"B_vs_C", "C_vs_D", "D_vs_E"}
     assert sum(report["paired"]["C_vs_D"]["accuracy"].values()) == 2
     # Paired: D sees the same beacon values as C, so it changes only who reviews.
     assert report["paired"]["C_vs_D"]["accuracy"]["equal"] == 2
     md = experiment_markdown(report)
     assert "Mock providers in use" in md and "declared" in md
+    assert "Solving roles per node" in md and "Too few eligible solvers" in md
+    a_roles = report["configurations"]["A"]["solving_roles"]
+    assert a_roles["node-a"]["hypothesis"] == 20 and a_roles["node-c"]["derivation"] == 20
 
 
 def test_experiment_compares_every_run_with_the_baselines(pool_config, math_tasks):

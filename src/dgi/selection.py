@@ -44,7 +44,8 @@ SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
 INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
-MODES = ("fixed", "random", "constrained", "eligible")
+MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors")
+ELIGIBLE_MODES = ("eligible", "eligible_contributors")  # modes with reviewer eligibility
 INDEPENDENCE_LEVELS = ("default", "strict")
 POLICIES = ("wait", "run_weaker", "cancel")
 TASK_KINDS = ("math", "code", "general")
@@ -61,6 +62,10 @@ C_REV_OPERATOR = "review_operator_differs_from_hypothesis"
 C_ALL_OPERATORS = "all_operators_distinct"
 C_DER_INDEPENDENT = "derivation_independent_of_hypothesis"
 C_REVIEWER_ELIGIBLE = "reviewer_eligible"
+C_CONTRIBUTOR_ELIGIBLE = "contributor_eligible"
+# Not a constraint on an assignment but on the pool: fewer than the minimum number of
+# operators have a node eligible to solve (ADR 0001 §14.2, item 3).
+C_CONTRIBUTOR_POOL = "contributor_pool"
 
 STRUCTURAL = (C_CAPABILITY, C_DISTINCT_NODES)  # never weakened
 
@@ -74,7 +79,9 @@ class SelectionConfig:
     * ``fixed`` (A): roles come from the config's ``role`` fields, as before ADR 0001;
     * ``random`` (B): the draw, with only the structural constraints;
     * ``constrained`` (C): the draw with the §4.4 independence constraints;
-    * ``eligible`` (D): C plus reviewer eligibility from performance records.
+    * ``eligible`` (D): C plus reviewer eligibility from performance records;
+    * ``eligible_contributors`` (E): D plus contributor eligibility for the two solving
+      roles (ADR 0001 §14, Amendment 1).
     """
 
     mode: str = "constrained"
@@ -85,6 +92,9 @@ class SelectionConfig:
     reviewer_min_reviews: int = 10
     reviewer_max_missed_permille: int = 700
     reviewer_max_false_rejection_permille: int = 300
+    contributor_min_contributions: int = 20
+    contributor_min_right_permille: int = 300
+    contributor_min_operators: int = 3
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
 
     def __post_init__(self) -> None:
@@ -102,11 +112,16 @@ class SelectionConfig:
                                "insufficient_policy": self.insufficient_policy, "task_kind": task_kind}
         if self.mode == "fixed":
             req["fixed_roles"] = dict(self.fixed_roles)
-        if self.mode == "eligible":
+        if self.mode in ELIGIBLE_MODES:
             req["reviewer_eligibility"] = {
                 "min_reviews": self.reviewer_min_reviews,
                 "max_missed_permille": self.reviewer_max_missed_permille,
                 "max_false_rejection_permille": self.reviewer_max_false_rejection_permille}
+        if self.mode == "eligible_contributors":
+            req["contributor_eligibility"] = {
+                "min_contributions": self.contributor_min_contributions,
+                "min_right_permille": self.contributor_min_right_permille,
+                "min_operators": self.contributor_min_operators}
         return req
 
 
@@ -114,14 +129,16 @@ def constraints_for(requirements: dict[str, Any]) -> list[str]:
     """The constraints a workflow's requirements impose, in a fixed order."""
     mode, independence = requirements["mode"], requirements["independence"]
     out = list(STRUCTURAL)
-    if mode in ("fixed", "constrained", "eligible"):
+    if mode in ("fixed", "constrained") + ELIGIBLE_MODES:
         # Fixed assignment is judged by the same rules as a draw, so a config that
         # breaks them is labelled weaker rather than passed off as constrained.
         out += [C_DER_OPERATOR, C_REV_OPERATOR]
         if independence == "strict":
             out += [C_ALL_OPERATORS, C_DER_INDEPENDENT]
-    if mode == "eligible":
+    if mode in ELIGIBLE_MODES:
         out.append(C_REVIEWER_ELIGIBLE)
+    if mode == "eligible_contributors":
+        out.append(C_CONTRIBUTOR_ELIGIBLE)
     return out
 
 
@@ -133,7 +150,7 @@ def preferences_for(requirements: dict[str, Any]) -> list[str]:
     §4.4), but the draw looks for one first, so that ``reproduced`` stays
     reachable whenever the pool allows it.
     """
-    if requirements["mode"] in ("constrained", "eligible") and requirements["independence"] == "default":
+    if requirements["mode"] in ("constrained",) + ELIGIBLE_MODES and requirements["independence"] == "default":
         return [C_DER_INDEPENDENT]
     return []
 
@@ -191,6 +208,39 @@ def reviewer_eligible(entry: dict[str, Any], requirements: dict[str, Any]) -> bo
     return True
 
 
+def contributor_eligible(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    """May this node be drawn for hypothesis or derivation? (ADR 0001 §14.2.)
+
+    A published threshold, not a ranking. The evidence is the node's contribution
+    records for this kind of task, hypothesis and derivation pooled (both are an
+    independent solution of the task), counting only contributions whose objective
+    check was definitive: failed, or passed a complete check. Until the node has
+    ``min_contributions`` of them it is a newcomer: eligible for default workflows,
+    so it can build a record, and not for strict ones.
+    """
+    rules = requirements["contributor_eligibility"]
+    records = entry.get("contribution_records", {})
+    right = wrong = 0
+    for role in ("hypothesis", "derivation"):
+        rec = records.get(role, {}).get(requirements["task_kind"], {})
+        right += rec.get("passed_complete_check", 0)
+        wrong += rec.get("failed_check", 0)
+    if right + wrong < rules["min_contributions"]:
+        return requirements["independence"] != "strict"
+    return right * 1000 >= rules["min_right_permille"] * (right + wrong)
+
+
+def contributor_pool_met(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> bool:
+    """Do enough distinct operators have a node eligible to solve this kind of task?
+
+    A draw over fewer is a fixed assignment that anyone can predict (ADR 0001 §14.2, item 3).
+    """
+    kind = requirements["task_kind"]
+    operators = {e["operator_id"] for e in pool
+                 if kind in e["capabilities"] and contributor_eligible(e, requirements)}
+    return len(operators) >= requirements["contributor_eligibility"]["min_operators"]
+
+
 def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str],
                requirements: dict[str, Any]) -> list[str]:
     """Constraints a (possibly partial) assignment breaks, in the given order."""
@@ -215,6 +265,8 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
             bad = h is not None and d is not None and not independent(h, d)["established"]
         elif c == C_REVIEWER_ELIGIBLE:
             bad = r is not None and not reviewer_eligible(r, requirements)
+        elif c == C_CONTRIBUTOR_ELIGIBLE:
+            bad = any(e is not None and not contributor_eligible(e, requirements) for e in (h, d))
         else:
             raise ValueError(f"unknown constraint {c!r}")
         if bad:
@@ -309,14 +361,29 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
         chosen: dict[str, dict[str, Any]] | None = {role: by_id[fixed_ids[role]] for role in ROLES}
         broken = violations(chosen, constraints, requirements)
     else:
-        chosen = _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, {}, set())
+        searched, pool_broken = _pool_rules(pool, constraints, requirements)
+        chosen = _preferred_search(pool, seed, workflow_id, ranks, searched, requirements, {}, set())
         broken = []
         if chosen is None:
             # Which constraints stand in the way: the ones the structural-only draw breaks.
             chosen = _search(pool, seed, workflow_id, ranks, list(STRUCTURAL), requirements, {}, set())
-            broken = violations(chosen, constraints, requirements) if chosen else list(STRUCTURAL)
+            broken = violations(chosen, searched, requirements) if chosen else list(STRUCTURAL)
+        broken = pool_broken + broken
 
     return _finish(result, chosen, broken, requirements)
+
+
+def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
+                requirements: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The constraints to search with, and the pool-level constraints already broken.
+
+    When too few operators are eligible to solve, the contributor threshold is not
+    applied to the few that are left: ``contributor_pool`` is reported as unmet, and
+    under ``run_weaker`` the draw runs without the threshold and is labelled weaker.
+    """
+    if C_CONTRIBUTOR_ELIGIBLE in constraints and not contributor_pool_met(pool, requirements):
+        return [c for c in constraints if c != C_CONTRIBUTOR_ELIGIBLE], [C_CONTRIBUTOR_POOL]
+    return constraints, []
 
 
 def _finish(result: dict[str, Any], chosen: dict[str, dict[str, Any]] | None, broken: list[str],
@@ -349,11 +416,13 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
         return {**result, "outcome": "insufficient", "assignments": [],
                 "unmet": [f"{role}: fixed assignment has no replacement"], "notes": []}
-    chosen = _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded_operators)
+    searched, pool_broken = _pool_rules(pool, constraints, requirements)
+    chosen = _preferred_search(pool, seed, workflow_id, ranks, searched, requirements, fixed, excluded_operators)
     broken: list[str] = []
     if chosen is None:
         chosen = _search(pool, seed, workflow_id, ranks, list(STRUCTURAL), requirements, fixed, excluded_operators)
-        broken = violations(chosen, constraints, requirements) if chosen else list(STRUCTURAL)
+        broken = violations(chosen, searched, requirements) if chosen else list(STRUCTURAL)
+    broken = pool_broken + broken
     out = _finish(result, chosen, broken, requirements)
     out.pop("rankings", None)
     return out
