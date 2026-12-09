@@ -105,4 +105,28 @@ The rule was suggested by this recording (the 164 above), so measuring it on the
 
 ### Result
 
-*Not run yet.*
+**Kept** (exploratory). Recorded 2026-12-09 from `be7c45d` with `dgi reviews` (Kaggle, CPU, no model calls), on the math-confirm reviews-only recording: the same 3,824 scored reviews, as the models gave them and as the protocol now records them. Over all reviewers together:
+
+| | As given | With the rule | Rule |
+|---|---|---|---|
+| Right answers rejected | 338 of 1544 (21.9%) | 174 of 1544 (11.3%) | not part of the rule |
+| Wrong answers caught | 1360 of 2280 (59.7%) | 1243 of 2280 (54.5%) | not part of the rule |
+| Discrimination | +37.8 | +43.2 | higher: **met** |
+
+The rule changed 164 rejections of right answers and 117 of wrong ones to `unclear`. The 164 are exactly the rejections of a right answer whose reviewer's own answer was also right; none remain.
+
+Per reviewer (not part of the decision):
+
+| Reviewer | Model | Right rejected | Wrong caught | Discrimination | Changed: right / wrong |
+|---|---|---|---|---|---|
+| node-a | qwen2.5:7b | 19.8% → 6.6% | 75.9% → 71.0% | +56.1 → +64.4 | 36 / 24 |
+| node-b | llama3.1:8b | 32.7% → 21.5% | 60.8% → 57.2% | +28.1 → +35.7 | 36 / 16 |
+| node-c | gemma3:4b | 19.3% → 7.4% | 64.1% → 60.5% | +44.8 → +53.1 | 37 / 17 |
+| node-d | phi4-mini | 18.4% → 11.3% | 59.0% → 55.7% | +40.5 → +44.5 | 21 / 15 |
+| node-e | granite3.3:2b | 18.8% → 9.0% | 35.2% → 24.3% | +16.4 → +15.4 | 34 / 45 |
+
+**What it shows.** Four of the five reviewers discriminate better with the rule. granite3.3:2b is slightly worse: more of its rejections of wrong answers came with its own answer equal to that wrong answer (45) than its rejections of right answers did (34).
+
+**What the 117 are.** The reviewer reached the same wrong result as the answer it reviewed, then rejected it for some other reason. Its rejection was not about the result, so it was right only by accident. Recording it as `unclear` loses these catches. Under the reviewer records, an `unclear` on a wrong answer counts as a missed error, as before.
+
+Exploratory, because this recording suggested the rule. One pool of five small models on maths tasks.
