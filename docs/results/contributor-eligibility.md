@@ -25,7 +25,42 @@ The replay uses the reviews-only math-confirm recording (`dgi-mathconfirm-review
 
 ### Result
 
-*Not run yet.*
+Recorded 2026-12-09 from `3e3938c` (the merge that added E), on a CPU, with no model calls. Exploratory: the thresholds were set knowing these answers.
+
+**E was more accurate than D in all 20 seeds, but was still behind checked best-of-3 in 16 of them.** Applied to these answers, stage 2's rule would pass part (a) and fail part (b), which allows at most 10.
+
+| | A (fixed) | D (eligible) | E (eligible_contributors) | Checked best-of-3 |
+|---|---|---|---|---|
+| Accuracy, mean (range over seeds) | 64.7% | 52.0% (49.3–54.7) | 55.7% (51.7–64.2) | 58.2% |
+| Abstained | 71 | 96.5 | 89.2 | 84 |
+| Wrong but accepted | 0 | 0 | 0 | 0 |
+| Reproduced | 58 | 38.6 (31–48) | 21.9 (3–48) | - |
+| Too few eligible solvers (threshold not applied) | - | - | 62.7 (0–152) | - |
+| Seeds ahead / behind / tied against checked best-of-3 | ahead (p = 0.0023) | 0 / 20 / 0 | 4 / 16 / 0 | - |
+
+E against D, seed by seed: accuracy better in **20**, worse in 0. Reproduced better in 3, worse in 17.
+
+Solving roles, as hypotheses / derivations (mean over seeds):
+
+| Node | Model | D | E |
+|---|---|---|---|
+| node-a | qwen2.5:7b | 49.3 / 46.6 | 64.3 / 61.8 |
+| node-b | llama3.1:8b | 54.5 / 56.5 | 47.8 / 51.3 |
+| node-c | gemma3:4b | 42.6 / 38.4 | 43.1 / 37.5 |
+| node-d | phi4-mini | 0.5 / 1.0 | 18.3 / 21.0 |
+| node-e | granite3.3:2b | 54.2 / 58.6 | 27.6 / 29.6 |
+
+What the numbers show:
+- **The threshold moved solving roles from granite to qwen and phi.** Granite still solved about half as often as under D, because the threshold only applies after 20 checked answers and stops applying whenever the pool is short.
+- **The minimum pool was short often**, in 63 of 201 workflows on average and up to 152 in one seed. Those workflows ran without the threshold and labelled weaker, so they could not be `reproduced`. This is the main reason `reproduced` fell from 38.6 to 21.9. phi4-mini solved only when the preference for an independent derivation could not be met, and its lineage keeps a pair with it below `reproduced` as well.
+- **The spread across seeds is wide** (accuracy 51.7–64.2%; short pool 0–152), so the outcome depends heavily on the order in which records build up.
+
+Likely causes. These are not checked: the report does not give per-node records over time.
+- **Thresholds sit close to the models' accuracy.** llama3.1:8b (32%) and gemma3:4b (37%) are near 30%. Over 20–40 answers, chance alone can put them below 30%. Two of them below the line, with granite, leaves only two eligible operators, which is short of 3.
+- **math-confirm is ordered by category,** in blocks of antiderivative, roots, derivative, definite integral, limit and expansion. Roots and definite integrals are the hardest. Records built during those blocks understate every model, so nodes fall below the threshold together.
+- **A node below the threshold stops building a record,** so it stays out until a short pool brings it back.
+
+Not tested here, and per §14.4 not to be tuned on these answers: other values, a record per category, or a threshold relative to the pool. Any of them would be a new configuration with its own confirmation on new tasks.
 
 ## Stage 2: confirmation on new tasks
 
