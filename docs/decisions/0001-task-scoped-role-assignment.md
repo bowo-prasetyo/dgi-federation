@@ -354,7 +354,7 @@ The thresholds are not retuned between the stages. If stage 1 suggests other val
 
 ### 14.7 Revision 1: paired records (configuration F)
 
-- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation. Its own exploratory replay met part (a) of §14.7.5 and not part (b), so stage 2 has not been run ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)).
+- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation. Its own exploratory replay met part (a) of §14.7.5 and not part (b), so stage 2 has not been run as planned ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). It is to be confirmed instead with records carried over (§14.7.6).
 
 #### 14.7.1 Why
 
@@ -395,3 +395,15 @@ Configuration F joins the experiment next to A–E, in the same two stages as §
 2. **Confirmation: new tasks.** F is **kept** if, on a new task set recorded once on Kaggle, (a) F's accuracy is above D's, seed by seed on the same beacon values, in at least 15 of 20 seeds, **and** (b) F is behind checked best-of-3 in at most 10 of its 20 seeds. Otherwise it is **not kept**. These are E's criteria, unchanged. If both E and F are tested on the same new tasks, each is judged on its own criteria, and the report says that two configurations were tested.
 
 No retuning between the stages. Other values would be yet another configuration.
+
+#### 14.7.6 Records carried over
+
+- **Status:** Proposed (2026-12-09), after F's exploratory replay. It changes how F is tested, not F's rule or values.
+
+In F's exploratory replay every seed started with empty records. A node is judged only after 10 decided pairs, so for roughly the first third of the 201 tasks every node solved as freely as under D ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). A running federation does not start empty: its records come from the work it has already done (§6.1). Measuring F from empty records measures mostly its learning phase.
+
+The test therefore lets the records start from earlier work. Every run first works through a set of **warm-up tasks** under the same configuration and seed, unmeasured, then the measured tasks. The warm-up builds the performance and pairing records exactly as live work would: the same rules, the same ledger, nothing copied in by hand. Only the measured tasks count, and the baselines use only them. Every configuration gets the same warm-up, so D's reviewer eligibility starts warm too.
+
+The warm-up tasks must not be the measured ones. Their answers may be ones the rule was designed on, since they only build records. Both sets must have been recorded with the same prompts and settings (`dgi experiment --warm-up-tasks … --warm-up-replay …` refuses otherwise).
+
+The test and its criteria are fixed in the [results](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start) before any run. They are the criteria of §14.7.5, on new tasks.

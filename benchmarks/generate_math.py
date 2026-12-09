@@ -308,6 +308,59 @@ WIDER: dict[str, dict[str, list[Callable[[random.Random], tuple]]]] = {
 
 # ---------------------------------------------------------------------------
 
+# Still more templates, used only with --extra: with --wider the pools are too small for a fresh
+# set of this size that also repeats no math-confirm prompt. Adding them to WIDER would change
+# math-confirm itself.
+EXTRA: dict[str, dict[str, list[Callable[[random.Random], Any]]]] = {
+    "antiderivative": {
+        "medium": [
+            lambda r: cos(r.randint(1, 4) * x) ** 2,
+            lambda r: x / (x ** 2 + r.randint(1, 9)),
+            lambda r: sin(r.randint(1, 4) * x) * cos(r.randint(1, 4) * x),
+            lambda r: x * sqrt(x ** 2 + r.randint(1, 9)),
+            lambda r: (lambda a: exp(a * x) / (1 + exp(a * x)))(r.randint(1, 4)),
+            lambda r: log(r.randint(2, 6) * x),
+        ],
+    },
+    "derivative": {
+        "hard": [
+            lambda r: x ** (r.randint(2, 4) * x),
+            lambda r: log(x ** 2 + r.randint(1, 9)) * sin(r.randint(1, 4) * x),
+            lambda r: atan(r.randint(2, 5) * x ** 2),
+            lambda r: exp(sin(r.randint(1, 4) * x)) / (x ** 2 + r.randint(1, 5)),
+            lambda r: sqrt(sin(x) ** 2 + r.randint(1, 5)),
+        ],
+    },
+    "definite_integral": {
+        "medium": [
+            lambda r: (x * exp(-r.randint(1, 3) * x), 0, 1),
+            lambda r: (1 / (x + r.randint(1, 5)), 0, r.randint(1, 4)),
+            lambda r: (cos(r.randint(1, 3) * x), 0, pi / r.choice([2, 4, 6])),
+            lambda r: (x * sqrt(x ** 2 + r.randint(1, 8)), 0, r.randint(1, 3)),
+            lambda r: (sin(x) * cos(x), 0, pi / r.choice([2, 3, 4, 6])),
+        ],
+        "hard": [
+            lambda r: (x ** 2 * sin(x), 0, pi / 2),
+            lambda r: (exp(-x) * cos(x), 0, pi / r.choice([1, 2])),
+            lambda r: (log(x) / x, 1, sympy.E ** r.randint(1, 3)),
+            lambda r: (x ** 3 * exp(-x ** 2), 0, r.randint(1, 2)),
+            lambda r: (x * atan(x), 0, 1),
+            lambda r: (x ** 2 / (x ** 2 + r.randint(1, 4)), 0, 1),
+            lambda r: (x * cos(r.randint(1, 3) * x), 0, pi / r.choice([2, 4])),
+        ],
+    },
+    "limit": {
+        "hard": [
+            lambda r: ((1 + r.randint(1, 5) * x) ** (1 / x), 0),
+            lambda r: ((exp(x) - 1 - x) / x ** 2, 0),
+            lambda r: (lambda a: ((1 - cos(a * x)) / (x * sin(a * x)), 0))(r.randint(1, 4)),
+            lambda r: (x ** 2 * (1 - cos(Rational(r.randint(1, 4)) / x)), oo),
+            lambda r: (lambda a: ((log(1 + a * x) - a * x) / x ** 2, 0))(r.randint(1, 5)),
+            lambda r: ((tan(x) - x) / x ** 3, 0),
+        ],
+    },
+}
+
 PLAN = [  # category, builder, templates, tasks per difficulty
     ("antiderivative", antiderivative, ANTI, 10, False),
     ("roots", roots, ROOTS, 10, False),
@@ -319,16 +372,17 @@ PLAN = [  # category, builder, templates, tasks per difficulty
 
 
 def generate(seed: int = SEED, scale: Fraction = Fraction(1), exclude: frozenset[str] = frozenset(),
-             wider: bool = False) -> Iterator[dict]:
+             wider: bool = False, extra: bool = False) -> Iterator[dict]:
     """``scale`` multiplies the tasks per level (rounded); prompts in ``exclude`` are never made;
-    ``wider`` adds the WIDER templates."""
+    ``wider`` adds the WIDER templates, and ``extra`` the EXTRA ones after them."""
     rng = random.Random(seed)
+    seen: set[str] = set(exclude)  # no prompt twice in one set, across levels too
     for category, build, templates, per_level, unpack in PLAN:
         wanted = round(per_level * scale)
         for difficulty in ("easy", "medium", "hard"):
-            pool = templates[difficulty] + (WIDER.get(category, {}).get(difficulty, []) if wider else [])
+            pool = templates[difficulty] + (WIDER.get(category, {}).get(difficulty, []) if wider else []) \
+                + (EXTRA.get(category, {}).get(difficulty, []) if extra else [])
             made: list[dict] = []
-            seen: set[str] = set(exclude)
             attempts = 0
             while len(made) < wanted:
                 attempts += 1
@@ -374,14 +428,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="a benchmark whose prompts must not be repeated (can be given more than once)")
     ap.add_argument("--id-prefix", default="", help="put before each task number, e.g. c: antiderivative-c001")
     ap.add_argument("--wider", action="store_true", help="add the extra templates (WIDER) to the pools")
+    ap.add_argument("--extra", action="store_true", help="also add the EXTRA templates (after WIDER)")
     args = ap.parse_args(argv)
     exclude = frozenset().union(*(_prompts(p) for p in args.exclude)) if args.exclude else frozenset()
-    tasks = list(generate(args.seed, args.scale, exclude, args.wider))
+    tasks = list(generate(args.seed, args.scale, exclude, args.wider, args.extra))
     extra = ""
-    if args.scale != 1 or args.exclude or args.id_prefix or args.wider:
+    if args.scale != 1 or args.exclude or args.id_prefix or args.wider or args.extra:
         extra = (f", --scale {args.scale}" + "".join(f", --exclude {p.as_posix()}" for p in args.exclude)
                  + (f", --id-prefix {args.id_prefix}" if args.id_prefix else "")
-                 + (", --wider" if args.wider else ""))
+                 + (", --wider" if args.wider else "") + (", --extra" if args.extra else ""))
     print("// DGI maths benchmark: generated by benchmarks/generate_math.py "
           f"(seed {args.seed}{extra}); do not edit by hand.")
     print("// Every reference answer passes its own verifier and every mock distractor fails it.")

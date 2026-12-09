@@ -145,3 +145,79 @@ def test_recorded_failures_replay_as_the_same_failure(pool_config, hard_tasks, t
     r = fed.workflow.run(tasks[1])
     assert r.hypothesis_answer is None
     assert any("provider error: model returned no JSON" in lim for lim in r.record["limitations"])
+
+
+# ---------------------------------------------------------------------------
+# Warm-up: records carried over from another recording (ADR 0001 §14.7.6)
+# ---------------------------------------------------------------------------
+
+def test_a_warm_up_replayed_from_two_recordings_equals_the_live_one(pool_config, hard_tasks, tmp_path):
+    warm, measured = hard_tasks[:16], hard_tasks[16:28]
+    record(pool_config, warm, tmp_path / "warm")
+    record(pool_config, measured, tmp_path / "test")
+    providers = replay_providers(pool_config, tmp_path / "test", extra_dirs=(tmp_path / "warm",))
+    kw = {"seeds": 2, "configurations": ("A", "D", "F")}
+    live = run_experiment(pool_config, measured, warm_tasks=warm, **kw)
+    replayed = run_experiment(pool_config, measured, warm_tasks=warm, providers=providers, **kw)
+    assert replayed["configurations"] == live["configurations"]
+    assert replayed["tasks"] == 12 and replayed["warm_up_tasks"] == 16
+    assert "Records carried over" in experiment_markdown(replayed)
+    assert "Records carried over" not in experiment_markdown(run_experiment(pool_config, measured, **kw))
+
+
+def test_a_warm_up_runs_first_and_is_not_measured(pool_config, hard_tasks):
+    from dgi.eval.experiment import run_once
+
+    warm, measured = hard_tasks[:10], hard_tasks[10:16]
+    cold = run_once(pool_config, measured, label="s1")
+    warmed = run_once(pool_config, measured, label="s1", warm_tasks=warm)
+    assert [r["task_id"] for r in warmed["rows"]] == [t.task_id for t in measured]
+    assert warmed["ledger"]["height"] > cold["ledger"]["height"]  # the warm-up workflows are in the ledger
+    assert warmed["measures"]["model_calls"] == sum(r["calls"] for r in warmed["rows"])
+    with pytest.raises(ValueError, match="share ids"):
+        run_once(pool_config, measured, label="s1", warm_tasks=measured[:1])
+
+
+def test_a_warm_up_needs_its_answers_recorded(pool_config, hard_tasks, tmp_path):
+    warm, measured = hard_tasks[:4], hard_tasks[4:8]
+    record(pool_config, measured, tmp_path)
+    with pytest.raises(ReplayMiss):
+        run_experiment(pool_config, measured, seeds=1, configurations=("A",), warm_tasks=warm,
+                       providers=replay_providers(pool_config, tmp_path))
+
+
+def test_recordings_that_disagree_are_not_merged(pool_config, hard_tasks, tmp_path):
+    record(pool_config, hard_tasks[:3], tmp_path / "one")
+    record(pool_config, hard_tasks[:3], tmp_path / "two")
+    path = cache_path(tmp_path / "two", "node-a")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    entry = json.loads(lines[1])
+    entry["result"] = {"answer": "something else", "rationale": "r"}
+    path.write_text("\n".join([lines[0], json.dumps(entry), *lines[2:]]) + "\n", encoding="utf-8")
+    with pytest.raises(CacheMismatch, match="different answers"):
+        replay_providers(pool_config, tmp_path / "one", extra_dirs=(tmp_path / "two",))
+    replay_providers(pool_config, tmp_path / "one", extra_dirs=(tmp_path / "one",))  # the same entries agree
+    changed = replace(pool_config, nodes=[replace(n, provider={**n.provider, "error_rate": 999})
+                                          if n.spec.node_id == "node-c" else n for n in pool_config.nodes])
+    record(changed, hard_tasks[3:5], tmp_path / "other")
+    with pytest.raises(CacheMismatch, match="node-c"):
+        replay_providers(pool_config, tmp_path / "one", extra_dirs=(tmp_path / "other",))
+
+
+def test_the_cli_replays_a_warm_up(tmp_path, capsys):
+    from dgi.cli import main
+
+    config = str(ROOT / "configs" / "pool-mock.toml")
+    warm, test = tmp_path / "warm.jsonl", tmp_path / "test.jsonl"
+    lines = [x for x in (ROOT / "benchmarks" / "hard-60.jsonl").read_text(encoding="utf-8").splitlines()
+             if x.strip() and not x.startswith("//")]
+    for path, part in ((warm, lines[:6]), (test, lines[6:10])):
+        path.write_text("\n".join(part) + "\n", encoding="utf-8")
+        assert main(["record", "--config", config, "--tasks", str(path), "--cache", str(tmp_path / path.stem)]) == 0
+    capsys.readouterr()
+    args = ["experiment", "--config", config, "--tasks", str(test), "--seeds", "1", "--configurations", "A,F",
+            "--warm-up-tasks", str(warm)]
+    assert main(args + ["--warm-up-replay", str(tmp_path / "warm")]) == 2  # no --replay
+    assert main(args + ["--replay", str(tmp_path / "test"), "--warm-up-replay", str(tmp_path / "warm")]) == 0
+    out = capsys.readouterr().out
+    assert "Records carried over" in out and "6 warm-up tasks" in out

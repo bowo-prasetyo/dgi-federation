@@ -31,7 +31,7 @@ The same experiment as [the Colab version](../colab/real-pool-experiment.md): fi
 import glob, os, shutil, subprocess, sys, time, urllib.request
 assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
 
-SET = "math-60"  # or "math-60b" / "math-confirm" (201 new tasks): see "Confirming on held-out tasks"
+SET = "math-60"  # or "math-60b" / "math-confirm" / "math-confirm2" (201 new tasks each): see "Confirming on held-out tasks"
 REVIEWS_ONLY = False  # True: re-record only the reviews of an attached recording: see "Re-recording only the reviews"
 W = "/kaggle/working"
 NAME = SET.replace("-", "")
@@ -133,6 +133,8 @@ A result found on math-60 is tested on the same answers that suggested it, so it
 
 **Size the test first.** Only the tasks where exactly one side is right count, and with 5 of them even 5 to 0 gives p = 0.0625. math-60b turned out that way ([the record](../results/a-vs-best-of-3.md)). For a larger test use `SET = "math-confirm"`: 201 newly generated tasks that share no prompt with math-120. It is 5,427 calls, about **4.5 hours** of recording plus about 20 minutes of replay on a T4, so it fits in one run (the 10-hour budget is unchanged), and uses about 5 hours of the weekly GPU quota. The output is named `dgi-mathconfirm.zip`.
 
+`SET = "math-confirm2"` is a second set of 201 new tasks, sharing no prompt with any other set here, made for the [warm-start test of F](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start). Record it with this cell exactly as math-confirm (about 4.5–5 hours on a T4); the output is named `dgi-mathconfirm2.zip`. Record it with the current code: the warm-up replays it together with the math-confirm reviews-only recording, and the two must share the same prompts.
+
 ## Re-recording only the reviews
 
 A change to the review prompt changes no answer, only the reviews. To measure it on exactly the answers an earlier run recorded, re-record only the reviews:
@@ -163,6 +165,7 @@ SET = "math-confirm"
 RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
 BRANCH = "main"  # the code to replay with
 CONFIGURATIONS = "A,B,C,D,E,F"  # "" to skip the experiment and only score the reviews
+WARM_UP_SET, WARM_UP_RECORDING = "", ""  # e.g. "math-confirm", "pool-cache-mathconfirm-reviews": see below
 W = "/kaggle/working"
 CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
 OUT = f"{W}/replay-{RECORDING}"
@@ -176,6 +179,13 @@ found = sorted(glob.glob(f"/kaggle/input/**/{RECORDING}", recursive=True))
 if not found:
     raise SystemExit(f"attach the output that holds {RECORDING} as input")
 print(f"replaying {found[0]}", flush=True)
+warm = []  # tasks every run works through first, unmeasured (ADR 0001 §14.7.6)
+if WARM_UP_SET:
+    w = sorted(glob.glob(f"/kaggle/input/**/{WARM_UP_RECORDING}", recursive=True))
+    if not w:
+        raise SystemExit(f"attach the output that holds {WARM_UP_RECORDING} as input")
+    print(f"warming up on {w[0]}", flush=True)
+    warm = ["--warm-up-tasks", f"benchmarks/{WARM_UP_SET}.jsonl", "--warm-up-replay", w[0]]
 sh(f"rm -rf /kaggle/temp/dgi-federation && git clone -q -b {BRANCH} https://github.com/bowo-prasetyo/dgi-federation.git "
    "/kaggle/temp/dgi-federation && pip install -q -e /kaggle/temp/dgi-federation")
 os.chdir("/kaggle/temp/dgi-federation")
@@ -183,13 +193,23 @@ sh(["git", "log", "--oneline", "-1"])
 sh(["dgi", "reviews", "--config", CONFIG, "--tasks", TASKS, "--cache", found[0], "--out", f"{OUT}/reviews"])
 if CONFIGURATIONS:
     sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", found[0], "--seeds", "20",
-        "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"])
+        "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"] + warm)
 for report in (f"{OUT}/reviews/reviews.md", f"{OUT}/experiment/experiment.md"):
     if os.path.exists(report):
         print(open(report).read(), flush=True)
 ```
 
 The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews are scored, which takes a few minutes.
+
+**Records carried over (warm-up).** To let the nodes' records start from an earlier recording instead of empty ([ADR 0001 §14.7.6](../decisions/0001-task-scoped-role-assignment.md#1476-records-carried-over)), attach that recording's output too and set `WARM_UP_SET` and `WARM_UP_RECORDING` to its task set and folder. Every run then works through those tasks first, under the same configuration and seed, and only `SET` is measured. Both recordings must have been made with the same prompts and settings, or the replay stops with an error. A run then takes about twice as long. For the [warm-start test of F](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start), set:
+
+```python
+SET = "math-confirm2"
+RECORDING = "pool-cache-mathconfirm2"
+WARM_UP_SET, WARM_UP_RECORDING = "math-confirm", "pool-cache-mathconfirm-reviews"
+```
+
+and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-reviews.zip`'s (`notebookd3593730b2`).
 
 ## Continuing an unfinished recording
 

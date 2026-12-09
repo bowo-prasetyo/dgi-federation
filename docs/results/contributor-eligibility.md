@@ -76,7 +76,7 @@ Fixed now, before stage 1's result is known, and not changed afterwards.
 
 ### Result
 
-*Not run yet.*
+*Not run as planned.* E's stage 1 did not meet the bar for its stage 2. The cold run on math-confirm2 (see [F with records carried over](#f-with-records-carried-over-warm-start)) includes E, and E's rule above is applied to it there, as a description only.
 
 ## Configuration F: paired records (revision 1)
 
@@ -147,7 +147,9 @@ Likely causes. These are not checked: the report does not give per-node records 
 - **Learning takes a large share of the run.** A node is judged only after 10 tasks where exactly one of the two answers was right, which takes roughly 25 of its own answers. With five nodes, that is about the first third of a 201-task run, during which every node solves as freely as under D. Each seed starts with empty records.
 - **A draw does not always give qwen2.5:7b the hypothesis.** Even with granite3.3:2b mostly out, the draw spreads the solving roles over four models. Checked best-of-3 always uses the strongest model, three times.
 
-Not tested here, and not to be tuned on these answers: other values, or starting the run with records carried over from an earlier one. Either would be a new test, fixed before it runs.: confirmation on new tasks
+Not tested here, and not to be tuned on these answers: other values, or starting the run with records carried over from an earlier one. Either would be a new test, fixed before it runs.
+
+### F stage 2: confirmation on new tasks
 
 Fixed now, before F's stage 1 is known, and not changed afterwards. The rule is E's, applied to F:
 
@@ -162,3 +164,28 @@ Fixed now, before F's stage 1 is known, and not changed afterwards. The rule is 
 #### Result
 
 *Not run.* F's stage 1 did not meet the bar for spending GPU time on it (see above).
+
+## F with records carried over (warm start)
+
+F's stage 1 suggested that learning from empty records takes about a third of the run. A running federation does not start empty. This test lets the records start from earlier work ([ADR 0001 §14.7.6](../decisions/0001-task-scoped-role-assignment.md#1476-records-carried-over)). F's rule and values are unchanged.
+
+Fixed 2026-12-09, before the new tasks are recorded, and not changed afterwards.
+
+- **Measured tasks:** `benchmarks/math-confirm2.jsonl`, 201 new tasks (67 per level, the same categories and counts as math-confirm). Same generator, new seed 20261209, sharing no prompt with any other set in `benchmarks/`. The pools were too small for a fresh set of this size, so 29 new templates were added (`--extra`) for the medium antiderivative, hard derivative, medium and hard definite integral, and hard limit tasks. Recorded once on Kaggle with the current prompts (`dgi-mathconfirm2.zip`).
+- **Warm-up tasks:** math-confirm, served from the reviews-only recording (`pool-cache-mathconfirm-reviews`, notebook `notebookd3593730b2`). Every run first works through all 201 under the same configuration and seed, unmeasured.
+- **Analysis:** `dgi experiment --tasks benchmarks/math-confirm2.jsonl --warm-up-tasks benchmarks/math-confirm.jsonl`, configurations A–F, 20 seeds, replayed from the two recordings ([Kaggle page](../kaggle/real-pool-experiment.md#replaying-a-recording-no-gpu)). The baselines use the measured tasks only.
+- **F is kept with records carried over** if both hold, the criteria of §14.7.5:
+  - (a) F's accuracy is above D's, seed by seed, in at least 15 of the 20 seeds (*F vs D, seed by seed*, Accuracy, Better ≥ 15);
+  - (b) F is behind checked best-of-3 in at most 10 of its 20 seeds (*Against checked best-of-3*, F's "Seeds ahead / behind / tied", behind ≤ 10).
+- Otherwise F is **not kept**, and the reasons are recorded.
+- **This is the only confirmation.** E with warm-up, A–D, and the cold run that the recording cell makes on math-confirm2 anyway are reported as description. E's and F's stage-2 rules are applied to the cold run and their outcomes listed, but neither is read as a confirmation: several tests on the same tasks would need a stricter bar.
+- **No retuning.** Other values, another warm-up or a record per category would each be a new test on new tasks.
+
+What a pass would and would not show:
+- It would show that F, given the records a working federation has, beats D and is not mostly behind checked best-of-3 on tasks it was not designed on.
+- It would not show how long a new federation takes to get there. The cold run describes that.
+- The warm-up records come from math-confirm, the tasks F's values were chosen knowing. That is allowed: those tasks only build records, and nothing is measured on them.
+
+### Result
+
+*Not run yet.*

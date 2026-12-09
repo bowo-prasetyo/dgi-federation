@@ -205,23 +205,44 @@ def _live(cfg: FederationConfig) -> dict[str, ModelProvider]:
     return {n.spec.node_id: build_provider(n.spec.model.model_id, n.spec.model.family, n.provider) for n in cfg.nodes}
 
 
-def replay_providers(cfg: FederationConfig, cache_dir: Path, *, check_behaviour: bool = True) -> dict[str, ModelProvider]:
-    """Replay providers for every node, refusing caches recorded under another setup."""
+def replay_providers(cfg: FederationConfig, cache_dir: Path, *, check_behaviour: bool = True,
+                     extra_dirs: tuple[Path, ...] = ()) -> dict[str, ModelProvider]:
+    """Replay providers for every node, refusing caches recorded under another setup.
+
+    ``extra_dirs`` are further recordings of the same nodes (e.g. of warm-up
+    tasks) whose answers are served too. They must have been recorded with the
+    same model behaviour, and an entry recorded in two of them must agree.
+    """
     out: dict[str, ModelProvider] = {}
     for n in cfg.nodes:
-        path = cache_path(cache_dir, n.spec.node_id)
-        if not path.exists():
-            raise FileNotFoundError(f"no recorded answers for {n.spec.node_id}: {path}")
-        cache = AnswerCache(path)
-        if cache.header["node_id"] != n.spec.node_id or cache.header["model_id"] != n.spec.model.model_id:
-            raise CacheMismatch(f"{path} holds answers of {cache.header['node_id']} ({cache.header['model_id']}), "
-                                f"not {n.spec.node_id} ({n.spec.model.model_id})")
-        if check_behaviour:
-            live = build_provider(n.spec.model.model_id, n.spec.model.family, n.provider).describe()
-            if hash_value(live) != cache.header["behaviour_hash"]:
-                raise CacheMismatch(f"{path}: {n.spec.node_id}'s prompts or inference settings differ from those the "
-                                    "answers were recorded with, so the replay would not show what this config does.")
-        out[n.spec.node_id] = ReplayProvider(cache)
+        caches = []
+        for d in (cache_dir, *extra_dirs):
+            path = cache_path(d, n.spec.node_id)
+            if not path.exists():
+                raise FileNotFoundError(f"no recorded answers for {n.spec.node_id}: {path}")
+            cache = AnswerCache(path)
+            if cache.header["node_id"] != n.spec.node_id or cache.header["model_id"] != n.spec.model.model_id:
+                raise CacheMismatch(f"{path} holds answers of {cache.header['node_id']} ({cache.header['model_id']}), "
+                                    f"not {n.spec.node_id} ({n.spec.model.model_id})")
+            if check_behaviour:
+                live = build_provider(n.spec.model.model_id, n.spec.model.family, n.provider).describe()
+                if hash_value(live) != cache.header["behaviour_hash"]:
+                    raise CacheMismatch(f"{path}: {n.spec.node_id}'s prompts or inference settings differ from those "
+                                        "the answers were recorded with, so the replay would not show what this "
+                                        "config does.")
+            caches.append(cache)
+        merged = caches[0]
+        for other in caches[1:]:
+            if other.header["behaviour_hash"] != merged.header["behaviour_hash"]:
+                raise CacheMismatch(f"{other.path} and {merged.path} were recorded for {n.spec.node_id} with "
+                                    "different model behaviour: answers from different setups must not be mixed.")
+            for key, entry in other.entries.items():
+                have = merged.entries.get(key)
+                if have is not None and (have["result"], have["error"]) != (entry["result"], entry["error"]):
+                    raise CacheMismatch(f"{other.path} and {merged.path} record different answers for the same "
+                                        f"call ({entry['task_id']}).")
+                merged.entries.setdefault(key, entry)
+        out[n.spec.node_id] = ReplayProvider(merged)
     return out
 
 
