@@ -64,4 +64,31 @@ Otherwise it is **not kept**, and the reasons go here. The per-reviewer table, t
 
 ### Result
 
-*To be added after the run.*
+**Kept.** Recorded 2026-12-09 from `61541fe` (Kaggle, `REVIEWS_ONLY`): the 1,407 answers of run 3 carried over unchanged, all 4,020 reviews asked again with `dgi-prompts/2`, recording complete (5,427 of 5,427 calls; ledger replay verified, 201 of 201 workflows). Both reviews were scored with `dgi reviews` on the same answers, over all reviewers together:
+
+| | `dgi-prompts/1` (run 3) | `dgi-prompts/2` | Rule |
+|---|---|---|---|
+| Right answers rejected | 1073 of 1544 (69.5%) | 338 of 1544 (21.9%) | at most 34.75%: **met** |
+| Wrong answers caught | 1970 of 2280 (86.4%) | 1360 of 2280 (59.7%) | not part of the rule |
+| Discrimination | +16.9 | +37.8 | higher: **met** |
+
+Per reviewer (exploratory, not part of the decision):
+
+| Reviewer | Model | Right rejected, 1 → 2 | Wrong caught, 1 → 2 | Discrimination, 1 → 2 |
+|---|---|---|---|---|
+| node-a | qwen2.5:7b | 42.1% → 19.8% | 88.8% → 75.9% | +46.7 → +56.1 |
+| node-b | llama3.1:8b | 77.0% → 32.7% | 93.2% → 60.8% | +16.3 → +28.1 |
+| node-c | gemma3:4b | 96.8% → 19.3% | 97.9% → 64.1% | +1.1 → +44.8 |
+| node-d | phi4-mini | 95.2% → 18.4% | 99.6% → 59.0% | +4.3 → +40.5 |
+| node-e | granite3.3:2b | 37.9% → 18.8% | 48.4% → 35.2% | +10.6 → +16.4 |
+
+**What it shows.** Every reviewer's verdict now depends more on whether the answer is right. The largest change is in gemma3:4b and phi4-mini, whose verdicts under `dgi-prompts/1` carried almost no information (they rejected nearly everything) and now discriminate at +45 and +41.
+
+**What it does not fix.** The price is a much lower catch rate: the reviewers now let 896 of 2,280 wrong answers through (40%), against 301 before. Much of the old catch rate came from rejecting everything, so the lost catches were mostly not informative, but the reviewers are still weak checkers: the objective check, not the review, is what keeps wrong answers out. Other observations:
+
+- **Reviewers' own answers** were right in 1,720 of 3,784 reviews where they gave one (45%), about as often as the models solve the tasks themselves.
+- **164 of the 338 remaining rejections of a right answer** came from a reviewer whose own answer was also right: the reviewer got the answer and still rejected it. That self-contradiction is the largest remaining kind of wrong rejection.
+- **Failed reviews** (no usable verdict) rose from 11 to 40, 24 of them from granite3.3:2b.
+- **Replayed experiment.** Accuracy, abstentions and the A-vs-best-of-3 result are unchanged, as they must be: in Phase 1 the verdict never changes the status. In A, the reviewer rejected 41 right hypotheses instead of 91 and caught 53% of wrong ones instead of 95%. D's eligibility follows the new records, so its draws changed (accuracy 52.0% against 53.3%, behind C in 11 of 20 seeds, ahead in 1); that difference is within D's range across seeds.
+
+The prompt was written on math-60 reviews and measured here on math-confirm answers it was not written on, so this is a test of the change, not of a prompt tuned to these answers. It is one pool of five small models on math tasks with an objective check.
