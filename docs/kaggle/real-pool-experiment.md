@@ -70,7 +70,10 @@ if REVIEWS_ONLY:
     say(f"reviewing again the answers in {EARLIER}")
 
 # 2. Ollama and the five models (about 17 GB)
-sh("apt-get -qq update > /dev/null && apt-get -qq install -y zstd > /dev/null && curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
+# A mirror that is mid-sync can fail `apt-get update` for one index: that is ignored, and the install retried.
+sh("command -v zstd > /dev/null || for i in 1 2 3; do apt-get -qq update > /dev/null; "
+   "apt-get -qq install -y zstd > /dev/null && break; sleep 20; done", check=False)
+sh("command -v zstd > /dev/null && curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
 os.environ["OLLAMA_CONTEXT_LENGTH"] = "8192"
 subprocess.Popen(["ollama", "serve"], stdout=open(f"{W}/ollama.log", "w"), stderr=subprocess.STDOUT)
 for _ in range(60):
