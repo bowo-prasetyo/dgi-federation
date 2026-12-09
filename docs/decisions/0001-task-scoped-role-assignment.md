@@ -354,7 +354,7 @@ The thresholds are not retuned between the stages. If stage 1 suggests other val
 
 ### 14.7 Revision 1: paired records (configuration F)
 
-- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation.
+- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation. Its own exploratory replay met part (a) of §14.7.5 and not part (b), so stage 2 has not been run ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)).
 
 #### 14.7.1 Why
 
