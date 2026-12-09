@@ -6,6 +6,11 @@ every other node's answer to every task. ``dgi reviews`` scores all of them
 against the objective check, so two recordings of the same answers under
 different review prompts (``dgi record --answers-from``) can be compared on
 exactly the same hypotheses.
+
+Each review is scored twice: with the verdict the model gave, and with the
+verdict the protocol records after its rules (:func:`dgi.workflow.effective_review`:
+a rejection of an answer equivalent to the reviewer's own answer is recorded
+as "unclear").
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from typing import Any
 from ..config import FederationConfig
 from ..replay import AnswerCache, cache_path, review_key, solve_key
 from ..tasks import Task
+from ..workflow import SELF_CONTRADICTION, effective_review
 from .metrics import Scorer
 
 VERDICTS = ("accept", "reject", "unclear", "failed")
@@ -33,7 +39,17 @@ def _discrimination(caught: float | None, right_rejected: float | None) -> float
 
 
 def review_audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path) -> dict[str, Any]:
-    """Score every recorded review of another node's first answer, reviewer by reviewer."""
+    """Score every recorded review of another node's first answer, reviewer by reviewer.
+
+    The top-level ``reviewers`` and ``totals`` use the models' verdicts;
+    ``with_rule`` scores the same reviews with the verdicts the protocol records.
+    """
+    raw = _audit(cfg, tasks, cache_dir, apply_rule=False)
+    ruled = _audit(cfg, tasks, cache_dir, apply_rule=True)
+    return {**raw, "with_rule": {"reviewers": ruled["reviewers"], "totals": ruled["totals"]}}
+
+
+def _audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, apply_rule: bool) -> dict[str, Any]:
     scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
     caches = {n.spec.node_id: AnswerCache(cache_path(cache_dir, n.spec.node_id)) for n in cfg.nodes}
     models = {n.spec.node_id: n.spec.model.model_id for n in cfg.nodes}
@@ -41,6 +57,7 @@ def review_audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path) -> d
     for reviewer, rcache in caches.items():
         counts = {"right": dict.fromkeys(VERDICTS, 0), "wrong": dict.fromkeys(VERDICTS, 0)}
         own_given = own_right = rejected_right_own_right = not_recorded = 0
+        changed = {"right": 0, "wrong": 0}
         for t in tasks:
             for author, acache in caches.items():
                 if author == reviewer:
@@ -61,6 +78,10 @@ def review_audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path) -> d
                     counts[side]["failed"] += 1
                     continue
                 verdict = review["result"]["verdict"]
+                if apply_rule:
+                    eff = effective_review(t, review["result"], hypothesis["answer"])
+                    verdict = eff["verdict"]
+                    changed[side] += eff["rule"] == SELF_CONTRADICTION
                 counts[side][verdict] += 1
                 own = review["result"].get("own_answer") or ""
                 if own:
@@ -80,6 +101,7 @@ def review_audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path) -> d
             "own_answer_right": own_right,
             "rejected_right_answer_with_own_answer_right": rejected_right_own_right,
             "not_recorded": not_recorded,
+            "changed_by_rule": changed,
         }
         r = reviewers[reviewer]
         r["discrimination"] = _discrimination(r["wrong_caught_share"], r["right_rejected_share"])
@@ -109,10 +131,27 @@ def _pts(x: float | None) -> str:
 
 
 def render_review_audit(audit: dict[str, Any]) -> str:
+    lines = _table(audit, audit["cache"], audit["tasks"], title="# Every recorded review, scored")
+    if "with_rule" in audit:
+        ruled = audit["with_rule"]
+        changed = {side: sum(r["changed_by_rule"][side] for r in ruled["reviewers"].values()) for side in ("right", "wrong")}
+        lines += ["", "## With the self-contradiction rule", "",
+                  ("The same reviews, with the verdict the protocol records: a rejection of an answer equivalent to "
+                   "the reviewer's own answer is recorded as *unclear* (`dgi.workflow.effective_review`). "
+                   f"It changed {changed['right']} rejections of right answers and {changed['wrong']} of wrong ones."),
+                  ""]
+        lines += _table(ruled, audit["cache"], audit["tasks"], title=None)[4:]
+    missing = sum(r["not_recorded"] for r in audit["reviewers"].values())
+    if missing:
+        lines += ["", f"{missing} reviews were not in the recording (an incomplete recording) and are left out."]
+    return "\n".join(lines) + "\n"
+
+
+def _table(audit: dict[str, Any], cache: str, tasks: int, *, title: str | None) -> list[str]:
     lines = [
-        "# Every recorded review, scored",
+        title or "",
         "",
-        (f"Recording: `{audit['cache']}`, {audit['tasks']} tasks. Each node's review of every other node's first "
+        (f"Recording: `{cache}`, {tasks} tasks. Each node's review of every other node's first "
          "answer, scored against the objective check. *Right rejected* should be low and *wrong caught* high. "
          "*Discrimination* is wrong caught minus right rejected: 0 when the verdict does not depend on whether "
          "the answer is right, 100 for a perfect reviewer."),
@@ -136,7 +175,4 @@ def render_review_audit(audit: dict[str, Any]) -> str:
                  f"| {_pct(t['right_rejected_share'])} "
                  f"| {wrong['reject']} / {wrong['accept']} / {wrong['unclear']} / {wrong['failed']} "
                  f"| {_pct(t['wrong_caught_share'])} | {_pts(t['discrimination'])} | | |")
-    missing = sum(r["not_recorded"] for r in audit["reviewers"].values())
-    if missing:
-        lines += ["", f"{missing} reviews were not in the recording (an incomplete recording) and are left out."]
-    return "\n".join(lines) + "\n"
+    return lines

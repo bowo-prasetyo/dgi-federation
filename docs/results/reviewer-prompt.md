@@ -92,3 +92,17 @@ Per reviewer (exploratory, not part of the decision):
 - **Replayed experiment.** Accuracy, abstentions and the A-vs-best-of-3 result are unchanged, as they must be: in Phase 1 the verdict never changes the status. In A, the reviewer rejected 41 right hypotheses instead of 91 and caught 53% of wrong ones instead of 95%. D's eligibility follows the new records, so its draws changed (accuracy 52.0% against 53.3%, behind C in 11 of 20 seeds, ahead in 1); that difference is within D's range across seeds.
 
 The prompt was written on math-60 reviews and measured here on math-confirm answers it was not written on, so this is a test of the change, not of a prompt tuned to these answers. It is one pool of five small models on math tasks with an objective check.
+
+## Follow-up: the self-contradiction rule
+
+The largest remaining kind of wrong rejection above is a reviewer rejecting an answer it got itself: in 164 of the 338 rejections of a right answer, the reviewer's own answer was also right.
+
+**The rule.** If a reviewer rejects an answer that is equivalent to its own answer, the protocol records the verdict as `unclear`, never as `accept`. Such a rejection contradicts itself: whatever its concerns are about, they are not the result. Implemented in `dgi.workflow.effective_review` and applied in synthesis, so the reviewer records (and configuration D's eligibility) count the recorded verdict. The synthesis record keeps the model's own verdict (`review.model_verdict`) and names the rule (`review.rule = "self_contradiction"`), and the rejection's concerns stay in the record's dissent. The rule never looks at the reference answer. It uses the same equivalence check as agreement between hypothesis and derivation: antiderivatives up to a constant, roots as a set. Where equivalence cannot be decided (code, or an answer that does not parse), the verdict stands. It also applies to wrong answers: rejecting a wrong answer that matches the reviewer's own wrong answer is just as self-contradicting.
+
+**How it is measured.** `dgi reviews` now scores every recorded review twice, as the model gave it and as the protocol records it. It also counts how many rejections of right and of wrong answers the rule changed. No model is asked again: the measurement is a CPU replay of the math-confirm reviews-only recording ([the Kaggle replay cell](../kaggle/real-pool-experiment.md#replaying-a-recording-no-gpu)).
+
+The rule was suggested by this recording (the 164 above), so measuring it on the same reviews is **exploratory**. How many right answers it gives back is close to known in advance. What is not known is how many rejections of *wrong* answers it also turns into `unclear`. Fixed before the measurement: the rule is **kept** if, over all reviewers together, on the math-confirm reviews-only recording, discrimination with the rule is higher than without it (+37.8). Otherwise it is **not kept**, and the reasons go here. A confirmation comes from the next recording made with `dgi-prompts/2` on new tasks.
+
+### Result
+
+*Not run yet.*

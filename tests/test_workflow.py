@@ -206,3 +206,53 @@ def test_skipped_check_never_supports(task_map):
                         derivation_independence=INDEPENDENT, expected_models={})
     assert record["status"] == "inconclusive" and record["accepted_answer"] is None
     assert any("skipped" in lim for lim in record["limitations"])
+
+
+# ---------------------------------------------------------------------------
+# The self-contradiction rule for reviews
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("task_id, hyp, review, verdict", [
+    # Rejects [2, 3] while its own answer is [3, 2]: the same roots, so it contradicts itself.
+    ("math-005", "[2, 3]", {"verdict": "reject", "own_answer": "[3, 2]"}, "unclear"),
+    # Antiderivatives are compared up to a constant.
+    ("math-001", "x*sin(x) + cos(x)", {"verdict": "reject", "own_answer": "x*sin(x) + cos(x) + 7"}, "unclear"),
+    # A wrong hypothesis that matches the reviewer's own (wrong) answer: still a contradiction.
+    ("math-005", "[-2, -3]", {"verdict": "reject", "own_answer": "[-3, -2]"}, "unclear"),
+    # Its own answer differs: the rejection stands, right or wrong.
+    ("math-005", "[2, 3]", {"verdict": "reject", "own_answer": "[2]"}, "reject"),
+    ("math-005", "[2, 3]", {"verdict": "reject", "own_answer": ""}, "reject"),  # no own answer
+    ("math-005", "[2, 3]", {"verdict": "reject"}, "reject"),  # prompt v1 replies have none
+    ("math-005", "[2, 3]", {"verdict": "reject", "own_answer": "not maths ]["}, "reject"),  # cannot compare
+    ("math-005", "[2, 3]", {"verdict": "accept", "own_answer": "[2, 3]"}, "accept"),  # only rejections change
+    ("math-005", "[2, 3]", {"verdict": "unclear", "own_answer": "[2, 3]"}, "unclear"),
+])
+def test_a_rejection_of_the_reviewers_own_answer_is_recorded_as_unclear(task_map, task_id, hyp, review, verdict):
+    from dgi.workflow import effective_review
+
+    out = effective_review(task_map[task_id], review, hyp)
+    assert out["verdict"] == verdict and out["model_verdict"] == review["verdict"]
+    assert out["rule"] == ("self_contradiction" if verdict != review["verdict"] else None)
+
+
+def test_code_reviews_are_never_changed(task_map):
+    """Two programs cannot be compared for equivalence, so the rule never applies to them."""
+    from dgi.workflow import effective_review
+
+    out = effective_review(task_map["code-001"], {"verdict": "reject", "own_answer": "same"}, "same")
+    assert out["verdict"] == "reject" and out["rule"] is None
+
+
+def test_synthesis_records_the_rule_and_keeps_the_models_verdict(task_map):
+    from dgi import schemas
+
+    record = synthesize(task_map["math-005"], hypothesis={"answer": "[2, 3]"}, derivation={"answer": "[3, 2]"},
+                        review={"verdict": "reject", "concerns": ["lacks justification"], "own_answer": "[2, 3]"},
+                        hyp_check=PASSED, der_check=PASSED, diversity_info={"pairs": [], "warnings": []},
+                        derivation_independence=INDEPENDENT, expected_models={})
+    assert record["review"] == {"verdict": "unclear", "concerns": ["lacks justification"],
+                                "model_verdict": "reject", "rule": "self_contradiction"}
+    assert record["status"] == "reproduced"  # the review never changes the status (Phase 1)
+    assert any("equivalent to its own" in d and "lacks justification" in d for d in record["dissent"])
+    assert not any("rejected a hypothesis that passed" in d for d in record["dissent"])
+    schemas.validate("verification_record", record)
