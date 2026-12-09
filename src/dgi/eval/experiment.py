@@ -40,9 +40,11 @@ from ..tasks import Task
 from .harness import baseline_arms
 from .metrics import Scorer, error_correlation, paired_comparison
 
-CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible", "E": "eligible_contributors"}
+CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible", "E": "eligible_contributors",
+                  "F": "paired_contributors"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
-MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short", "reproduced",
+MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
+            "contributor_readmitted", "reproduced",
             "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -69,7 +71,9 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
                      "verdict": r.record["review"]["verdict"], "roles": r.roles, "calls": r.model_calls,
                      "independent": ind.get("established"), "same_operator": "same operator" in ind.get("reasons", []),
                      "contributor_pool_short": selection.C_CONTRIBUTOR_POOL in
-                     r.record.get("role_assignment", {}).get("weakened", []) + r.record.get("unmet", [])})
+                     r.record.get("role_assignment", {}).get("weakened", []) + r.record.get("unmet", []),
+                     "contributor_readmitted": bool((fed.registry.workflow(r.workflow_id).assignment or {})
+                                                    .get("readmitted"))})
     fed.registry.verify_log()
 
     ran = [x for x in rows if x["ran"] and x["hypothesis_correct"] is not None]
@@ -81,6 +85,7 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "abstained": sum(1 for x in rows if x["correct"] is None),
         "insufficient": sum(1 for x in rows if not x["ran"]),
         "contributor_pool_short": sum(1 for x in rows if x["contributor_pool_short"]),
+        "contributor_readmitted": sum(1 for x in rows if x["contributor_readmitted"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
         "rescue_rate": _ratio(sum(1 for x in hyp_wrong if x["derivation_correct"]), len(hyp_wrong)),
         "error_phi": error_correlation([(not x["hypothesis_correct"], not x["derivation_correct"]) for x in ran
@@ -104,7 +109,7 @@ def _spread(values: list[float | int | None]) -> dict[str, Any]:
 
 
 def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
-                   configurations: tuple[str, ...] = ("A", "B", "C", "D", "E"),
+                   configurations: tuple[str, ...] = ("A", "B", "C", "D", "E", "F"),
                    progress: Callable[[str], None] | None = None,
                    providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
     """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``)."""
@@ -210,7 +215,7 @@ def _against(runs: list[dict[str, Any]], baseline: list[bool | None]) -> dict[st
     }
 
 
-PAIRS = (("B", "C"), ("C", "D"), ("D", "E"))
+PAIRS = (("B", "C"), ("C", "D"), ("D", "E"), ("D", "F"), ("E", "F"))
 HIGHER_IS_BETTER = {"accuracy": True, "wrong_accepted": False, "reproduced": True, "rescue_rate": True,
                     "reviewer_recall": True, "reviewer_false_rejections": False, "independent_pairs": True}
 
@@ -304,6 +309,7 @@ _LABELS = {
     "abstained": "Abstained",
     "insufficient": "Insufficient participants",
     "contributor_pool_short": "Too few eligible solvers (contributor threshold not applied)",
+    "contributor_readmitted": "Excluded solvers re-admitted to keep the minimum pool (F)",
     "reproduced": "Reproduced",
     "rescue_rate": "Rescue rate (derivation right when hypothesis wrong)",
     "error_phi": "Error correlation, hypothesis vs derivation (phi)",
@@ -364,6 +370,10 @@ def experiment_markdown(report: dict[str, Any]) -> str:
          "kind of task out of the hypothesis and derivation roles. Records build up during the run, so early "
          "workflows treat every node as a newcomer. If too few operators are eligible, the threshold is not "
          "applied and the workflow is labelled weaker."),
+        ("- Paired contributor eligibility (F, ADR 0001 §14.7) judges each node against its co-solvers on the "
+         "same tasks and excludes it only when an exact sign test shows it is the weaker solver. If too few "
+         "operators are left, the excluded nodes with the weakest evidence against them are re-admitted, and "
+         "the workflow is not labelled weaker."),
         "- Operator independence is *declared*: one person runs every operator here. Configuration C's "
         "independence is simulated, not real (ADR 0001 §7, §9.1).",
         ("- **Comparisons with the baselines are exploratory** when a configuration was chosen after seeing "

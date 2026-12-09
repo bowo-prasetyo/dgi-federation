@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from fractions import Fraction
+from math import comb
 from types import SimpleNamespace
 from typing import Any, Iterable
 
@@ -44,8 +46,9 @@ SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
 INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
-MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors")
-ELIGIBLE_MODES = ("eligible", "eligible_contributors")  # modes with reviewer eligibility
+MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors")
+ELIGIBLE_MODES = ("eligible", "eligible_contributors", "paired_contributors")  # modes with reviewer eligibility
+CONTRIBUTOR_MODES = ("eligible_contributors", "paired_contributors")  # modes with contributor eligibility
 INDEPENDENCE_LEVELS = ("default", "strict")
 POLICIES = ("wait", "run_weaker", "cancel")
 TASK_KINDS = ("math", "code", "general")
@@ -81,7 +84,10 @@ class SelectionConfig:
     * ``constrained`` (C): the draw with the §4.4 independence constraints;
     * ``eligible`` (D): C plus reviewer eligibility from performance records;
     * ``eligible_contributors`` (E): D plus contributor eligibility for the two solving
-      roles (ADR 0001 §14, Amendment 1).
+      roles (ADR 0001 §14, Amendment 1);
+    * ``paired_contributors`` (F): D plus the revised contributor rule of ADR 0001 §14.7:
+      a node is judged against its co-solvers on the same tasks, excluded only when
+      a sign test shows it is weaker, and re-admitted to keep the minimum pool.
     """
 
     mode: str = "constrained"
@@ -95,6 +101,8 @@ class SelectionConfig:
     contributor_min_contributions: int = 20
     contributor_min_right_permille: int = 300
     contributor_min_operators: int = 3
+    contributor_paired_min_discordant: int = 10
+    contributor_paired_max_p_permille: int = 50
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
 
     def __post_init__(self) -> None:
@@ -122,6 +130,11 @@ class SelectionConfig:
                 "min_contributions": self.contributor_min_contributions,
                 "min_right_permille": self.contributor_min_right_permille,
                 "min_operators": self.contributor_min_operators}
+        if self.mode == "paired_contributors":
+            req["paired_contributor_eligibility"] = {
+                "min_discordant": self.contributor_paired_min_discordant,
+                "max_p_permille": self.contributor_paired_max_p_permille,
+                "min_operators": self.contributor_min_operators}
         return req
 
 
@@ -137,7 +150,7 @@ def constraints_for(requirements: dict[str, Any]) -> list[str]:
             out += [C_ALL_OPERATORS, C_DER_INDEPENDENT]
     if mode in ELIGIBLE_MODES:
         out.append(C_REVIEWER_ELIGIBLE)
-    if mode == "eligible_contributors":
+    if mode in CONTRIBUTOR_MODES:
         out.append(C_CONTRIBUTOR_ELIGIBLE)
     return out
 
@@ -241,6 +254,73 @@ def contributor_pool_met(pool: list[dict[str, Any]], requirements: dict[str, Any
     return len(operators) >= requirements["contributor_eligibility"]["min_operators"]
 
 
+# Configuration F: the revised rule (ADR 0001 §14.7)
+
+def paired_record(entry: dict[str, Any], task_kind: str) -> tuple[int, int]:
+    """(won, lost): workflows where the node was right and its co-solver wrong, and the reverse.
+
+    Only workflows where both answers got a definitive objective result count
+    (:mod:`dgi.records`, ``pairing``). Both answers solve the same task, so task
+    difficulty cancels out: a run of hard tasks lowers every node's share of right
+    answers, but not its record against the node it was paired with.
+    """
+    rec = entry.get("pairing_records", {}).get(task_kind, {})
+    return rec.get("won", 0), rec.get("lost", 0)
+
+
+def sign_test_p(won: int, lost: int) -> Fraction:
+    """Exact one-sided sign test: the chance of ``won`` or fewer wins in ``won + lost``
+    even contests. Kept as an exact fraction, so every member computes the same result."""
+    n = won + lost
+    return Fraction(sum(comb(n, i) for i in range(won + 1)), 2 ** n)
+
+
+def paired_excluded(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    """Does the node's paired record show, on its own, that it is the weaker solver?
+
+    A published test, not a ranking: with at least ``min_discordant`` decided pairs,
+    the node is excluded when the one-sided sign test gives p <= ``max_p_permille``/1000.
+    Below ``min_discordant`` it is a newcomer: eligible for default workflows, not for
+    strict ones.
+    """
+    rules = requirements["paired_contributor_eligibility"]
+    won, lost = paired_record(entry, requirements["task_kind"])
+    if won + lost < rules["min_discordant"]:
+        return requirements["independence"] == "strict"
+    return sign_test_p(won, lost) * 1000 <= rules["max_p_permille"]
+
+
+def paired_eligible(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> tuple[set[str], list[str]]:
+    """The node ids eligible to solve, and those re-admitted to keep the minimum pool.
+
+    If fewer than ``min_operators`` operators have an eligible node, excluded nodes are
+    re-admitted (default independence only) in order of the weakest evidence against
+    them: the highest sign-test p first, then node id, until the minimum is met. Strict
+    workflows re-admit no one. If the minimum still cannot be met, the set falls short
+    and the caller reports ``contributor_pool``.
+    """
+    rules = requirements["paired_contributor_eligibility"]
+    kind = requirements["task_kind"]
+    capable = [e for e in pool if kind in e["capabilities"]]
+    eligible = {e["node_id"] for e in capable if not paired_excluded(e, requirements)}
+    readmitted: list[str] = []
+
+    def operators() -> int:
+        return len({e["operator_id"] for e in capable if e["node_id"] in eligible})
+
+    if operators() < rules["min_operators"] and requirements["independence"] == "default":
+        waiting = sorted((e for e in capable if e["node_id"] not in eligible),
+                         key=lambda e: (-sign_test_p(*paired_record(e, kind)), e["node_id"]))
+        for e in waiting:
+            if operators() >= rules["min_operators"]:
+                break
+            if e["operator_id"] in {x["operator_id"] for x in capable if x["node_id"] in eligible}:
+                continue  # its operator already counts: re-admitting it would not widen the draw
+            eligible.add(e["node_id"])
+            readmitted.append(e["node_id"])
+    return eligible, readmitted
+
+
 def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str],
                requirements: dict[str, Any]) -> list[str]:
     """Constraints a (possibly partial) assignment breaks, in the given order."""
@@ -266,7 +346,11 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
         elif c == C_REVIEWER_ELIGIBLE:
             bad = r is not None and not reviewer_eligible(r, requirements)
         elif c == C_CONTRIBUTOR_ELIGIBLE:
-            bad = any(e is not None and not contributor_eligible(e, requirements) for e in (h, d))
+            if requirements["mode"] == "paired_contributors":
+                # Set by _annotate: paired eligibility depends on the whole pool.
+                bad = any(e is not None and not e["solver_eligible"] for e in (h, d))
+            else:
+                bad = any(e is not None and not contributor_eligible(e, requirements) for e in (h, d))
         else:
             raise ValueError(f"unknown constraint {c!r}")
         if bad:
@@ -348,9 +432,12 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     """Compute the role assignment for a workflow. Pure and deterministic."""
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
-    by_id = {e["node_id"]: e for e in pool}
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
+    pool, readmitted = _annotate(pool, requirements)
+    if readmitted is not None:
+        result["readmitted"] = readmitted
+    by_id = {e["node_id"]: e for e in pool}
 
     if requirements["mode"] == "fixed":
         fixed_ids = requirements["fixed_roles"]
@@ -373,6 +460,18 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     return _finish(result, chosen, broken, requirements)
 
 
+def _annotate(pool: list[dict[str, Any]],
+              requirements: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str] | None]:
+    """Configuration F: mark each entry ``solver_eligible`` (a copy; the frozen pool is unchanged).
+
+    Returns the pool to search and the re-admitted node ids, or ``None`` for other modes.
+    """
+    if requirements["mode"] != "paired_contributors":
+        return pool, None
+    eligible, readmitted = paired_eligible(pool, requirements)
+    return [{**e, "solver_eligible": e["node_id"] in eligible} for e in pool], readmitted
+
+
 def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
                 requirements: dict[str, Any]) -> tuple[list[str], list[str]]:
     """The constraints to search with, and the pool-level constraints already broken.
@@ -380,8 +479,17 @@ def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
     When too few operators are eligible to solve, the contributor threshold is not
     applied to the few that are left: ``contributor_pool`` is reported as unmet, and
     under ``run_weaker`` the draw runs without the threshold and is labelled weaker.
+    Under F the pool is short only if re-admission (``paired_eligible``) cannot fill it.
     """
-    if C_CONTRIBUTOR_ELIGIBLE in constraints and not contributor_pool_met(pool, requirements):
+    if C_CONTRIBUTOR_ELIGIBLE not in constraints:
+        return constraints, []
+    if requirements["mode"] == "paired_contributors":
+        kind = requirements["task_kind"]
+        ops = {e["operator_id"] for e in pool if kind in e["capabilities"] and e["solver_eligible"]}
+        met = len(ops) >= requirements["paired_contributor_eligibility"]["min_operators"]
+    else:
+        met = contributor_pool_met(pool, requirements)
+    if not met:
         return [c for c in constraints if c != C_CONTRIBUTOR_ELIGIBLE], [C_CONTRIBUTOR_POOL]
     return constraints, []
 
@@ -408,6 +516,7 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     """
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
+    pool, _ = _annotate(pool, requirements)
     by_id = {e["node_id"]: e for e in pool}
     fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),

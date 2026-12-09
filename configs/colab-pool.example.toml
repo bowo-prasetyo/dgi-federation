@@ -63,6 +63,14 @@ reviewer_max_false_rejection_permille = 300
 contributor_min_contributions = 20
 contributor_min_right_permille = 300
 contributor_min_operators = 3
+# Mode "paired_contributors" (experiment configuration F, ADR 0001 §14.7): a node is
+# compared with its co-solvers on the same tasks, and excluded from hypothesis and
+# derivation once, over at least `contributor_paired_min_discordant` tasks where exactly
+# one of the two was right, a one-sided sign test gives p <= this permille. If fewer than
+# `contributor_min_operators` operators are left, the excluded nodes with the weakest
+# evidence against them are re-admitted (default workflows only).
+contributor_paired_min_discordant = 10
+contributor_paired_max_p_permille = 50
 
 [evaluation]
 baseline_node = "node-a"

@@ -152,7 +152,7 @@ For math-confirm that is 4,020 reviews. The current review prompt asks each revi
 A change to how roles are drawn changes no answer and no review, so it needs no models: replaying an earlier recording is enough. This runs on a CPU in about half an hour and uses no GPU quota.
 
 1. Create a **new** notebook. In the right-hand panel set **Accelerator** to **None** and turn **Internet** on.
-2. **Add Input** → **Your Work** → choose the notebook whose recording you want to replay, and add its output. For contributor eligibility (configuration E, [ADR 0001 §14](../decisions/0001-task-scoped-role-assignment.md#14-amendment-1-contributor-eligibility)) that is the reviews-only math-confirm run, whose output is `dgi-mathconfirm-reviews.zip`.
+2. **Add Input** → **Your Work** → choose the notebook whose recording you want to replay, and add its output. For contributor eligibility (configurations E and F, [ADR 0001 §14](../decisions/0001-task-scoped-role-assignment.md#14-amendment-1-contributor-eligibility)) that is the reviews-only math-confirm run, whose output is `dgi-mathconfirm-reviews.zip`.
 3. Paste this cell, then **Save Version → Save & Run All**.
 
 ```python
@@ -162,7 +162,7 @@ assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs
 SET = "math-confirm"
 RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
 BRANCH = "main"  # the code to replay with
-CONFIGURATIONS = "A,B,C,D,E"  # "" to skip the experiment and only score the reviews
+CONFIGURATIONS = "A,B,C,D,E,F"  # "" to skip the experiment and only score the reviews
 W = "/kaggle/working"
 CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
 OUT = f"{W}/replay-{RECORDING}"

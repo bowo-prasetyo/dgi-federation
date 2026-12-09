@@ -4,6 +4,7 @@ withdrawals, synthesis by anyone, and the A-D experiment."""
 import copy
 from collections import Counter
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -545,6 +546,168 @@ def test_eligible_contributors_mode_keeps_weak_solvers_out(pool_config, math_tas
     assert set(records) <= {"node-a", "node-b", "node-c", "node-d", "node-e", "node-f"}
 
 
+# ---------------------------------------------------------------------------
+# Paired contributor eligibility (configuration F, ADR 0001 §14.7)
+# ---------------------------------------------------------------------------
+
+PAIRED_RULES = {"min_discordant": 10, "max_p_permille": 50, "min_operators": 3}
+PAIRED = _req(mode="paired_contributors", reviewer_eligibility=ELIGIBLE["reviewer_eligibility"],
+              paired_contributor_eligibility=PAIRED_RULES)
+
+
+def _with_pairs(entry, won, lost, kind="math"):
+    entry = copy.deepcopy(entry)
+    entry["pairing_records"] = {kind: {"pairs": won + lost + 5, "won": won, "lost": lost}}
+    return entry
+
+
+def test_sign_test_is_exact():
+    assert selection.sign_test_p(0, 0) == 1
+    assert selection.sign_test_p(0, 5) == Fraction(1, 32)
+    assert selection.sign_test_p(2, 8) == Fraction(56, 1024)  # 5.5%: not yet below 5%
+    assert selection.sign_test_p(1, 9) == Fraction(11, 1024)
+
+
+@pytest.mark.parametrize("won, lost, default_out, strict_out", [
+    (0, 0, False, True),  # newcomer: eligible for default work only
+    (0, 9, False, True),  # 9 decided pairs: too few to judge
+    (2, 8, False, False),  # p = 5.5%: not shown to be weaker
+    (1, 9, True, True),  # p = 1.1%
+    (12, 28, True, True),  # p = 0.8%: a long record, not just a short losing streak
+    (8, 2, False, False),  # winning is never held against a node
+])
+def test_paired_exclusion_needs_a_significant_losing_record(won, lost, default_out, strict_out):
+    entry = _with_pairs(_entry("n", "op", "alpha"), won, lost)
+    assert selection.paired_excluded(entry, PAIRED) is default_out
+    assert selection.paired_excluded(entry, {**PAIRED, "independence": "strict"}) is strict_out
+
+
+def test_paired_records_are_per_kind_of_task():
+    entry = _with_pairs(_entry("n", "op", "alpha"), 0, 20, kind="code")
+    assert not selection.paired_excluded(entry, PAIRED)
+    assert selection.paired_excluded(entry, {**PAIRED, "task_kind": "code"})
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_paired_weak_solver_is_never_drawn_to_solve(seed):
+    pool = [_with_pairs(e, 1, 19) if e["node_id"] == "p5" else e for e in CONTRIB_POOL]
+    out = selection.draw(pool, f"sha256:{seed}", f"wf-{seed}", PAIRED)
+    a = {x["role"]: x["node_id"] for x in out["assignments"]}
+    assert out["outcome"] == "assigned" and out["readmitted"] == []
+    assert "p5" not in (a["hypothesis"], a["derivation"])
+
+
+def test_paired_rule_draws_as_d_when_no_one_is_excluded():
+    d_req = {k: v for k, v in PAIRED.items() if k != "paired_contributor_eligibility"} | {"mode": "eligible"}
+    pool = [_with_pairs(e, 3, 7) for e in CONTRIB_POOL]  # losing, but not significantly
+    for i in range(20):
+        f = selection.draw(pool, f"sha256:{i}", f"wf-{i}", PAIRED)["assignments"]
+        assert f == selection.draw(pool, f"sha256:{i}", f"wf-{i}", d_req)["assignments"]
+
+
+def test_floor_readmits_the_weakest_evidence_first_and_is_not_weaker():
+    """Three of five excluded: the one with the least evidence against it comes back."""
+    records = {"p1": (0, 20), "p2": (1, 12), "p3": (2, 18)}  # p: 1e-6, 0.17%, 0.02%
+    pool = [_with_pairs(e, *records[e["node_id"]]) if e["node_id"] in records else e for e in CONTRIB_POOL]
+    eligible, readmitted = selection.paired_eligible(pool, PAIRED)
+    assert readmitted == ["p2"] and eligible == {"p2", "p4", "p5"}
+    for i in range(20):
+        out = selection.draw(pool, f"sha256:{i}", f"wf-{i}", PAIRED)
+        a = {x["role"]: x["node_id"] for x in out["assignments"]}
+        assert out["outcome"] == "assigned" and not out["weakened"] and out["readmitted"] == ["p2"]
+        assert {a["hypothesis"], a["derivation"]} <= eligible
+
+
+def test_floor_counts_operators_and_skips_nodes_that_add_none():
+    pool = [_with_pairs(e, 0, 20) if e["node_id"] in ("p3", "p4", "p5") else e for e in CONTRIB_POOL]
+    pool.append(_with_pairs(_entry("p1b", "op-1", "alpha-2"), 0, 30))  # excluded, and op-1 already counts
+    eligible, readmitted = selection.paired_eligible(pool, PAIRED)
+    assert len(readmitted) == 1 and readmitted[0] in ("p3", "p4", "p5") and "p1b" not in eligible
+
+
+@pytest.mark.parametrize("policy, outcome", [("run_weaker", "assigned_weaker"), ("cancel", "insufficient")])
+def test_strict_workflows_are_never_filled_by_readmission(policy, outcome):
+    req = {**PAIRED, "independence": "strict", "insufficient_policy": policy}
+    pool = [_with_pairs(e, 5, 5) for e in CONTRIB_POOL[:2]]  # two operators with a record, three newcomers
+    pool += CONTRIB_POOL[2:]
+    eligible, readmitted = selection.paired_eligible(pool, req)
+    assert readmitted == [] and eligible == {"p1", "p2"}
+    out = selection.draw(pool, "sha256:s", "wf-1", req)
+    assert out["outcome"] == outcome
+    assert selection.C_CONTRIBUTOR_POOL in (out["weakened"] if outcome == "assigned_weaker" else out["unmet"])
+
+
+def test_paired_replacement_keeps_to_the_rule():
+    pool = [_with_pairs(e, 1, 19) if e["node_id"] == "p5" else e for e in CONTRIB_POOL]
+    for i in range(20):
+        first = selection.draw(pool, f"sha256:{i}", f"wf-{i}", PAIRED)
+        hyp = next(x for x in first["assignments"] if x["role"] == "hypothesis")
+        out = selection.replacement(pool, f"sha256:{i}", f"wf-{i}", PAIRED, first["assignments"],
+                                    "hypothesis", {hyp["operator_id"]})
+        new = next(x for x in out["assignments"] if x["role"] == "hypothesis")
+        assert new["node_id"] not in ("p5", hyp["node_id"])
+
+
+def test_registry_checks_paired_requirements(pool_config):
+    from dgi.registry import _check_requirements
+
+    _check_requirements(PAIRED)
+    for bad in ({k: v for k, v in PAIRED.items() if k != "paired_contributor_eligibility"},
+                {**PAIRED, "paired_contributor_eligibility": {**PAIRED_RULES, "max_p_permille": 1001}},
+                {**PAIRED, "paired_contributor_eligibility": {"min_discordant": 10}},
+                {**ELIGIBLE, "paired_contributor_eligibility": PAIRED_RULES}):
+        with pytest.raises(RegistryError, match="paired_contributor_eligibility"):
+            _check_requirements(bad)
+    req = replace(pool_config.selection, mode="paired_contributors").requirements("math")
+    assert req["paired_contributor_eligibility"] == {"min_discordant": 10, "max_p_permille": 50, "min_operators": 3}
+
+
+def test_pairing_records_count_only_definitive_pairs():
+    from dgi import records
+
+    def rec(h, d):
+        checks = [{"subject": "hypothesis", **h}, {"subject": "derivation", **d}]
+        return {"objective_checks": checks, "limitations": [], "review": {"verdict": "accept"}}
+
+    right, wrong, partial = ({"outcome": "passed", "complete": True}, {"outcome": "failed"},
+                             {"outcome": "passed", "complete": False})
+    table: dict = {}
+    holders = {"hypothesis": "a", "derivation": "b", "review": "c"}
+    for h, d in ((right, wrong), (right, wrong), (wrong, right), (right, right), (partial, wrong)):
+        records.apply_synthesis(table, task_kind="math", holders=holders, record=rec(h, d))
+    assert table["pairing"]["a"]["math"] == {"pairs": 4, "won": 2, "lost": 1}
+    assert table["pairing"]["b"]["math"] == {"pairs": 4, "won": 1, "lost": 2}
+
+
+def test_paired_contributors_mode_end_to_end(pool_config, math_tasks):
+    """On the mock pool: records build up, someone is excluded, the ledger replays."""
+    sel = replace(pool_config.selection, mode="paired_contributors", contributor_paired_min_discordant=6,
+                  contributor_paired_max_p_permille=100)
+    fed = build_federation(replace(pool_config, selection=sel), math_tasks)
+    req = sel.requirements("math")
+    excluded = 0
+    for t in math_tasks:
+        r = fed.workflow.run(t)
+        wf = fed.registry.workflow(r.workflow_id)
+        assert all("pairing_records" in e for e in wf.pool)
+        eligible, readmitted = selection.paired_eligible(wf.pool, req)
+        assert wf.assignment["readmitted"] == readmitted
+        if r.ran and selection.C_CONTRIBUTOR_POOL not in wf.weakened:
+            assert {r.roles["hypothesis"], r.roles["derivation"]} <= eligible
+        excluded += sum(1 for e in wf.pool if e["node_id"] not in eligible)
+    assert excluded > 0, "the mock pool's weak solvers should be excluded for part of the run"
+    fed.registry.verify_log()
+
+
+def test_other_modes_keep_their_pool_snapshot(pool_config, math_tasks):
+    """Ledgers written before F replay unchanged: only F's pool carries paired records."""
+    fed = build_federation(replace(pool_config, selection=replace(pool_config.selection, mode="eligible")),
+                           math_tasks[:3])
+    r = fed.workflow.run(math_tasks[0])
+    assert all("pairing_records" not in e for e in fed.registry.workflow(r.workflow_id).pool)
+    assert "readmitted" not in fed.registry.workflow(r.workflow_id).assignment
+
+
 def test_experiment_counts_workflows_short_of_eligible_solvers(pool_config, math_tasks):
     from dgi.eval.experiment import run_once
 
@@ -616,19 +779,19 @@ def test_config_rejects_bad_selection(tmp_path):
 
 def test_experiment_runs_all_configurations(pool_config, math_tasks):
     report = run_experiment(pool_config, math_tasks[:20], seeds=2)
-    assert set(report["configurations"]) == {"A", "B", "C", "D", "E"}
+    assert set(report["configurations"]) == {"A", "B", "C", "D", "E", "F"}
     assert report["configurations"]["A"]["runs"] == 1 and report["configurations"]["B"]["runs"] == 2
     c = report["configurations"]["C"]["measures"]
     assert c["same_operator_pairs"]["max"] == 0  # constraint holds in every run
     assert c["independent_pairs"]["min"] == 20  # the draw prefers an independent derivation contributor
     assert report["configurations"]["C"]["measures"]["wrong_accepted"]["runs"] == 2
-    assert set(report["paired"]) == {"B_vs_C", "C_vs_D", "D_vs_E"}
+    assert set(report["paired"]) == {"B_vs_C", "C_vs_D", "D_vs_E", "D_vs_F", "E_vs_F"}
     assert sum(report["paired"]["C_vs_D"]["accuracy"].values()) == 2
     # Paired: D sees the same beacon values as C, so it changes only who reviews.
     assert report["paired"]["C_vs_D"]["accuracy"]["equal"] == 2
     md = experiment_markdown(report)
     assert "Mock providers in use" in md and "declared" in md
-    assert "Solving roles per node" in md and "Too few eligible solvers" in md
+    assert "Solving roles per node" in md and "Too few eligible solvers" in md and "re-admitted" in md
     a_roles = report["configurations"]["A"]["solving_roles"]
     assert a_roles["node-a"]["hypothesis"] == 20 and a_roles["node-c"]["derivation"] == 20
 
