@@ -1,6 +1,6 @@
 # ADR 0001: Task-scoped role assignment
 
-- **Status:** Accepted (2026-12-07). Phase 1 implemented; see [§13](#13-phase-1-implementation-notes) for where the implementation refines this text.
+- **Status:** Accepted (2026-12-07). Phase 1 implemented; see [§13](#13-phase-1-implementation-notes) for where the implementation refines this text. [Amendment 1](#14-amendment-1-contributor-eligibility) (contributor eligibility) is **proposed**.
 - **Date:** 2026-12-07
 - **Spec sections:** §1.1, §1.3, §4.2–4.8, §5.7, §8.7–8.8, §9.5–9.8, §16, §21
 - **Supersedes:** the fixed one-node-per-role setup of the Phase 1 prototype (`PHASE1_DESIGN.md` §3)
@@ -279,3 +279,76 @@ Where the implementation refines the text above, and why. The design document ([
 5. **Unavailability claims.** The requester may record an assigned node as unavailable; Phase 1 cannot verify that claim, so a dishonest requester could use it to push the draw down the ranking. It cannot choose the replacement, which is the next operator in the ranking, and every such claim is in the ledger with the requester's signature.
 6. **`wait` does not retry.** A workflow under the `wait` policy is reported as `pending`; drawing again from a later pool is left to the requester registering a new workflow.
 7. **The review verdict changes no status.** Synthesis records it as dissent only, as before this ADR. Reviewer eligibility therefore changes who reviews, and the reviewer measures, but not accuracy. Whether the verdict should carry weight is a question for the real-model experiment.
+
+## 14. Amendment 1: contributor eligibility
+
+- **Status:** Proposed (2026-12-09). Not implemented. Nothing in §1–§13 changes until it is accepted.
+
+### 14.1 Context
+
+The real-pool runs measured all four configurations of §9.1 on the same recorded answers. On math-confirm (201 tasks, the confirmation run), the fixed configuration A beat checked best-of-3 with p = 0.0023 ([result](../results/a-vs-best-of-3.md)), while B, C and D trailed best-of-3 in every one of their 20 seeds. A gives the hypothesis to the strongest solver in the pool and the derivation to a model that often gets right what that solver gets wrong. The draw does neither: it hands the solving roles to any node that meets the independence constraints, whatever its record.
+
+The pool's models differ a lot as solvers. Their share of right first answers on math-confirm:
+
+| Model | Right first answers |
+|---|---|
+| qwen2.5:7b | 113 of 201 (56%) |
+| phi4-mini | 93 (46%) |
+| gemma3:4b | 75 (37%) |
+| llama3.1:8b | 65 (32%) |
+| granite3.3:2b | 40 (20%) |
+
+In run 3's constrained draw, granite3.3:2b proposed more hypotheses than any other node (59 of 201). phi4-mini proposed none and derived none: its lineage is declared `partial`, so it is never independent of anything, and the draw's preference for an independent derivation (§13 note 2) passes over it for both solving roles.
+
+§6.1 already keeps contribution records per node, role and kind of task, and §6.3 already makes eligibility a published threshold. Phase 1 applies thresholds only to reviewers (§13 note 3). The solving roles have records but no rule.
+
+### 14.2 Decision
+
+**Fixed roles are not adopted**, although configuration A did best. They let anyone predict who checks whom, which is what the draw exists to prevent (§11, first three rows), and A was chosen after its results were seen. Instead:
+
+1. **Contributor eligibility.** A node may be drawn for hypothesis or derivation on a kind of task only if its contribution record for that kind meets a published threshold: at least `min_contributions` contributions with a definitive objective result, of which at least `min_right_permille` passed. Hypothesis and derivation records are pooled, because both roles are an independent solution of the same task. It is a threshold, never a ranking: every node that meets it is in the draw with the same chance as before, and no "best" node is picked.
+2. **Newcomers**, as for reviewers (§6.3): a node with fewer than `min_contributions` such contributions is eligible for default workflows, so it can build a record, and not for `strict` ones.
+3. **Minimum pool.** If fewer than `min_contributor_operators` distinct operators are eligible for the solving roles of a workflow, the draw does not run over the few that are left: a draw over two nodes is a fixed assignment that anyone can predict. The protocol records `insufficientParticipants` with the unmet constraint `contributor_pool`, and the workflow follows its policy (§4.5). Under `run_weaker` it runs without the contributor threshold and is labelled weaker.
+4. **The draw is otherwise unchanged:** the same seed, ranking, independence constraints, preference for an independent derivation, reviewer eligibility and replacement rules.
+
+The rule's parameters are part of a workflow's requirements and recorded with every assignment, like the reviewer thresholds. They are changed through governance, never case by case.
+
+### 14.3 What it does not do
+
+- **It does not choose pairs for complementarity.** Some of A's gain comes from gemma3:4b being right on 19% of the tasks qwen2.5:7b got wrong, not from either model's own accuracy. Scoring pairs needs records per pair, which grow slowly and are easier to game than one node's record. It is an open question (§14.6), to be taken up only once this amendment has been measured.
+- **It does not give the review verdict weight.** That stays as in §13 note 7.
+- **It does not settle gaming.** A node can do well on tasks with an objective check and badly elsewhere. That is §6.2's problem for reviewers too, and the same answer applies: records per kind of task, and hidden calibration tasks (§10).
+
+### 14.4 The experiment
+
+A fifth configuration joins §9.1:
+
+| Configuration | Purpose |
+|---|---|
+| E. D plus contributor eligibility | the effect of excluding weak solvers from the solving roles |
+
+Phase 1 values, set before any run of E: `min_contributions = 20`, `min_right_permille = 300`, `min_contributor_operators = 3`. **These were chosen knowing the accuracies in §14.1**; on math-confirm they would exclude granite3.3:2b alone, once its record is long enough. Records build up during the run, as for D: each workflow's draw sees the records of the workflows before it, and early workflows treat every node as a newcomer.
+
+Two stages:
+
+1. **Exploratory: replay on recorded answers.** Run E on the math-confirm reviews-only recording (no GPU needed). Because the thresholds were set knowing these answers, this stage can only show whether E is worth confirming. It cannot confirm it.
+2. **Confirmation: new tasks.** A new task set from the same generator with a new seed, recorded once on Kaggle. Fixed before that run, and written into `docs/results/` before it starts: E is **kept** if, on the new tasks, (a) E's accuracy is above D's, seed by seed on the same beacon values, in at least 15 of 20 seeds, **and** (b) E is behind checked best-of-3 in at most 10 of its 20 seeds (B, C and D were behind in all 20 on math-confirm). Otherwise it is **not kept**, and the reasons are recorded.
+
+The thresholds are not retuned between the stages. If stage 1 suggests other values, they get a new configuration and a new confirmation on new tasks.
+
+### 14.5 Consequences
+
+**Positive**
+- The solving roles go to nodes with evidence that they can solve this kind of task, without a fixed assignment, a ranking or a privileged class.
+- It uses records the protocol already keeps (§6.1) and the threshold form already used for reviewers (§6.3).
+
+**Negative or costly**
+- Fewer eligible nodes make the draw more predictable. The minimum pool limits this, but in a small pool it can turn many workflows into `insufficientParticipants`.
+- A new node needs `min_contributions` default workflows before it can take part in strict ones.
+- A strong model that also runs as several operators gains more draws. That is §7's open problem, and the threshold does not make it worse or better.
+
+### 14.6 Open questions
+
+1. **Pair complementarity** (§14.3): whether and how the draw should prefer pairs that rescue each other's errors, without per-pair rankings.
+2. **Threshold values beyond Phase 1:** a fixed share suits one pool and one kind of task. Whether the threshold should be relative to a published baseline for the kind of task is left to the first multi-operator pool.
+
