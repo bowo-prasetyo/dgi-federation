@@ -70,7 +70,7 @@ if REVIEWS_ONLY:
     say(f"reviewing again the answers in {EARLIER}")
 
 # 2. Ollama and the five models (about 17 GB)
-sh("apt-get -qq install -y zstd > /dev/null; curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
+sh("apt-get -qq update > /dev/null && apt-get -qq install -y zstd > /dev/null && curl -fsSL https://ollama.com/install.sh | sh > /dev/null", check=True)
 os.environ["OLLAMA_CONTEXT_LENGTH"] = "8192"
 subprocess.Popen(["ollama", "serve"], stdout=open(f"{W}/ollama.log", "w"), stderr=subprocess.STDOUT)
 for _ in range(60):
