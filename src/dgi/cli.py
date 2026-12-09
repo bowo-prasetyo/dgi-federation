@@ -13,14 +13,17 @@ from .registry import LocalRegistry, RegistryError
 from .tasks import load_tasks
 
 
-def _replay(cfg, args):
-    """Replay providers if ``--replay`` was given, else None. Exits with a message on a bad cache."""
+def _replay(cfg, args, extra=None):
+    """Replay providers if ``--replay`` was given, else None. Exits with a message on a bad cache.
+
+    ``extra`` lists further recordings whose answers are served too (``--warm-up-replay``).
+    """
     if not getattr(args, "replay", None):
         return None
     from .replay import CacheMismatch, replay_providers
 
     try:
-        return replay_providers(cfg, Path(args.replay))
+        return replay_providers(cfg, Path(args.replay), extra_dirs=tuple(Path(d) for d in extra or ()))
     except (CacheMismatch, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -90,9 +93,13 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
     if bad or not configs:
         print(f"unknown configuration(s) {bad}; choose from {', '.join(CONFIGURATIONS)}", file=sys.stderr)
         return 2
+    warm = load_tasks(Path(args.warm_up_tasks)) if args.warm_up_tasks else None
+    if args.warm_up_replay and not (args.replay and warm):
+        print("--warm-up-replay needs --replay and --warm-up-tasks", file=sys.stderr)
+        return 2
     report = run_experiment(cfg, tasks, seeds=args.seeds, configurations=configs,
                             progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
-                            providers=_replay(cfg, args))
+                            providers=_replay(cfg, args, extra=args.warm_up_replay), warm_tasks=warm)
     md = experiment_markdown(report)
     if args.out:
         out = Path(args.out)
@@ -234,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
     p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F")
     p.add_argument("--out", help="directory for experiment.json and experiment.md")
+    p.add_argument("--warm-up-tasks", metavar="PATH",
+                   help="tasks every run works through first, unmeasured, so records start from them (ADR 0001 §14.7.6)")
+    p.add_argument("--warm-up-replay", metavar="CACHE_DIR", action="append",
+                   help="a recording of the warm-up tasks, served together with --replay (may be repeated)")
     _replay_flag(p)
     p.set_defaults(func=_cmd_experiment)
 

@@ -55,10 +55,23 @@ def _ratio(a: int, b: int) -> float | None:
 
 
 def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
-             providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
-    """One configuration, one seed: per-task rows and the run's measures."""
-    fed = build_federation(cfg, tasks, run_label=label, providers=providers)
+             providers: dict[str, ModelProvider] | None = None,
+             warm_tasks: list[Task] | None = None) -> dict[str, Any]:
+    """One configuration, one seed: per-task rows and the run's measures.
+
+    ``warm_tasks`` run first, in the same federation and under the same
+    configuration and seed, and are not measured: the nodes' performance and
+    pairing records they leave are what the measured tasks start from
+    (ADR 0001 §14.7.6).
+    """
+    warm_tasks = warm_tasks or []
+    clash = {t.task_id for t in warm_tasks} & {t.task_id for t in tasks}
+    if clash:
+        raise ValueError(f"warm-up tasks and measured tasks share ids: {sorted(clash)[:5]}")
+    fed = build_federation(cfg, warm_tasks + tasks, run_label=label, providers=providers)
     scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
+    for task in warm_tasks:
+        fed.workflow.run(task)
     rows = []
     for task in tasks:
         r = fed.workflow.run(task)
@@ -111,14 +124,20 @@ def _spread(values: list[float | int | None]) -> dict[str, Any]:
 def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
                    configurations: tuple[str, ...] = ("A", "B", "C", "D", "E", "F"),
                    progress: Callable[[str], None] | None = None,
-                   providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
-    """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``)."""
+                   providers: dict[str, ModelProvider] | None = None,
+                   warm_tasks: list[Task] | None = None) -> dict[str, Any]:
+    """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``).
+
+    ``warm_tasks`` run unmeasured before the measured tasks in every run (see ``run_once``).
+    """
     from ..replay import uses_replay
 
     if seeds < 1:
         raise ValueError("seeds must be at least 1")
     tasks = [t for t in tasks if t.kind != "code" or cfg.allow_code_execution]
-    out: dict[str, Any] = {"network_id": cfg.network_id, "tasks": len(tasks), "seeds": seeds,
+    warm_tasks = [t for t in (warm_tasks or []) if t.kind != "code" or cfg.allow_code_execution]
+    out: dict[str, Any] = {"network_id": cfg.network_id, "tasks": len(tasks), "warm_up_tasks": len(warm_tasks),
+                           "seeds": seeds,
                            "nodes": len(cfg.nodes), "operators": len({n.spec.operator_id for n in cfg.nodes}),
                            "uses_mock_provider": any(n.spec.model.provider == "mock" for n in cfg.nodes),
                            "answers_replayed": uses_replay(providers or {}),
@@ -138,7 +157,8 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
             if progress:
                 progress(f"{letter} ({mode}) seed {seed}")
             seeded = replace(sel, beacon_seed=f"{cfg.network_id}/experiment-seed-{seed}")
-            runs.append(run_once(replace(cfg, selection=seeded), tasks, label=label, providers=providers))
+            runs.append(run_once(replace(cfg, selection=seeded), tasks, label=label, providers=providers,
+                                 warm_tasks=warm_tasks))
         out["configurations"][letter] = {
             "mode": mode,
             "runs": len(runs),
@@ -342,6 +362,11 @@ def experiment_markdown(report: dict[str, Any]) -> str:
     lines += [f"{report['tasks']} tasks; pool of {report['nodes']} nodes under {report['operators']} declared "
               f"operators; {report['seeds']} seeds per randomised configuration (A is deterministic and runs once).",
               "Cells show the mean, and the range across seeds in brackets.", ""]
+    if report.get("warm_up_tasks"):
+        lines += [(f"**Records carried over.** Every run first worked through {report['warm_up_tasks']} warm-up "
+                   "tasks under the same configuration and seed, unmeasured, so the performance and pairing records "
+                   f"start from them (ADR 0001 §14.7.6). Only the {report['tasks']} tasks after them are measured, "
+                   "and the baselines use only those."), ""]
     letters = list(report["configurations"])
     header = "| Measure | " + " | ".join(f"{k} ({report['configurations'][k]['mode']})" for k in letters) + " |"
     lines += [header, "|---|" + "---|" * len(letters)]

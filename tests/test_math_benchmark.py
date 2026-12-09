@@ -204,3 +204,32 @@ def test_generator_reproduces_both_benchmarks(tmp_path):
                           "--exclude", "benchmarks/math-120.jsonl", "--exclude", "benchmarks/hard-60.jsonl",
                           "--id-prefix", "c", "--wider"], capture_output=True, text=True, check=True, cwd=ROOT)
     assert out.stdout == CONFIRM.read_text(encoding="utf-8")
+
+
+def test_generator_reproduces_the_second_confirmation_set():
+    """math-confirm2 comes from the options its header records (``--extra`` among them)."""
+    import subprocess
+    import sys
+
+    path = ROOT / "benchmarks" / "math-confirm2.jsonl"
+    out = subprocess.run([sys.executable, str(ROOT / "benchmarks" / "generate_math.py"), "--seed", "20261209",
+                          "--scale", "5/3", "--exclude", "benchmarks/math-120.jsonl",
+                          "--exclude", "benchmarks/hard-60.jsonl", "--exclude", "benchmarks/math-confirm.jsonl",
+                          "--exclude", "benchmarks/phase1-smoke.jsonl", "--id-prefix", "d", "--wider", "--extra"],
+                         capture_output=True, text=True, check=True, cwd=ROOT)
+    assert out.stdout == path.read_text(encoding="utf-8")
+
+
+def test_the_second_confirmation_set_repeats_no_prompt():
+    new = load_tasks(ROOT / "benchmarks" / "math-confirm2.jsonl")
+    assert len(new) == 201 and len({t.prompt for t in new}) == 201
+    for level in ("easy", "medium", "hard"):
+        assert sum(t.difficulty == level for t in new) == 67
+    for other in sorted((ROOT / "benchmarks").glob("*.jsonl")):
+        if other.name != "math-confirm2.jsonl":
+            assert not {t.prompt for t in new} & {t.prompt for t in load_tasks(other)}, other.name
+            assert not {t.task_id for t in new} & {t.task_id for t in load_tasks(other)}, other.name
+    for t in new:
+        assert check(t, t.reference["answer"], allow_code_execution=False).outcome == "passed", t.task_id
+        for d in t.mock["distractors"]:
+            assert check(t, d, allow_code_execution=False).outcome == "failed", (t.task_id, d)
