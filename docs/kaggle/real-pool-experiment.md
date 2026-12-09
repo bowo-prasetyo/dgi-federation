@@ -162,7 +162,7 @@ assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs
 SET = "math-confirm"
 RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
 BRANCH = "main"  # the code to replay with
-CONFIGURATIONS = "A,B,C,D,E"
+CONFIGURATIONS = "A,B,C,D,E"  # "" to skip the experiment and only score the reviews
 W = "/kaggle/working"
 CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
 OUT = f"{W}/replay-{RECORDING}"
@@ -180,12 +180,16 @@ sh(f"rm -rf /kaggle/temp/dgi-federation && git clone -q -b {BRANCH} https://gith
    "/kaggle/temp/dgi-federation && pip install -q -e /kaggle/temp/dgi-federation")
 os.chdir("/kaggle/temp/dgi-federation")
 sh(["git", "log", "--oneline", "-1"])
-sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", found[0], "--seeds", "20",
-    "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"])
-print(open(f"{OUT}/experiment/experiment.md").read())
+sh(["dgi", "reviews", "--config", CONFIG, "--tasks", TASKS, "--cache", found[0], "--out", f"{OUT}/reviews"])
+if CONFIGURATIONS:
+    sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", found[0], "--seeds", "20",
+        "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"])
+for report in (f"{OUT}/reviews/reviews.md", f"{OUT}/experiment/experiment.md"):
+    if os.path.exists(report):
+        print(open(report).read(), flush=True)
 ```
 
-The report is printed at the end of the log and saved under **Output** as `replay-…/experiment/experiment.md` and `experiment.json`.
+The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews are scored, which takes a few minutes.
 
 ## Continuing an unfinished recording
 

@@ -47,6 +47,8 @@ class Prompted(ModelProvider):
         self.calls["review"] += 1
         if self.style == "reject":
             return {"verdict": "reject", "concerns": ["lacks justification"]}
+        if self.style == "contradict":  # works the task out right, then rejects whatever it is shown
+            return {"verdict": "reject", "concerns": ["lacks justification"], "own_answer": task.reference["answer"]}
         right = hypothesis["answer"] == task.reference["answer"]
         return {"verdict": "accept" if right else "reject", "concerns": [] if right else ["wrong value"],
                 "own_answer": task.reference["answer"]}
@@ -112,3 +114,18 @@ def test_cli_record_with_answers_from_resumes(tmp_path, capsys):
         assert expected in capsys.readouterr().err
     assert main(["reviews", "--config", config, "--tasks", tasks, "--cache", new, "--out", str(tmp_path / "rv")]) == 0
     assert (tmp_path / "rv" / "reviews.md").exists() and "Discrimination" in capsys.readouterr().out
+
+
+def test_audit_scores_the_reviews_again_with_the_self_contradiction_rule(pool_config, math_tasks, tmp_path):
+    record(pool_config, math_tasks, tmp_path, providers=_providers(pool_config, style="contradict"))
+    audit = review_audit(pool_config, math_tasks, tmp_path)
+    raw, ruled = audit["totals"], audit["with_rule"]["totals"]
+    assert raw["right_rejected_share"] == 1.0 and raw["wrong_caught_share"] == 1.0
+    # Every rejection of a right answer contradicted the reviewer's own (right) answer; no wrong one did.
+    assert ruled["right_rejected_share"] == 0.0 and ruled["wrong_caught_share"] == 1.0
+    assert ruled["right_answers"]["unclear"] == raw["right_answers"]["reject"] > 0
+    changed = [r["changed_by_rule"] for r in audit["with_rule"]["reviewers"].values()]
+    assert sum(c["right"] for c in changed) == raw["right_answers"]["reject"] and sum(c["wrong"] for c in changed) == 0
+    md = render_review_audit(audit)
+    assert "## With the self-contradiction rule" in md
+    assert f"It changed {raw['right_answers']['reject']} rejections of right answers and 0 of wrong ones." in md

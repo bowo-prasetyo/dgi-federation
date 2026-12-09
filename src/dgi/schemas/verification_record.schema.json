@@ -34,7 +34,9 @@
       "required": ["verdict", "concerns"],
       "properties": {
         "verdict": {"enum": ["accept", "reject", "unclear"]},
-        "concerns": {"type": "array", "items": {"type": "string"}}
+        "concerns": {"type": "array", "items": {"type": "string"}},
+        "model_verdict": {"enum": ["accept", "reject", "unclear"], "description": "The reviewer's own verdict, before the protocol's rules."},
+        "rule": {"enum": ["self_contradiction", null], "description": "The rule that changed the verdict, if any."}
       }
     },
     "derivation_agrees": {"type": ["boolean", "null"]},

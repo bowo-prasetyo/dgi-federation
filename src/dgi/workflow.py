@@ -31,7 +31,9 @@ artifacts (:func:`reproduce_synthesis`). The central rules:
   status is "disputed" and no answer is accepted (spec §4.7). This is where an
   independent second model can catch what the check misses;
 * a role assignment that had to be weakened (``run_weaker``) caps the status:
-  never "reproduced" (ADR 0001 §4.5).
+  never "reproduced" (ADR 0001 §4.5);
+* a reviewer that rejects an answer equivalent to its own answer contradicts
+  itself: that rejection is recorded as "unclear" (:func:`effective_review`).
 """
 
 from __future__ import annotations
@@ -82,6 +84,28 @@ class WorkflowResult:
         return self.record["accepted_answer"]
 
 
+SELF_CONTRADICTION = "self_contradiction"
+
+
+def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str | None) -> dict[str, Any]:
+    """The verdict the protocol records, and the model's own verdict, with the rule that changed it, if any.
+
+    The review prompt asks the reviewer to work the task out before comparing
+    (``own_answer``). A rejection of an answer that is equivalent to the
+    reviewer's own answer contradicts itself: its concerns are about something
+    other than the result. Such a rejection is recorded as ``unclear``, never as
+    ``accept``. Equivalence is the same comparison synthesis uses for agreement
+    between hypothesis and derivation; it never looks at the reference answer.
+    When it cannot be determined, the verdict stands.
+    """
+    verdict = review.get("verdict", "unclear")
+    own = review.get("own_answer") or None
+    out = {"verdict": verdict, "model_verdict": verdict, "rule": None}
+    if verdict == "reject" and own is not None and answers_equivalent(task, own, hypothesis_answer) is True:
+        out.update(verdict="unclear", rule=SELF_CONTRADICTION)
+    return out
+
+
 def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, Any], review: dict[str, Any],
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
                derivation_independence: dict[str, Any], expected_models: dict[str, str],
@@ -130,7 +154,11 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         if agrees:
             limitations.append("hypothesis and derivation agree, but model agreement is not verification")
 
-    verdict = review.get("verdict", "unclear")
+    eff = effective_review(task, review, h)
+    verdict = eff["verdict"]
+    if eff["rule"] == SELF_CONTRADICTION:
+        dissent.append("adversarial reviewer rejected an answer equivalent to its own; recorded as 'unclear': "
+                       + "; ".join(review.get("concerns", [])[:3]))
     if verdict == "reject" and accepted_from == "hypothesis":
         dissent.append("adversarial reviewer rejected a hypothesis that passed the objective check: "
                        + "; ".join(review.get("concerns", [])[:3]))
@@ -168,7 +196,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
             {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
             {"subject": "derivation", **der_check.to_dict(), "complete": der_check.complete},
         ],
-        "review": {"verdict": verdict, "concerns": list(review.get("concerns", []))},
+        "review": {"verdict": verdict, "concerns": list(review.get("concerns", [])),
+                   "model_verdict": eff["model_verdict"], "rule": eff["rule"]},
         "derivation_agrees": agrees,
         "dissent": dissent,
         "diversity": {"pairs": diversity_info["pairs"]},
