@@ -147,6 +147,46 @@ For math-confirm that is 4,020 reviews. The current review prompt asks each revi
 
 **Replaying an earlier recording.** A recording replays only with the prompts it was recorded under. Runs 1–3 of [the A against best-of-3 record](../results/a-vs-best-of-3.md) were recorded with review prompt `dgi-prompts/1`; to replay them, check out a commit from before the change, such as `89e57df`. `dgi reviews` reads any recording.
 
+## Replaying a recording (no GPU)
+
+A change to how roles are drawn changes no answer and no review, so it needs no models: replaying an earlier recording is enough. This runs on a CPU in about half an hour and uses no GPU quota.
+
+1. Create a **new** notebook. In the right-hand panel set **Accelerator** to **None** and turn **Internet** on.
+2. **Add Input** → **Your Work** → choose the notebook whose recording you want to replay, and add its output. For contributor eligibility (configuration E, [ADR 0001 §14](../decisions/0001-task-scoped-role-assignment.md#14-amendment-1-contributor-eligibility)) that is the reviews-only math-confirm run, whose output is `dgi-mathconfirm-reviews.zip`.
+3. Paste this cell, then **Save Version → Save & Run All**.
+
+```python
+import glob, os, subprocess, sys
+assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs 3.11+"
+
+SET = "math-confirm"
+RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
+BRANCH = "main"  # the code to replay with
+CONFIGURATIONS = "A,B,C,D,E"
+W = "/kaggle/working"
+CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
+OUT = f"{W}/replay-{RECORDING}"
+
+def sh(cmd, check=True):
+    print("$ " + (cmd if isinstance(cmd, str) else " ".join(cmd)), flush=True)
+    if subprocess.run(cmd, shell=isinstance(cmd, str)).returncode and check:
+        raise SystemExit(f"failed: {cmd}")
+
+found = sorted(glob.glob(f"/kaggle/input/**/{RECORDING}", recursive=True))
+if not found:
+    raise SystemExit(f"attach the output that holds {RECORDING} as input")
+print(f"replaying {found[0]}", flush=True)
+sh(f"rm -rf /kaggle/temp/dgi-federation && git clone -q -b {BRANCH} https://github.com/bowo-prasetyo/dgi-federation.git "
+   "/kaggle/temp/dgi-federation && pip install -q -e /kaggle/temp/dgi-federation")
+os.chdir("/kaggle/temp/dgi-federation")
+sh(["git", "log", "--oneline", "-1"])
+sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", found[0], "--seeds", "20",
+    "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"])
+print(open(f"{OUT}/experiment/experiment.md").read())
+```
+
+The report is printed at the end of the log and saved under **Output** as `replay-…/experiment/experiment.md` and `experiment.json`.
+
 ## Continuing an unfinished recording
 
 If the log ends with `NOT FINISHED`, the answers recorded so far are in this version's output. To continue:

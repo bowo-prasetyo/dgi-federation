@@ -90,7 +90,9 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
     table = dict(raw.get("selection", {}))
     unknown = set(table) - {"mode", "independence", "insufficient_policy", "seed_delay", "beacon_seed",
                             "reviewer_min_reviews",
-                            "reviewer_max_missed_permille", "reviewer_max_false_rejection_permille"}
+                            "reviewer_max_missed_permille", "reviewer_max_false_rejection_permille",
+                            "contributor_min_contributions", "contributor_min_right_permille",
+                            "contributor_min_operators"}
     if unknown:
         raise ValueError(f"unknown [selection] keys: {', '.join(sorted(unknown))}")
     by_role: dict[str, list[str]] = {}

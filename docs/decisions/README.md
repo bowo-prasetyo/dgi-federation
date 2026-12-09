@@ -4,4 +4,4 @@ Each record states one design decision: the context, the decision, the alternati
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-task-scoped-role-assignment.md) | Task-scoped role assignment | Accepted; Phase 1 implemented. Amendment 1 (contributor eligibility) proposed |
+| [0001](0001-task-scoped-role-assignment.md) | Task-scoped role assignment | Accepted; Phase 1 implemented. Amendment 1 (contributor eligibility) proposed, implemented as experiment configuration E |

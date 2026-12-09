@@ -33,15 +33,17 @@ import statistics
 from dataclasses import replace
 from typing import Any, Callable
 
+from .. import selection
 from ..config import FederationConfig, build_federation
 from ..providers import ModelProvider
 from ..tasks import Task
 from .harness import baseline_arms
 from .metrics import Scorer, error_correlation, paired_comparison
 
-CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible"}
+CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible", "E": "eligible_contributors"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
-MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "reproduced", "rescue_rate",
+MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short", "reproduced",
+            "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
 
@@ -65,7 +67,9 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         rows.append({"task_id": task.task_id, "status": r.status, "ran": r.ran, "correct": correct,
                      "hypothesis_correct": hyp, "derivation_correct": der,
                      "verdict": r.record["review"]["verdict"], "roles": r.roles, "calls": r.model_calls,
-                     "independent": ind.get("established"), "same_operator": "same operator" in ind.get("reasons", [])})
+                     "independent": ind.get("established"), "same_operator": "same operator" in ind.get("reasons", []),
+                     "contributor_pool_short": selection.C_CONTRIBUTOR_POOL in
+                     r.record.get("role_assignment", {}).get("weakened", []) + r.record.get("unmet", [])})
     fed.registry.verify_log()
 
     ran = [x for x in rows if x["ran"] and x["hypothesis_correct"] is not None]
@@ -76,6 +80,7 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "wrong_accepted": sum(1 for x in rows if x["correct"] is False),
         "abstained": sum(1 for x in rows if x["correct"] is None),
         "insufficient": sum(1 for x in rows if not x["ran"]),
+        "contributor_pool_short": sum(1 for x in rows if x["contributor_pool_short"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
         "rescue_rate": _ratio(sum(1 for x in hyp_wrong if x["derivation_correct"]), len(hyp_wrong)),
         "error_phi": error_correlation([(not x["hypothesis_correct"], not x["derivation_correct"]) for x in ran
@@ -99,7 +104,7 @@ def _spread(values: list[float | int | None]) -> dict[str, Any]:
 
 
 def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
-                   configurations: tuple[str, ...] = ("A", "B", "C", "D"),
+                   configurations: tuple[str, ...] = ("A", "B", "C", "D", "E"),
                    progress: Callable[[str], None] | None = None,
                    providers: dict[str, ModelProvider] | None = None) -> dict[str, Any]:
     """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``)."""
@@ -134,11 +139,24 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
             "runs": len(runs),
             "measures": {m: _spread([r["measures"][m] for r in runs]) for m in MEASURES},
             "per_run": [{"label": r["label"], **r["measures"]} for r in runs],
+            "solving_roles": _solving_roles(runs),
             "vs_baselines": {arm: _against(runs, base["correct"][arm]) for arm in BASELINE_ARMS},
         }
     out["paired"] = {f"{a}_vs_{b}": _paired(out["configurations"][a], out["configurations"][b])
                      for a, b in PAIRS if a in out["configurations"] and b in out["configurations"]}
     return out
+
+
+def _solving_roles(runs: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Per node: hypotheses and derivations it held, mean over the runs."""
+    out: dict[str, dict[str, float]] = {}
+    for role in ("hypothesis", "derivation"):
+        for r in runs:
+            for x in r["rows"]:
+                node = x["roles"].get(role) if x["ran"] else None
+                if node:
+                    out.setdefault(node, {"hypothesis": 0.0, "derivation": 0.0})[role] += 1 / len(runs)
+    return {n: {k: round(v, 2) for k, v in c.items()} for n, c in sorted(out.items())}
 
 
 def baselines(cfg: FederationConfig, tasks: list[Task], *,
@@ -192,7 +210,7 @@ def _against(runs: list[dict[str, Any]], baseline: list[bool | None]) -> dict[st
     }
 
 
-PAIRS = (("B", "C"), ("C", "D"))
+PAIRS = (("B", "C"), ("C", "D"), ("D", "E"))
 HIGHER_IS_BETTER = {"accuracy": True, "wrong_accepted": False, "reproduced": True, "rescue_rate": True,
                     "reviewer_recall": True, "reviewer_false_rejections": False, "independent_pairs": True}
 
@@ -212,6 +230,23 @@ def _paired(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
                 worse += 1
         out[m] = {"second_better": better, "second_worse": worse, "equal": same}
     return out
+
+
+def _solving_roles_section(report: dict[str, Any]) -> list[str]:
+    confs = {k: c for k, c in report["configurations"].items() if c.get("solving_roles")}
+    if not confs:
+        return []
+    nodes = sorted({n for c in confs.values() for n in c["solving_roles"]})
+    lines = ["", "**Solving roles per node** (hypotheses / derivations; mean over seeds).", "",
+             "| Node | " + " | ".join(f"{k} ({c['mode']})" for k, c in confs.items()) + " |",
+             "|---|" + "---|" * len(confs)]
+    for n in nodes:
+        cells = []
+        for c in confs.values():
+            v = c["solving_roles"].get(n, {"hypothesis": 0, "derivation": 0})
+            cells.append(f"{v['hypothesis']:g} / {v['derivation']:g}")
+        lines.append(f"| {n} | " + " | ".join(cells) + " |")
+    return lines
 
 
 _ARM_LABELS = {"verified_best_of_3": "checked best-of-3", "single": "single answer"}
@@ -234,7 +269,7 @@ def _baseline_section(report: dict[str, Any]) -> list[str]:
                      f"{a['model_calls']} |")
     for arm in BASELINE_ARMS:
         lines += ["", (f"**Against {_ARM_LABELS[arm]}.** A runs once, so its row is one paired test. "
-                       "B–D show the mean over seeds (range in brackets), and in how many seeds the "
+                       "The others show the mean over seeds (range in brackets), and in how many seeds the "
                        "configuration was ahead, behind or tied."), "",
                   ("| Configuration | Only the configuration right | Only the baseline right | p | "
                    "Seeds ahead / behind / tied |"), "|---|---|---|---|---|"]
@@ -258,7 +293,7 @@ def _baseline_section(report: dict[str, Any]) -> list[str]:
                       + (", ".join(f"`{t}`" for t in r["only_configuration_tasks"]) or "none")
                       + "; only the baseline right on "
                       + (", ".join(f"`{t}`" for t in r["only_baseline_tasks"]) or "none") + "."]
-    lines += ["", (f"Out of {n} tasks. The seeds of B–D are draws over the same tasks and answers, not "
+    lines += ["", (f"Out of {n} tasks. The seeds of the randomised configurations are draws over the same tasks and answers, not "
                    "independent samples, so their p-values must not be counted or combined as separate tests.")]
     return lines
 
@@ -268,6 +303,7 @@ _LABELS = {
     "wrong_accepted": "Wrong but accepted",
     "abstained": "Abstained",
     "insufficient": "Insufficient participants",
+    "contributor_pool_short": "Too few eligible solvers (contributor threshold not applied)",
     "reproduced": "Reproduced",
     "rescue_rate": "Rescue rate (derivation right when hypothesis wrong)",
     "error_phi": "Error correlation, hypothesis vs derivation (phi)",
@@ -313,6 +349,7 @@ def experiment_markdown(report: dict[str, Any]) -> str:
                   "| Measure | Better | Worse | Equal |", "|---|---|---|---|"]
         for m, c in measures.items():
             lines.append(f"| {_LABELS[m]} | {c['second_better']} | {c['second_worse']} | {c['equal']} |")
+    lines += _solving_roles_section(report)
     lines += _baseline_section(report)
     for letter, reason in report["skipped"].items():
         lines += ["", f"Configuration {letter} skipped: {reason}"]
@@ -323,6 +360,10 @@ def experiment_markdown(report: dict[str, Any]) -> str:
         "- In Phase 1 synthesis the review verdict is recorded as dissent and never changes the status. "
         "Reviewer eligibility (D) changes who reviews; it changes accuracy only when no eligible reviewer "
         "exists for the drawn pair and the draw moves on to another pair.",
+        ("- Contributor eligibility (E, ADR 0001 §14) keeps nodes whose record shows they rarely solve this "
+         "kind of task out of the hypothesis and derivation roles. Records build up during the run, so early "
+         "workflows treat every node as a newcomer. If too few operators are eligible, the threshold is not "
+         "applied and the workflow is labelled weaker."),
         "- Operator independence is *declared*: one person runs every operator here. Configuration C's "
         "independence is simulated, not real (ADR 0001 §7, §9.1).",
         ("- **Comparisons with the baselines are exploratory** when a configuration was chosen after seeing "

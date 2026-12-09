@@ -642,6 +642,7 @@ class LocalRegistry:
 
     def _pool_snapshot(self) -> list[dict[str, Any]]:
         reviews = self.state.records.get("review", {})
+        contributions = self.state.records.get("contribution", {})
         return [{
             "node_id": rec.node_id,
             "operator_id": rec.operator_id,
@@ -651,6 +652,7 @@ class LocalRegistry:
             "infrastructure": list(rec.infrastructure),
             "capabilities": rec.declared_capabilities,
             "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
+            "contribution_records": json.loads(json.dumps(contributions.get(rec.node_id, {}))),
         } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if rec.status == "Active"]
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
@@ -855,7 +857,8 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
-    allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility"}
+    allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
+               "contributor_eligibility"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -867,8 +870,19 @@ def _check_requirements(req: Any) -> None:
     if "fixed_roles" in req and (not isinstance(req["fixed_roles"], dict)
                                  or set(req["fixed_roles"]) != set(selection.ROLES)):
         raise RegistryError("fixed_roles must name one node per role")
-    if (req["mode"] == "eligible") != ("reviewer_eligibility" in req):
-        raise RegistryError("reviewer_eligibility is required for, and only for, mode 'eligible'")
+    if (req["mode"] in selection.ELIGIBLE_MODES) != ("reviewer_eligibility" in req):
+        raise RegistryError("reviewer_eligibility is required for, and only for, modes "
+                            + " and ".join(repr(m) for m in selection.ELIGIBLE_MODES))
+    if (req["mode"] == "eligible_contributors") != ("contributor_eligibility" in req):
+        raise RegistryError("contributor_eligibility is required for, and only for, mode 'eligible_contributors'")
+    crules = req.get("contributor_eligibility")
+    if crules is not None and (not isinstance(crules, dict)
+                               or set(crules) != {"min_contributions", "min_right_permille", "min_operators"}
+                               or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                                          for v in crules.values())
+                               or crules["min_right_permille"] > 1000):
+        raise RegistryError("contributor_eligibility needs integers min_contributions, min_right_permille "
+                            "(permille: 0..1000) and min_operators")
     rules = req.get("reviewer_eligibility")
     if rules is not None and (set(rules) != {"min_reviews", "max_missed_permille", "max_false_rejection_permille"}
                               or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
