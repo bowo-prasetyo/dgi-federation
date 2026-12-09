@@ -109,7 +109,8 @@ def _fingerprint(fed: Federation) -> dict[str, Any]:
         "selection": [sel.mode, sel.independence, sel.insufficient_policy, sel.seed_delay, sel.beacon_seed,
                       sel.reviewer_min_reviews, sel.reviewer_max_missed_permille,
                       sel.reviewer_max_false_rejection_permille, sel.contributor_min_contributions,
-                      sel.contributor_min_right_permille, sel.contributor_min_operators],
+                      sel.contributor_min_right_permille, sel.contributor_min_operators,
+                      sel.contributor_paired_min_discordant, sel.contributor_paired_max_p_permille],
         "baseline_node": fed.baseline().node_id,
         # Provenance ids cover prompts, inference settings, software and dependencies, so rows
         # produced under a different setup are never mixed into one report.

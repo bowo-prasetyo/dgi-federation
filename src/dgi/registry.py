@@ -640,10 +640,10 @@ class LocalRegistry:
             })
         return grants, seq
 
-    def _pool_snapshot(self) -> list[dict[str, Any]]:
+    def _pool_snapshot(self, requirements: dict[str, Any]) -> list[dict[str, Any]]:
         reviews = self.state.records.get("review", {})
         contributions = self.state.records.get("contribution", {})
-        return [{
+        pool = [{
             "node_id": rec.node_id,
             "operator_id": rec.operator_id,
             "model": rec.model,
@@ -654,6 +654,13 @@ class LocalRegistry:
             "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
             "contribution_records": json.loads(json.dumps(contributions.get(rec.node_id, {}))),
         } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if rec.status == "Active"]
+        if requirements["mode"] == "paired_contributors":
+            # Only workflows that use them carry the paired records, so the pools (and
+            # hashes) of ledgers written before configuration F replay unchanged.
+            pairing = self.state.records.get("pairing", {})
+            for entry in pool:
+                entry["pairing_records"] = json.loads(json.dumps(pairing.get(entry["node_id"], {})))
+        return pool
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
         body = payload.get("body")
@@ -681,7 +688,7 @@ class LocalRegistry:
         if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_SEED_DELAY:
             raise RegistryError(f"seed_delay must be an integer in 1..{MAX_SEED_DELAY}")
         _check_requirements(body["requirements"])
-        pool = self._pool_snapshot()
+        pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
@@ -858,7 +865,7 @@ def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
-               "contributor_eligibility"}
+               "contributor_eligibility", "paired_contributor_eligibility"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -882,6 +889,17 @@ def _check_requirements(req: Any) -> None:
                                           for v in crules.values())
                                or crules["min_right_permille"] > 1000):
         raise RegistryError("contributor_eligibility needs integers min_contributions, min_right_permille "
+                            "(permille: 0..1000) and min_operators")
+    if (req["mode"] == "paired_contributors") != ("paired_contributor_eligibility" in req):
+        raise RegistryError("paired_contributor_eligibility is required for, and only for, "
+                            "mode 'paired_contributors'")
+    prules = req.get("paired_contributor_eligibility")
+    if prules is not None and (not isinstance(prules, dict)
+                               or set(prules) != {"min_discordant", "max_p_permille", "min_operators"}
+                               or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                                          for v in prules.values())
+                               or prules["max_p_permille"] > 1000):
+        raise RegistryError("paired_contributor_eligibility needs integers min_discordant, max_p_permille "
                             "(permille: 0..1000) and min_operators")
     rules = req.get("reviewer_eligibility")
     if rules is not None and (set(rules) != {"min_reviews", "max_missed_permille", "max_false_rejection_permille"}

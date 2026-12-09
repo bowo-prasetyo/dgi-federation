@@ -77,3 +77,49 @@ Fixed now, before stage 1's result is known, and not changed afterwards.
 ### Result
 
 *Not run yet.*
+
+## Configuration F: paired records (revision 1)
+
+[ADR 0001 §14.7](../decisions/0001-task-scoped-role-assignment.md#147-revision-1-paired-records-configuration-f) revises the rule after stage 1. E above is not changed or retuned; F is a new configuration, tested in the same two stages, and the entries above stand as written.
+
+### What F does
+
+F is D plus this rule for hypothesis and derivation:
+
+- **Paired record:** per node and kind of task, the workflows where both answers got a definitive check, and among them the ones the node *won* (right while its co-solver was wrong) and *lost* (the reverse). The comparison is on the same task, so a block of hard tasks does not count against anyone.
+- **Exclusion on evidence:** with at least 10 won-or-lost pairs, a node is excluded when an exact one-sided sign test gives p ≤ 5%. There is no fixed share to cross by chance. Below 10 it is a newcomer.
+- **Minimum pool by re-admission:** if fewer than 3 operators are left, the excluded nodes with the weakest evidence against them come back first, until there are 3. Such a workflow is not labelled weaker, and the report counts it under *Excluded solvers re-admitted*. Only if that cannot reach 3 (or in a `strict` workflow) does the workflow fall back to `contributor_pool`, as in E.
+
+| Parameter | Value |
+|---|---|
+| `contributor_paired_min_discordant` | 10 |
+| `contributor_paired_max_p_permille` | 50 |
+| `contributor_min_operators` | 3 (shared with E) |
+
+These values were set before any run of F, **knowing the models' accuracies on math-confirm and E's stage-1 result**. Implemented in `dgi.selection` (`paired_record`, `sign_test_p`, `paired_excluded`, `paired_eligible`) and `dgi.records` (`pairing`). The mode is `paired_contributors`. `dgi experiment` runs F by default, next to A–E, and compares it with D and with E seed by seed.
+
+### F stage 1: exploratory replay on math-confirm
+
+The same recording and cell as E's stage 1, with `CONFIGURATIONS = "A,B,C,D,E,F"` ([Kaggle page](../kaggle/real-pool-experiment.md#replaying-a-recording-no-gpu)). D and E are run again with the current code. Since [the self-contradiction rule](reviewer-prompt.md#follow-up-the-self-contradiction-rule) the recorded review verdicts differ, so reviewer eligibility, and with it D's and E's numbers, may differ from the table above. F is compared with the D and E of the same run.
+
+What would make F worth confirming, fixed now, before the replay: F's accuracy above D's in at least 15 of 20 seeds **and** behind checked best-of-3 in at most 10 of 20, the stage-2 rule applied to these answers. That is a reason to spend GPU time on stage 2, not a result.
+
+#### Result
+
+*Not run yet.*
+
+### F stage 2: confirmation on new tasks
+
+Fixed now, before F's stage 1 is known, and not changed afterwards. The rule is E's, applied to F:
+
+- **Tasks:** a new task set as described for E's stage 2, recorded once on Kaggle with the current prompts. If E is also tested on it, both results are reported, each against its own rule, and the report says that two configurations were tested on the same tasks.
+- **Analysis:** `dgi experiment` with configurations A–F, 20 seeds, on that recording, with the values above.
+- **F is kept** if both hold:
+  - (a) F's accuracy is above D's, seed by seed, in at least 15 of the 20 seeds (*F vs D, seed by seed*, Accuracy, Better ≥ 15);
+  - (b) F is behind checked best-of-3 in at most 10 of its 20 seeds (*Against checked best-of-3*, F's "Seeds ahead / behind / tied", behind ≤ 10).
+- Otherwise F is **not kept**, and the reasons are recorded.
+- **No retuning.**
+
+#### Result
+
+*Not run yet.*

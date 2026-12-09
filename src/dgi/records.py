@@ -20,6 +20,10 @@ REVIEW_FIELDS = ("reviews", "calibrated", "correct_rejections", "missed_errors",
                  "correct_accepts", "false_rejections", "unclear_on_right")
 CONTRIBUTION_FIELDS = ("contributions", "passed_complete_check", "passed_partial_check", "failed_check",
                        "no_check", "provider_errors")
+# Per node and kind of task, against the co-solver of the same workflow (ADR 0001 §14.7).
+# ``pairs``: both answers got a definitive result; ``won``: this node right, the other
+# wrong; ``lost``: the reverse.
+PAIRING_FIELDS = ("pairs", "won", "lost")
 
 
 def _bump(table: dict[str, Any], keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:
@@ -78,3 +82,8 @@ def apply_synthesis(records: dict[str, Any], *, task_kind: str, holders: dict[st
     for role in ("hypothesis", "derivation"):
         _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS,
               contribution_updates(checks[role], role in errors))
+    hyp, der = definitive(checks["hypothesis"]), definitive(checks["derivation"])
+    if hyp is not None and der is not None:
+        for me, mine, theirs in (("hypothesis", hyp, der), ("derivation", der, hyp)):
+            updates = ["pairs"] + (["won"] if mine and not theirs else ["lost"] if theirs and not mine else [])
+            _bump(records.setdefault("pairing", {}), (holders[me], task_kind), PAIRING_FIELDS, updates)

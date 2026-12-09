@@ -282,7 +282,7 @@ Where the implementation refines the text above, and why. The design document ([
 
 ## 14. Amendment 1: contributor eligibility
 
-- **Status:** Proposed (2026-12-09). Implemented only as experiment configuration E (mode `eligible_contributors`), for the test in §14.4; no default changes. Nothing in §1–§13 changes until it is accepted. Results: [contributor eligibility](../results/contributor-eligibility.md).
+- **Status:** Proposed (2026-12-09). Implemented only as experiment configurations E (mode `eligible_contributors`, §14.2–§14.4) and F (mode `paired_contributors`, the revision in §14.7), for the tests in §14.4 and §14.7.5; no default changes. Nothing in §1–§13 changes until one of them is accepted. Results: [contributor eligibility](../results/contributor-eligibility.md).
 
 ### 14.1 Context
 
@@ -352,3 +352,46 @@ The thresholds are not retuned between the stages. If stage 1 suggests other val
 1. **Pair complementarity** (§14.3): whether and how the draw should prefer pairs that rescue each other's errors, without per-pair rankings.
 2. **Threshold values beyond Phase 1:** a fixed share suits one pool and one kind of task. Whether the threshold should be relative to a published baseline for the kind of task is left to the first multi-operator pool.
 
+### 14.7 Revision 1: paired records (configuration F)
+
+- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation.
+
+#### 14.7.1 Why
+
+On the math-confirm replay ([result](../results/contributor-eligibility.md#stage-1-exploratory-replay-on-math-confirm)), E beat D in all 20 seeds but stayed behind checked best-of-3 in 16. Three likely causes were recorded there, and a fourth follows from the rule itself:
+
+1. **A fixed share sits too close to the models.** 30% lies between llama3.1:8b (32%) and granite3.3:2b (20%), so over 20–40 answers chance alone moves nodes across it.
+2. **The record follows the tasks, not the node.** math-confirm comes in category blocks, and a block of hard tasks lowers every node's share at once.
+3. **An excluded node stops building a record**, so whether it comes back depends on the others falling, not on its own work.
+4. **A short pool drops the rule entirely.** When fewer than three operators were eligible, E ran the workflow without any threshold (63 of 201 workflows on average), so for those workflows the rule kept no one out.
+
+#### 14.7.2 Decision
+
+F is D plus this rule for the hypothesis and derivation roles:
+
+1. **Paired record.** For each node and kind of task, the registry counts the workflows where both answers got a definitive objective result, and of those, the ones the node **won** (it was right, its co-solver wrong) and **lost** (the reverse). Both answers are to the same task, so a hard task counts against both or neither, and the order of tasks no longer matters (cause 2). The counts come from the synthesis records, like every other record (§6.1).
+2. **Excluded only on evidence.** With at least `min_discordant` won-or-lost pairs, a node is excluded when the one-sided exact sign test on them gives p ≤ `max_p_permille`/1000: it loses to its co-solvers more often than chance allows. There is no share to cross by luck (cause 1). Winning is never held against a node. The test is computed as an exact fraction, so every member gets the same result.
+3. **Newcomers**, as before: below `min_discordant` such pairs a node is eligible for default workflows, not for strict ones.
+4. **Minimum pool by re-admission.** If fewer than `min_operators` operators have an eligible node, excluded nodes are re-admitted in order of the weakest evidence against them (the highest p first, then node id), skipping nodes whose operator already counts, until the minimum is met. The draw then runs over that set and is **not** labelled weaker: every node in it is either eligible or the least clearly weak, and the draw still spans `min_operators` operators, which is what the minimum exists for (§14.2, item 3). Re-admitted nodes are listed in the role assignment (`readmitted`). Only when even re-admission cannot reach the minimum, or in a `strict` workflow, where re-admission is not used, does the workflow fall back to `contributor_pool` as in §14.2 (cause 4). A re-admitted node also builds its record again, which partly answers cause 3.
+5. **Otherwise as D**: the same seed, ranking, independence constraints, preference for an independent derivation, reviewer eligibility and replacement rules. It is still a threshold, not a ranking: every eligible node has the same chance in the draw, and no best node is picked.
+
+The paired records travel in the frozen pool only for workflows in this mode, so the pools of ledgers written before F, and their hashes, are unchanged.
+
+#### 14.7.3 What it does not do
+
+- **It does not judge pairs.** A node is compared with whichever co-solvers it drew, pooled. A node that happens to draw strong partners loses more often; the test only excludes it when the losses are clearly beyond chance. Choosing pairs for complementarity stays open (§14.6, item 1).
+- **It does not fix cause 3 fully.** A node excluded with strong evidence does not solve again unless the minimum pool needs it.
+- **It can exclude a node that is only somewhat weaker,** once its record is long enough. A long losing record means the node loses to its co-solvers in general, not just in a short streak.
+
+#### 14.7.4 Values
+
+Phase 1 values, set before any run of F: `min_discordant = 10`, `max_p_permille = 50` (a one-sided 5% test), and `min_operators = 3` as in E. **They were chosen knowing the math-confirm accuracies in §14.1 and E's replay.** They are conventional choices, not tuned to these answers. 5% is the usual one-sided level. With 10 decided pairs, a node that wins one of them is excluded (p = 1.1%) and a node that wins two is not yet (p = 5.5%). The minimum of 10 keeps a short losing streak, such as 0 wins in 5 (p = 3.1%), from excluding anyone.
+
+#### 14.7.5 The experiment
+
+Configuration F joins the experiment next to A–E, in the same two stages as §14.4:
+
+1. **Exploratory: replay** on the math-confirm reviews-only recording. Because the values were set knowing these answers, this stage can only show whether F is worth confirming.
+2. **Confirmation: new tasks.** F is **kept** if, on a new task set recorded once on Kaggle, (a) F's accuracy is above D's, seed by seed on the same beacon values, in at least 15 of 20 seeds, **and** (b) F is behind checked best-of-3 in at most 10 of its 20 seeds. Otherwise it is **not kept**. These are E's criteria, unchanged. If both E and F are tested on the same new tasks, each is judged on its own criteria, and the report says that two configurations were tested.
+
+No retuning between the stages. Other values would be yet another configuration.

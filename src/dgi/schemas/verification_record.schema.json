@@ -82,7 +82,7 @@
       "additionalProperties": false,
       "required": ["mode", "outcome", "weakened", "selection_protocol", "randomness_source", "withdrawals"],
       "properties": {
-        "mode": {"enum": ["fixed", "random", "constrained", "eligible", "eligible_contributors"]},
+        "mode": {"enum": ["fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors"]},
         "outcome": {"enum": ["assigned", "assigned_weaker"]},
         "weakened": {"type": "array", "items": {"type": "string"}},
         "selection_protocol": {"type": "string"},
