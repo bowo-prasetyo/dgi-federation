@@ -106,9 +106,48 @@ What would make F worth confirming, fixed now, before the replay: F's accuracy a
 
 #### Result
 
-*Not run yet.*
+Recorded 2026-12-09 from `288956c` (the merge that added F), on a CPU, with no model calls (Kaggle notebook `notebookb22267f70b`). Exploratory: the values were set knowing these answers.
 
-### F stage 2: confirmation on new tasks
+**F was more accurate than D in 19 of 20 seeds, but was behind checked best-of-3 in 13 of them.** Part (a) of the rule above is met and part (b), which allows at most 10, is not. By the rule fixed before the replay, this is **no reason to spend GPU time on stage 2 for F as configured**.
+
+| | A (fixed) | D (eligible) | E (eligible_contributors) | F (paired_contributors) | Checked best-of-3 |
+|---|---|---|---|---|---|
+| Accuracy, mean (range over seeds) | 64.7% | 51.9% (45.3–55.2) | 55.7% (49.3–63.2) | 56.4% (49.3–63.2) | 58.2% |
+| Abstained | 71 | 96.6 | 89.1 | 87.6 | 84 |
+| Wrong but accepted | 0 | 0 | 0 | 0 | 0 |
+| Reproduced | 58 | 39.6 (34–48) | 24.7 (2–51) | 34.2 (11–51) | - |
+| Run without the contributor rule (`contributor_pool`) | - | - | 54.7 (3–107) | 0 | - |
+| Excluded solvers re-admitted | - | - | - | 8.1 (0–64) | - |
+| Seeds ahead / behind / tied against checked best-of-3 | ahead (p = 0.0023) | 0 / 20 / 0 | 5 / 14 / 1 | 7 / 13 / 0 | - |
+| Seeds ahead / behind / tied against single answer | ahead (p < 0.001) | 0 / 20 / 0 | 6 / 13 / 1 | 10 / 9 / 1 | - |
+
+Seed by seed:
+- **F vs D:** accuracy better in **19**, worse in 1. Reproduced better in 9, worse in 11.
+- **F vs E:** accuracy better in 9, worse in 8, equal in 3. Reproduced better in **16**, worse in 3.
+
+Solving roles, as hypotheses / derivations (mean over seeds):
+
+| Node | Model | D | E | F |
+|---|---|---|---|---|
+| node-a | qwen2.5:7b | 46.7 / 43.3 | 62.2 / 60.1 | 64.8 / 58.5 |
+| node-b | llama3.1:8b | 52.5 / 57.6 | 45.3 / 47.9 | 41.0 / 50.7 |
+| node-c | gemma3:4b | 49.5 / 41.8 | 52.2 / 44.2 | 64.0 / 54.0 |
+| node-d | phi4-mini | 0 / 0 | 17.0 / 22.2 | 16.3 / 23.2 |
+| node-e | granite3.3:2b | 52.3 / 58.5 | 24.4 / 26.7 | 14.9 / 14.8 |
+
+D and E were run again in this replay. They differ slightly from E's stage 1 above (D 52.0% then, 51.9% now), because the [self-contradiction rule](reviewer-prompt.md#follow-up-the-self-contradiction-rule) changed the recorded review verdicts, and with them reviewer eligibility. F is compared with the D and E of this run, as fixed above.
+
+What the numbers show:
+- **The short-pool fallback is gone.** No F workflow ran without the rule, against 54.7 per seed for E. Re-admission was needed in 8.1 workflows on average.
+- **`reproduced` mostly recovered.** F reached 34.2 per seed against E's 24.7, close to D's 39.6, and was ahead of E in 16 of 20 seeds.
+- **granite3.3:2b solved least under F:** about 15 hypotheses and 15 derivations per seed, against 24 / 27 under E and 52 / 58 under D. qwen2.5:7b and gemma3:4b took most of the solving roles.
+- **Accuracy barely moved from E.** F was ahead of E in 9 seeds and behind in 8, so the two are not distinguished on accuracy. Against qwen2.5:7b's single answer F was ahead in 10 seeds and behind in 9, the first configuration that was not mostly behind. Against checked best-of-3 it was still mostly behind.
+
+Likely causes. These are not checked: the report does not give per-node records over time.
+- **Learning takes a large share of the run.** A node is judged only after 10 tasks where exactly one of the two answers was right, which takes roughly 25 of its own answers. With five nodes, that is about the first third of a 201-task run, during which every node solves as freely as under D. Each seed starts with empty records.
+- **A draw does not always give qwen2.5:7b the hypothesis.** Even with granite3.3:2b mostly out, the draw spreads the solving roles over four models. Checked best-of-3 always uses the strongest model, three times.
+
+Not tested here, and not to be tuned on these answers: other values, or starting the run with records carried over from an earlier one. Either would be a new test, fixed before it runs.: confirmation on new tasks
 
 Fixed now, before F's stage 1 is known, and not changed afterwards. The rule is E's, applied to F:
 
@@ -122,4 +161,4 @@ Fixed now, before F's stage 1 is known, and not changed afterwards. The rule is 
 
 #### Result
 
-*Not run yet.*
+*Not run.* F's stage 1 did not meet the bar for spending GPU time on it (see above).
