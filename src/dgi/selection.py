@@ -88,9 +88,10 @@ class SelectionConfig:
     * ``paired_contributors`` (F): D plus the revised contributor rule of ADR 0001 §14.7:
       a node is judged against its co-solvers on the same tasks, excluded only when
       a sign test shows it is weaker, and re-admitted to keep the minimum pool.
+      The default since ADR 0001 §14.8.
     """
 
-    mode: str = "constrained"
+    mode: str = "paired_contributors"  # the default since ADR 0001 §14.8
     independence: str = "default"
     insufficient_policy: str = "run_weaker"
     seed_delay: int = 1
