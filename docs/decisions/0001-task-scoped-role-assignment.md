@@ -398,7 +398,7 @@ No retuning between the stages. Other values would be yet another configuration.
 
 #### 14.7.6 Records carried over
 
-- **Status:** Proposed (2026-12-09), after F's exploratory replay. It changes how F is tested, not F's rule or values.
+- **Status:** Proposed (2026-12-09), after F's exploratory replay. It changes how F is tested, not F's rule or values. Tested 2026-12-09 on math-confirm2: F **met** both parts of §14.7.5 with records carried over (more accurate than D in 20 of 20 seeds, behind checked best-of-3 in 4), and failed part (b) without them (behind in 17). It stayed below the fixed assignment A ([result](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start)). Whether to adopt F is a separate decision; no default changes here.
 
 In F's exploratory replay every seed started with empty records. A node is judged only after 10 decided pairs, so for roughly the first third of the 201 tasks every node solved as freely as under D ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). A running federation does not start empty: its records come from the work it has already done (§6.1). Measuring F from empty records measures mostly its learning phase.
 

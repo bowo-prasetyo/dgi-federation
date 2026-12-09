@@ -188,4 +188,53 @@ What a pass would and would not show:
 
 ### Result
 
-*Not run yet.*
+Recorded 2026-12-09. **F is kept with records carried over: both parts of the rule are met.**
+
+- **Recording:** math-confirm2, recorded once on Kaggle (notebook `notebook9f164174c8`, output `dgi-mathconfirm2.zip`). That run also made the cold experiment below. Its prompts and settings match the warm-up recording: the replay checks this and would have stopped otherwise.
+- **Warm replay:** from `8801f57`, on a CPU with no model calls (notebook `notebookf11a266207`). The math-confirm reviews-only recording was the warm-up.
+
+| Rule (fixed before the run) | Needed | F, records carried over |
+|---|---|---|
+| (a) F more accurate than D, seed by seed | at least 15 of 20 | **20 of 20** |
+| (b) F behind checked best-of-3 | at most 10 of 20 | **4 of 20** (ahead in 15, tied in 1) |
+
+Measured tasks only (math-confirm2, 201 tasks). Checked best-of-3 of qwen2.5:7b: 54.7%; its single answer: 54.2%.
+
+| | A (fixed) | D (eligible) | E, warm | F, warm | F, cold |
+|---|---|---|---|---|---|
+| Accuracy, mean (range over seeds) | 59.2% | 45.5% (35.8–51.2) | 55.0% (45.3–59.7) | **56.5% (49.3–59.7)** | 50.2% (41.3–58.7) |
+| Abstained | 82 | 109.5 | 90.4 | 87.4 | 100.2 |
+| Wrong but accepted | 0 | 0 | 0 | 0 | 0 |
+| Reproduced | 51 | 34.6 | 28.5 (0–51) | 25.8 (0–53) | 24.6 (8–44) |
+| Hypothesis/derivation pairs established independent | 201 | 201 | 141.4 (0–201) | 112.1 (0–201) | 143.6 (84–201) |
+| Run without the contributor rule (`contributor_pool`) | - | - | 21.9 (0–122) | 0 | 0 |
+| Excluded solvers re-admitted | - | - | - | 117.6 (0–201) | 32.0 (0–100) |
+| Seeds ahead / behind / tied against checked best-of-3 | ahead (10 to 1, p = 0.012) | 0 / 20 / 0 | 14 / 6 / 0 | **15 / 4 / 1** | 3 / 17 / 0 |
+| Seeds ahead / behind / tied against single answer | ahead (10 to 0, p = 0.002) | 0 / 20 / 0 | 14 / 6 / 0 | 16 / 4 / 0 | 3 / 17 / 0 |
+
+"D", "A" and the warm columns come from the warm replay; A runs the same with or without the warm-up, since the fixed roles use no records. F vs E with records carried over: accuracy better in 11 seeds, worse in 4, equal in 5.
+
+Solving roles with records carried over, as hypotheses / derivations (mean over seeds):
+
+| Node | Model | D | E, warm | F, warm |
+|---|---|---|---|---|
+| node-a | qwen2.5:7b | 45.3 / 41.8 | 72.6 / 70.4 | 79.7 / 70.2 |
+| node-b | llama3.1:8b | 54.5 / 59.7 | 35.0 / 37.6 | 20.3 / 22.8 |
+| node-c | gemma3:4b | 47.4 / 44.7 | 57.9 / 57.5 | 59.4 / 51.8 |
+| node-d | phi4-mini | 0 / 0 | 29.8 / 29.8 | 36.8 / 52.1 |
+| node-e | granite3.3:2b | 53.9 / 55.0 | 5.7 / 5.8 | 4.9 / 4.2 |
+
+**The cold run** (no warm-up, made by the recording cell) is description only, as fixed above. The stage-2 rules applied to it:
+- E: more accurate than D in 14 of 20 seeds (needs 15), behind checked best-of-3 in 19 (allows 10). Neither part is met.
+- F: more accurate than D in 20 of 20 seeds, but behind checked best-of-3 in 17. Part (b) is not met.
+
+So F with empty records fails on new tasks just as in its exploratory replay, and passes with records carried over. The difference between the two runs is the warm-up.
+
+What it shows, and what it does not:
+- **Warm records are what made the difference.** The rule and values are the same in both runs. F's accuracy rose from 50.2% to 56.5% on average, and seeds behind checked best-of-3 fell from 17 to 4.
+- **F is still below A.** The fixed assignment (59.2%) is above F's mean and level with F's best seed. F matches or beats checked best-of-3 in most seeds, but it does not reach what fixed roles chosen by hand reach on this pool.
+- **E with records carried over would also have met the rule** (20 of 20 against D, behind in 6). Only F was set as the confirmation, so E's result is description only, and F and E are not clearly distinguished (F ahead in 11 seeds, behind in 4).
+- **The minimum pool held only by re-admission.** After the warm-up, F excluded nodes so often that 117.6 of 201 workflows per seed, and in some seeds all of them, needed an excluded node back to keep three operators. granite3.3:2b solved almost nothing (about 5 hypotheses and 4 derivations per seed), and llama3.1:8b much less than under D.
+- **Fewer answers were reproduced.** Reproduced fell to 25.8 per seed, against 34.6 for D. phi4-mini's lineage is declared only `partial` in the pool config, so it is never established as independent of another node (C gives it no solving roles for that reason). F gives phi4-mini more solving roles because it solves well, so its answers count as `supported`, not `reproduced`. In the seeds with 0 independent pairs, every workflow had phi4-mini as one of the two solvers.
+- **No answer was accepted wrongly,** in any configuration or seed.
+- **One pool, one benchmark.** Five small models on generated maths tasks, with operator independence declared only. Whether the same holds for other pools or kinds of task is not tested.
