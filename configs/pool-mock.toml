@@ -22,7 +22,7 @@ network_id = "dgi-local-pool-mock"
 deterministic_keys = true  # DEV ONLY
 
 [selection]
-mode = "constrained"           # fixed | random | constrained | eligible | eligible_contributors | paired_contributors
+mode = "paired_contributors"           # fixed | random | constrained | eligible | eligible_contributors | paired_contributors
 independence = "default"       # default | strict (all three operators distinct, derivation independent)
 insufficient_policy = "run_weaker"  # wait | run_weaker | cancel
 seed_delay = 1                 # seed = first beacon round at height >= h + seed_delay

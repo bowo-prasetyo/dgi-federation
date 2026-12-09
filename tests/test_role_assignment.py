@@ -750,14 +750,27 @@ def test_capability_change_on_a_registered_node_is_refused(pool_config, math_tas
 def test_config_modes(mock_config, pool_config):
     assert mock_config.selection.mode == "fixed"  # existing three-node configs keep their setup
     assert mock_config.selection.fixed_roles == {"hypothesis": "node-a", "derivation": "node-c", "review": "node-b"}
-    assert pool_config.selection.mode == "constrained"
+    assert pool_config.selection.mode == "paired_contributors"  # the default since ADR 0001 §14.8
     assert pool_config.selection.fixed_roles["derivation"] == "node-c"
     assert next(n for n in pool_config.nodes if n.spec.node_id == "node-f").spec.capabilities == ("math", "general")
 
 
+def test_a_pool_without_a_mode_uses_paired_contributors(tmp_path):
+    """ADR 0001 §14.8: F is the default; a three-node config with fixed roles stays fixed."""
+    assert selection.SelectionConfig().mode == "paired_contributors"
+    text = (ROOT / "configs" / "pool-mock.toml").read_text()
+    assert 'mode = "paired_contributors"' in text
+    p = tmp_path / "c.toml"
+    p.write_text(text.replace('mode = "paired_contributors"', "", 1))
+    cfg = load_config(p)
+    assert cfg.selection.mode == "paired_contributors"
+    assert cfg.selection.requirements("math")["paired_contributor_eligibility"] == {
+        "min_discordant": 10, "max_p_permille": 50, "min_operators": 3}
+
+
 def test_config_rejects_bad_selection(tmp_path):
     text = (ROOT / "configs" / "pool-mock.toml").read_text()
-    for bad, msg in ((text.replace('mode = "constrained"', 'mode = "vote"'), "mode"),
+    for bad, msg in ((text.replace('mode = "paired_contributors"', 'mode = "vote"'), "mode"),
                      (text.replace("seed_delay = 1", "seed_delay = 1\ncommittee = 3"), "unknown"),
                      (text.replace('capabilities = ["math", "general"]', 'capabilities = ["poetry"]'), "capabilities"),
                      (text.replace('role = "review"\n', ""), None)):

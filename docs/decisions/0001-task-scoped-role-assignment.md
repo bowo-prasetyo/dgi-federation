@@ -1,6 +1,6 @@
 # ADR 0001: Task-scoped role assignment
 
-- **Status:** Accepted (2026-12-07). Phase 1 implemented; see [§13](#13-phase-1-implementation-notes) for where the implementation refines this text. [Amendment 1](#14-amendment-1-contributor-eligibility) (contributor eligibility) is **proposed**.
+- **Status:** Accepted (2026-12-07). Phase 1 implemented; see [§13](#13-phase-1-implementation-notes) for where the implementation refines this text. [Amendment 1](#14-amendment-1-contributor-eligibility) (contributor eligibility) is **accepted** in its revised form, mode `paired_contributors` (configuration F), which is now the default ([§14.8](#148-adoption)).
 - **Date:** 2026-12-07
 - **Spec sections:** §1.1, §1.3, §4.2–4.8, §5.7, §8.7–8.8, §9.5–9.8, §16, §21
 - **Supersedes:** the fixed one-node-per-role setup of the Phase 1 prototype (`PHASE1_DESIGN.md` §3)
@@ -282,7 +282,7 @@ Where the implementation refines the text above, and why. The design document ([
 
 ## 14. Amendment 1: contributor eligibility
 
-- **Status:** Proposed (2026-12-09). Implemented only as experiment configurations E (mode `eligible_contributors`, §14.2–§14.4) and F (mode `paired_contributors`, the revision in §14.7), for the tests in §14.4 and §14.7.5; no default changes. Nothing in §1–§13 changes until one of them is accepted. Results: [contributor eligibility](../results/contributor-eligibility.md).
+- **Status:** **Accepted** (2026-12-09) in the revised form of §14.7, configuration F (mode `paired_contributors`), with the scope and conditions of §14.8. The first form, configuration E (mode `eligible_contributors`, §14.2–§14.4), is **not adopted** and stays an experiment configuration. §14.1–§14.6 record E's design and reasoning, which F revises. Results: [contributor eligibility](../results/contributor-eligibility.md).
 
 ### 14.1 Context
 
@@ -354,7 +354,7 @@ The thresholds are not retuned between the stages. If stage 1 suggests other val
 
 ### 14.7 Revision 1: paired records (configuration F)
 
-- **Status:** Proposed (2026-12-09), after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation. Its own exploratory replay met part (a) of §14.7.5 and not part (b), so stage 2 has not been run as planned ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). It is to be confirmed instead with records carried over (§14.7.6).
+- **Status:** Accepted (2026-12-09), see §14.8. Proposed after E's exploratory replay. E is not changed or retuned (§14.4): F is a new configuration with its own confirmation. Its own exploratory replay met part (a) of §14.7.5 and not part (b), so stage 2 has not been run as planned ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). It is to be confirmed instead with records carried over (§14.7.6).
 
 #### 14.7.1 Why
 
@@ -398,7 +398,7 @@ No retuning between the stages. Other values would be yet another configuration.
 
 #### 14.7.6 Records carried over
 
-- **Status:** Proposed (2026-12-09), after F's exploratory replay. It changes how F is tested, not F's rule or values. Tested 2026-12-09 on math-confirm2: F **met** both parts of §14.7.5 with records carried over (more accurate than D in 20 of 20 seeds, behind checked best-of-3 in 4), and failed part (b) without them (behind in 17). It stayed below the fixed assignment A ([result](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start)). Whether to adopt F is a separate decision; no default changes here.
+- **Status:** Proposed (2026-12-09), after F's exploratory replay. It changes how F is tested, not F's rule or values. Tested 2026-12-09 on math-confirm2: F **met** both parts of §14.7.5 with records carried over (more accurate than D in 20 of 20 seeds, behind checked best-of-3 in 4), and failed part (b) without them (behind in 17). It stayed below the fixed assignment A ([result](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start)). F was adopted on this result (§14.8).
 
 In F's exploratory replay every seed started with empty records. A node is judged only after 10 decided pairs, so for roughly the first third of the 201 tasks every node solved as freely as under D ([result](../results/contributor-eligibility.md#f-stage-1-exploratory-replay-on-math-confirm)). A running federation does not start empty: its records come from the work it has already done (§6.1). Measuring F from empty records measures mostly its learning phase.
 
@@ -407,3 +407,54 @@ The test therefore lets the records start from earlier work. Every run first wor
 The warm-up tasks must not be the measured ones. Their answers may be ones the rule was designed on, since they only build records. Both sets must have been recorded with the same prompts and settings (`dgi experiment --warm-up-tasks … --warm-up-replay …` refuses otherwise).
 
 The test and its criteria are fixed in the [results](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start) before any run. They are the criteria of §14.7.5, on new tasks.
+
+### 14.8 Adoption
+
+- **Status:** Accepted (2026-12-09).
+
+#### 14.8.1 Decision
+
+**Mode `paired_contributors` (configuration F, §14.7) is the default role assignment.** It is used for every workflow, unless a config sets another mode or is a three-node config with fixed roles (§13, `PHASE1_DESIGN.md` §3.1), which stays fixed as before.
+
+Why F, and why over the alternatives:
+- **Against D,** the ADR's design up to now (§6.3), **and C,** the former code default: F was more accurate than D in 19 of 20 seeds on math-confirm, and in 20 of 20 on math-confirm2 both with records carried over and without them. It was also more accurate than C on average in each of these runs. It never accepted a wrong answer, in any run or seed. A new federation with empty records is therefore no worse off under F than under D.
+- **With records carried over,** F also kept up with checked best-of-3 of the strongest model: ahead in 15 of 20 seeds, behind in 4. That met the rule fixed before the run (§14.7.6).
+- **E** is not adopted. F did at least as well. E dropped its threshold altogether whenever the pool ran short, in 131 of 201 workflows on math-confirm2 without records carried over.
+- **A** (fixed roles) did better than F on both new task sets, but it is not a candidate. Fixed roles are what this ADR replaced, because anyone can predict who will hold which role (§1, §3). A stays the reference for what a hand-picked assignment reaches on a pool.
+
+#### 14.8.2 Scope and conditions
+
+1. **Kinds of task with an objective check.** Pairing records count only workflows where both answers got a definitive objective result (§14.7.2). For other kinds of task no node is ever judged, every node stays a newcomer, and F works exactly as D. That is harmless, but it means F adds nothing there.
+2. **Strict workflows.** Under `independence = "strict"` F applies as §14.7.2 defines it: newcomers are not eligible, nothing is re-admitted, and a short pool falls back to `contributor_pool` (a weaker label, or `insufficientParticipants` under the wait or cancel policies). F never relaxes an independence constraint.
+3. **Independence cost in default workflows.** F narrows the solving pool to the stronger solvers. The draw's preference for an independent derivation contributor (§13, item 2) then finds none more often and falls back, so fewer outcomes can be `reproduced`. On math-confirm2 with records carried over, F reached `reproduced` 25.8 times per seed against D's 34.6, and established 112 of 201 pairs as independent against D's 201. Part of this comes from that pool: phi4-mini's lineage is declared only as partial, so it is never independent of anything (§4.4), and F gave it more solving roles because it solved well. The cost is accepted for default workflows. A requester who needs independence uses strict workflows.
+4. **Values as tested.** `contributor_paired_min_discordant = 10`, `contributor_paired_max_p_permille = 50` and `contributor_min_operators = 3` (§14.7.4). They change only after a new test on fresh tasks, fixed before it runs, like the one in §14.7.6. The reviewer-eligibility values (§6.3) are not part of this decision. The real-pool runs used `reviewer_min_reviews = 3` (the pool config), against a code default of 10.
+5. **Records come only from the federation's own ledger** (§14.8.3). They are never imported from another federation, a file or a replay.
+
+#### 14.8.3 Starting with records: calibration tasks
+
+A new federation, or a new kind of task, starts with empty records. F then works as it did in the runs without records carried over: better than D, but mostly behind checked best-of-3. To start warm, the federation works through **calibration tasks** before it takes live work:
+
+1. **Through the normal protocol.** Calibration tasks are registered, drawn, granted, answered, checked and synthesised like any other workflow, under the same configuration. The performance and pairing records they build are counted by the registry from the synthesis records (§6.1). They are in the ledger and replay like everything else. Nothing is copied in, and no record is marked as special. In Phase 1 this is `dgi run --state-dir DIR --tasks CALIBRATION` followed by live work on the same `DIR`. In replay, `dgi experiment --warm-up-tasks` does the same.
+2. **Objective checks.** Only tasks with a definitive objective check build pairing records, so a calibration set is made of such tasks, of the kinds the federation will take.
+3. **Unseen until run.** A published set could be memorised or looked up, and an operator who knew it could build a record its model has not earned. Calibration tasks are generated fresh, from a seed that is not announced, and published only after they have been run. Phase 1 has no hidden or separately managed task set (§6.2, §13 item 4), so this is not yet enforced, only stated.
+4. **Size.** The tested warm-up was 201 tasks for a pool of five nodes. A node is judged only after 10 decided pairs, which took roughly 25 of its own answers on math-confirm. A smaller set, or a larger pool per set, is untested.
+5. **Labelled.** The ledger shows calibration workflows as ordinary workflows. Reports and the network's own record name the calibration set used, so a reader can tell which records it built.
+
+#### 14.8.4 What this does not claim
+
+- **That F matches roles chosen by hand.** A was ahead of F's mean on both new task sets (59.2% against 56.5% on math-confirm2 with records carried over).
+- **That it holds beyond the setting tested:** five small models from five declared operators, one person running all of them, generated maths tasks. A larger pool, other kinds of task, and operators who are really independent are untested.
+- **That it is hard to game.** Pairing records compare answers checked objectively, so no node can make another node's answer wrong. But three routes are not examined: operators who run several nodes (§7), withdrawing from tasks a node expects to lose (withdrawals are counted in the public record, §5, but are not counted against the pairing record), and knowing calibration tasks in advance (§14.8.3, item 3).
+
+#### 14.8.5 Consequences
+
+- `SelectionConfig` and configs without a mode now use `paired_contributors`, and so do the example pool configs. Three-node configs with fixed roles are unchanged.
+- Ledgers written before this change replay unchanged. Pairing records travel in the frozen pool only for workflows in this mode (§14.7.2), and older workflows keep the requirements they were registered with.
+- `dgi eval` and `dgi run` on a pool config now run F. `dgi experiment` still sets each configuration's mode itself, so its results are unaffected.
+
+#### 14.8.6 Open questions
+
+1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question.
+2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen.
+3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself.
+4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2.

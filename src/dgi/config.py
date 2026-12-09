@@ -10,7 +10,8 @@ pre-ADR setup, kept as experiment configuration A). In every other mode the
 protocol draws the roles for each workflow. A config with no ``[selection]``
 table whose nodes declare exactly one hypothesis, one review and one
 synthesis/derivation node keeps the fixed setup, so existing configs behave as
-before.
+before. Any other config without a mode gets ``paired_contributors``, the default
+since ADR 0001 §14.8.
 """
 
 from __future__ import annotations
@@ -103,7 +104,7 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
                 raise ValueError(f"node {n.spec.node_id}: unknown role {n.spec.role!r}")
             by_role.setdefault(FIXED_ROLE_ALIASES[n.spec.role], []).append(n.spec.node_id)
     complete = sorted(by_role) == sorted(ROLES) and all(len(v) == 1 for v in by_role.values())
-    mode = table.pop("mode", "fixed" if complete and len(nodes) == 3 else "constrained")
+    mode = table.pop("mode", "fixed" if complete and len(nodes) == 3 else "paired_contributors")
     if mode == "fixed" and not complete:
         raise ValueError(f"selection mode 'fixed' needs exactly one node per role {ROLES}; got "
                          + ", ".join(f"{r}={v}" for r, v in sorted(by_role.items())))

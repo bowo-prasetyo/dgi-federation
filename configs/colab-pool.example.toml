@@ -45,7 +45,7 @@ network_id = "dgi-colab-pool"
 deterministic_keys = false
 
 [selection]
-mode = "constrained"
+mode = "paired_contributors"
 independence = "default"
 insufficient_policy = "run_weaker"
 seed_delay = 1
