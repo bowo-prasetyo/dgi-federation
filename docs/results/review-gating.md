@@ -95,4 +95,29 @@ Configuration A's own triple (qwen2.5:7b proposes, gemma3:4b derives, llama3.1:8
 
 ### After the result: the independence filter
 
-Added 2026-12-10, after the results above, and not part of the test. Synthesis gives *agreed* only to a hypothesis/derivation pair established as independent ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §6), which the test did not apply. `dgi gating` now also reports, as description, the same rules and the two comparisons over the triples whose pair passes that gate, judged from the declared node records in the config: section *Pairs established as independent* in its report, `independent_pairs` in its JSON. The rule fixed above and the decision it gave are unchanged. Neither recording has been replayed with it yet.
+Added 2026-12-10, after the results above, and not part of the test. Synthesis gives *agreed* only to a hypothesis/derivation pair established as independent ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §6), which the test did not apply. `dgi gating` now also reports, as description, the same rules and the two comparisons over the triples whose pair passes that gate, judged from the declared node records in the config: section *Pairs established as independent* in its report, `independent_pairs` in its JSON. The rule fixed above and the decision it gave are unchanged.
+
+Both recordings were replayed with it on 2026-12-10 from main at `829eb33`, on a CPU with no model calls: math-confirm in notebook `notebookcb009f020b`, math-confirm2 in notebook `notebook1eb899c667`. The comparisons over every triple came out exactly as in the results above, so the change left the test alone.
+
+**Which pairs pass.** 6 of the 10 pairs of nodes. The four that do not are every pair with phi4-mini (`node-d`), and the only reason given is "lineage not fully declared": its lineage is declared `partial` in `configs/colab-pool.example.toml`. No pair was excluded for a shared operator, family or ancestry.
+
+| | math-confirm2 (confirmation set) | | math-confirm (exploratory) | |
+|---|---|---|---|---|
+| | Every triple | Independent pairs only | Every triple | Independent pairs only |
+| Hypotheses scored | 11,376 | 6,723 | 11,472 | 6,804 |
+| Agree: precision | 92.8% | 92.8% | 93.5% | 94.6% |
+| Agree, reviewer did not reject: precision | 95.1% | 95.0% | 95.8% | 96.5% |
+| Agree, reviewer did not reject: accepted | 2,228 | 1,205 | 2,673 | 1,416 |
+| The same, as a share of every triple | 19.6% | 10.6% | 23.3% | 12.3% |
+| Comparison 1 (agree − reviewer accepts) | +42.1 (lower bound +36.6) | +43.4 (+37.3) | +36.5 (+31.7) | +39.1 (+34.0) |
+| Comparison 2 (did not reject − agree) | +2.4 (+1.1), right kept 89.0% | +2.2 (+0.9), right kept 87.1% | +2.3 (+1.2), right kept 92.6% | +1.9 (+0.7), right kept 92.6% |
+
+Precision within the independent pairs; "as a share of every triple" divides the accepted answers by all hypotheses scored, so the two columns can be compared.
+
+What it shows:
+
+- **Both comparisons also hold over the independent pairs only**, on both recordings.
+- **The filter adds little or no precision on these tasks.** On math-confirm2 it changed nothing (92.8% either way; 95.0% against 95.1% with the review lowering); on math-confirm it added about one point.
+- **It halves what is accepted.** With the review lowering, the rule as built accepts 10.6% of the hypotheses on math-confirm2 instead of 19.6%, because the four excluded pairs are 40% of the triples.
+- **The exclusion here comes from a declaration, not from evidence.** Every excluded pair is excluded because phi4-mini's lineage is not fully declared, and its agreements were about as reliable as the others'. That is the gate working as specified (unknown lineage is never assumed independent, spec §4.4), and the remedy is a full lineage declaration, not a weaker gate (ADR 0001 §14.8.6, item 3). The same declaration costs configuration F independent pairs.
+- **The usual limits apply.** Maths tasks with the check hidden, five small models, and an independence judged from declared records only.
