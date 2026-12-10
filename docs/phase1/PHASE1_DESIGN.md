@@ -82,12 +82,20 @@ Each artifact is signed only by the node that produced it. A signature means "th
 | passed | not passed | `supported` | hypothesis |
 | failed | passed | `refuted` | derivation (flagged as not reviewed) |
 | failed | not passed | `refuted` | none |
-| no objective check | answers agree | `inconclusive` | none |
+| no objective check | answers agree, nodes established as independent, review verdict not `reject` | `agreed` | hypothesis |
+| no objective check | answers agree, nodes established as independent, review verdict `reject` | `disputed` | none |
+| no objective check | answers agree, independence **not** established | `inconclusive` | none |
 | no objective check | answers differ | `disputed` | none |
+| check skipped or could not decide | answers agree, or cannot be compared | `inconclusive` | none |
+| check skipped or could not decide | answers differ | `disputed` | none |
+
+"No objective check" means the task has none (verifier type `none`, outcome `not_applicable`). A check that was skipped by configuration or could not evaluate an answer is not that case, and keeps the Phase 1 rule. "Review verdict" is the verdict after the self-contradiction rule: a rejection of an answer equivalent to the reviewer's own answer is recorded as `unclear` ([reviewer prompt](../results/reviewer-prompt.md)). A weakened role assignment (ADR 0001 §4.5) caps the status below `reproduced` and, without a check, below `agreed`: agreement is then `inconclusive`.
 
 Rules that always hold:
 
-- **Model agreement never yields `supported`** (spec §1.3 "no consensus-as-truth"). Agreement without an objective check gives `inconclusive`, with that limitation stated.
+- **Model agreement never yields `supported`** (spec §1.3 "no consensus-as-truth"). Agreement without an objective check gives at most `agreed`, with the limitation "model agreement is not verification" stated.
+- **`agreed` is a signal, never proof** ([ADR 0002](../decisions/0002-what-the-review-is-for.md) Part B). It sits below `supported`, which stays reserved for answers that passed a check. It is given only where the task has no objective check, the derivation's answer is equivalent to the hypothesis (the comparison used everywhere in synthesis), the two nodes are established as independent by the same gate as `reproduced`, and the reviewer did not reject. The hypothesis's answer is accepted for that status. Like `reproduced`, it relies on declared operator independence, and the record says so.
+- **The review can only lower, and only where there is no check.** A reviewer's rejection turns an agreed answer into `disputed`. A reviewer's acceptance never raises a status. Where the task has a check, the verdict never changes the status or the accepted answer (ADR 0002 Part A); it is scored against the check and kept as dissent.
 - **`reproduced` means independently reproduced** (spec §4.3, §4.4). It requires the hypothesis node and the derivation node to be *established* as independent from their registered records: different operators, different model families, no shared known ancestry, and fully declared lineage on both sides. Otherwise the status is `supported` and the reasons are listed. The verified answer is still accepted; only the strength of the claim changes. This is a yes/no gate with stated reasons, not a score (spec §4.6). Shared hosting or a shared provider is recorded but does not block it, because it is an availability risk rather than evidence of shared reasoning.
 - Reviewer disagreement with the objective result is kept in `dissent`. It is never discarded.
 - Partial-coverage checks (visible tests) are disclosed in `limitations`.
@@ -191,7 +199,7 @@ docs/results/       each tested question, with its rule fixed before the run and
 
 Where the Phase 1 question stands, what it rests on and what is open: [PHASE1_RESULTS.md](PHASE1_RESULTS.md). Done so far: a real five-model pool recorded and replayed (`dgi record`, `--replay`), fixed roles confirmed against checked best-of-3 on maths, the review prompt and the self-contradiction rule, and configuration F adopted as the default (ADR 0001 §14.8).
 
-1. **Build the *agreed* status** for tasks without a check ([ADR 0002](../decisions/0002-what-the-review-is-for.md) Part B, accepted after the [replay test](../results/review-gating.md#results)): an answer reproduced by an independent derivation, unless the reviewer rejects it.
+1. ~~**Build the *agreed* status**~~ **Done.** Synthesis records `agreed` for tasks without a check ([ADR 0002](../decisions/0002-what-the-review-is-for.md) Part B, accepted after the [replay test](../results/review-gating.md#results)): an answer reproduced by a derivation node established as independent, unless the reviewer rejects it (§4). Eval reports count accepted answers per status, and the experiment reports `agreed` and `agreed_wrong` apart. Not yet measured on the real pool: every recorded benchmark task has a check.
 2. **Put the code verifier inside a container sandbox** before running untrusted models on code.
 3. **Run the pool on other kinds of task:** hard-60's code and partial-check tracks, where "verified" and "correct" can differ.
 4. **Write the ADR 0001 wording into spec v0.4**, with the results above.

@@ -50,7 +50,7 @@ These are described, not confirmed:
 
 | Item | State | Where |
 |---|---|---|
-| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Decided. Where the check is complete, the review calibrates reviewer records and never changes a status. Without a check, agreement between two models is the signal (about 93% precise with the check hidden, against about 51–57% for the review alone), and the review can only lower (+2 points). The *agreed* status is not built yet. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
+| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Decided. Where the check is complete, the review calibrates reviewer records and never changes a status. Without a check, agreement between two models is the signal (about 93% precise with the check hidden, against about 51–57% for the review alone), and the review can only lower (+2 points). Synthesis records it as the *agreed* status (design §4); not yet run on tasks that really have no check. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
 | **Other kinds of task.** Code, and checks that are only partial. | Not run on the real pool. Needs the code checker sandboxed first. | design §9 items 1, 3 |
 | **Code checker sandbox** | Open: a subprocess with resource limits, not a security sandbox. | design §9 item 3 |
 | **Spec v0.4** | ADR 0001 proposes wording; nothing is written into the spec yet. | design §9 item 2 |

@@ -44,7 +44,7 @@ CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligibl
                   "F": "paired_contributors"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
-            "contributor_readmitted", "reproduced",
+            "contributor_readmitted", "reproduced", "agreed", "agreed_wrong",
             "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -100,6 +100,10 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "contributor_pool_short": sum(1 for x in rows if x["contributor_pool_short"]),
         "contributor_readmitted": sum(1 for x in rows if x["contributor_readmitted"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
+        # Accepted on agreement alone, where the task has no check (ADR 0002 Part B). Also counted in
+        # accuracy and wrong_accepted; shown apart because no check stands behind them.
+        "agreed": sum(1 for x in rows if x["status"] == "agreed"),
+        "agreed_wrong": sum(1 for x in rows if x["status"] == "agreed" and x["correct"] is False),
         "rescue_rate": _ratio(sum(1 for x in hyp_wrong if x["derivation_correct"]), len(hyp_wrong)),
         "error_phi": error_correlation([(not x["hypothesis_correct"], not x["derivation_correct"]) for x in ran
                                         if x["derivation_correct"] is not None]),
@@ -331,6 +335,8 @@ _LABELS = {
     "contributor_pool_short": "Too few eligible solvers (contributor threshold not applied)",
     "contributor_readmitted": "Excluded solvers re-admitted to keep the minimum pool (F)",
     "reproduced": "Reproduced",
+    "agreed": "Agreed (no check; accepted on independent agreement)",
+    "agreed_wrong": "Agreed but wrong",
     "rescue_rate": "Rescue rate (derivation right when hypothesis wrong)",
     "error_phi": "Error correlation, hypothesis vs derivation (phi)",
     "reviewer_recall": "Reviewer caught a wrong hypothesis",

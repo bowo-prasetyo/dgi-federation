@@ -141,6 +141,14 @@ def to_markdown(report: dict[str, Any]) -> str:
                       "model helps. A harder benchmark is needed for that.", ""]
     lines += ["## Federation status counts", ""]
     lines += [f"- {k}: {v}" for k, v in report["federation_status_counts"].items()]
+    accepted = report.get("federation_accepted_by_status")
+    if accepted:
+        lines += ["", ("Accepted answers by status. *agreed* answers have no objective check behind them: they "
+                       "were accepted because an independent derivation reproduced them (ADR 0002 Part B), which "
+                       "is a signal, not proof."), "",
+                  "| Status | Accepted | Right | Wrong | Unscored |", "|---|---|---|---|---|"]
+        lines += [f"| {k} | {c['accepted']} | {c['right']} | {c['wrong']} | {c['unscored']} |"
+                  for k, c in accepted.items()]
     lines += ["", "## Reviewer behaviour", ""]
     lines += [f"- {k}: {v}" for k, v in report["reviewer_behaviour"].items()] or ["- none"]
     led = report["ledger"]

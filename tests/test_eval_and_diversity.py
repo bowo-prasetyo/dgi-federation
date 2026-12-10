@@ -79,3 +79,32 @@ def test_shared_hosting_alone_does_not_block_independence(mock_config, tasks):
     pair = pair_relationships(nodes["node-a"], nodes["node-b"])
     assert pair["shared_infrastructure"] == ["host:local"] and pair["same_provider"]
     assert independence(pair)["established"] is True
+
+
+def test_agreed_answers_are_counted_apart(mock_config, tasks):
+    """'agreed' (ADR 0002 Part B) appears in the status counts, the accepted-by-status table, the
+    Markdown report and the experiment's measures."""
+    from dgi.eval.experiment import experiment_markdown, run_experiment
+    from dgi.providers import ModelProvider
+
+    class Same(ModelProvider):  # every node gives the reference answer; general tasks have no check
+        model_id = "same"
+
+        def solve(self, task, *, sample=0):
+            return {"answer": task.mock["correct"], "rationale": ""}
+
+        def review(self, task, hypothesis):
+            return {"verdict": "accept", "concerns": []}
+
+    general = [t for t in tasks if t.kind == "general"]
+    providers = {n: Same() for n in ("node-a", "node-b", "node-c")}
+    report = run_eval(build_federation(mock_config, general, providers=providers), general)
+    assert report["federation_status_counts"] == {"agreed": len(general)}
+    assert report["federation_accepted_by_status"] == {
+        "agreed": {"accepted": len(general), "right": len(general), "wrong": 0, "unscored": 0}}
+    assert "| agreed | 3 | 3 | 0 | 0 |" in to_markdown(report)
+
+    exp = run_experiment(mock_config, general, seeds=1, configurations=("A",), providers=providers)
+    measures = exp["configurations"]["A"]["measures"]
+    assert measures["agreed"]["mean"] == len(general) and measures["agreed_wrong"]["mean"] == 0
+    assert "Agreed (no check" in experiment_markdown(exp)
