@@ -230,6 +230,7 @@ and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-
 
 `POOL = 6` records with `configs/colab-pool6.example.toml`: the same five models with the same settings, and OLMo 2 7B (`olmo2:7b`) as `node-f`. It is for the benchmark of tasks that really have no objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §4). Only 6 of the five-model pool's 10 pairs can be established as independent, because phi4-mini's lineage is declared only as partial; OLMo 2 adds 4 more (10 of 15). Its lineage, and why it counts as declared, is written in the config.
 
+- **The benchmark it is for:** `SET = "nocheck-explore"`, then `SET = "nocheck-confirm"`, each with `POOL = 6`. Their outputs are named `dgi-nocheckexplore-pool6.zip` and `dgi-nocheckconfirm-pool6.zip`. The test they answer is fixed in advance in docs/results before the first recording.
 - **New recordings only.** The output folder ends in `-pool6` (for example `pool-cache-<set>-pool6`), so a six-model recording is never mixed with a five-model one. Recordings made with five models have no answers from `node-f`: replay them with `POOL = 5`, as before.
 - **Check before the first run:** the tag `olmo2:7b` and its download size were not confirmed when this was written. The cell stops at the download if the tag is wrong. A sixth model also takes recording time: every model answers every task and reviews every other model's answer.
 

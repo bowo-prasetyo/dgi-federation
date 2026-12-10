@@ -145,6 +145,8 @@ dgi eval --config configs/colab-ollama.example.toml --tasks benchmarks/hard-60.j
 
 That skips the 20 code tasks. To include them, use `configs/ollama-code.example.toml`, which turns code execution on: model-written code then runs in the notebook VM without a real sandbox, so only do it on a throwaway session with nothing private attached.
 
+`benchmarks/nocheck-explore.jsonl` and `benchmarks/nocheck-confirm.jsonl` (made by `benchmarks/generate_nocheck.py`) are for tasks that really have no objective check ([ADR 0002](docs/decisions/0002-what-the-review-is-for.md) §4): 200 short factual questions each (60 years, 45 numbers, 55 names, 40 multiple choice), sharing no question. With no check, the federation can at best record an answer as `agreed`, when an independent derivation reproduces it. The questions and reference answers were written by hand.
+
 ## Task format
 
 `benchmarks/*.jsonl`, one task per line:
@@ -154,6 +156,7 @@ That skips the 20 code tasks. To include them, use `configs/ollama-code.example.
 - `mock`: correct and incorrect fixture answers, used only by the mock provider.
 - `category`, `difficulty` (optional): used only to break down evaluation results.
 - `verifier.form` (optional, `sympy_equivalent` only): `"expanded"` requires a fully expanded answer, so restating the question does not pass.
+- `verifier.answer_type` (optional, `none` only): `number`, `year`, `choice` or `name`, so that answers are compared by value rather than wording; `verifier.choices` (e.g. `"ABCD"`) limits a `choice` answer. See [design §5](docs/phase1/PHASE1_DESIGN.md#5-objective-verification-adapters).
 
 ## License
 
