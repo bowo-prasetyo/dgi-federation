@@ -11,7 +11,7 @@
   ],
   "properties": {
     "task_id": {"type": "string"},
-    "status": {"enum": ["proposed", "under_review", "supported", "reproduced", "disputed", "refuted", "inconclusive"]},
+    "status": {"enum": ["proposed", "under_review", "supported", "reproduced", "agreed", "disputed", "refuted", "inconclusive"]},
     "accepted_answer": {"type": ["string", "null"]},
     "accepted_from": {"enum": ["hypothesis", "derivation", null]},
     "objective_checks": {
@@ -55,7 +55,7 @@
       }
     },
     "independence": {
-      "description": "Yes/no gate with reasons, not a score. 'reproduced' requires hypothesis_vs_derivation.established.",
+      "description": "Yes/no gate with reasons, not a score. 'reproduced' and 'agreed' require hypothesis_vs_derivation.established.",
       "type": "object",
       "additionalProperties": false,
       "required": ["hypothesis_vs_derivation"],

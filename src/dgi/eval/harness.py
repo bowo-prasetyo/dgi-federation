@@ -310,6 +310,13 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
     self_pairs = [(not r["sample0_correct"], not r["sample1_correct"]) for r in rows
                   if r["sample0_correct"] is not None and r["sample1_correct"] is not None]
     status_counts = Counter(r["federation_status"] for r in rows)
+    accepted_by_status: dict[str, Counter] = {}
+    for r in rows:
+        if r["answers"]["federation"] is None:
+            continue
+        c = accepted_by_status.setdefault(r["federation_status"], Counter(accepted=0, right=0, wrong=0, unscored=0))
+        c["accepted"] += 1
+        c[{True: "right", False: "wrong", None: "unscored"}[r["correct"]["federation"]]] += 1
     reviewer = Counter()
     for r in rows:
         if r["hypothesis_correct"] is not None and r["review_verdict"] != "none":
@@ -357,6 +364,9 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
             "total": sum(per_node.values()),
         },
         "federation_status_counts": dict(sorted(status_counts.items())),
+        # Accepted answers per status: "agreed" answers rest on independent agreement, not on a check
+        # (ADR 0002 Part B), so their accuracy is shown apart from the checked statuses.
+        "federation_accepted_by_status": {k: dict(v) for k, v in sorted(accepted_by_status.items())},
         "error_correlation": {
             "hypothesis_vs_derivation": error_correlation(fed_pairs),
             "single_model_sample0_vs_sample1": error_correlation(self_pairs),

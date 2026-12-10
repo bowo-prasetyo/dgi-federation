@@ -1,6 +1,6 @@
 # ADR 0002: What the adversarial review is for
 
-- **Status:** Part A **accepted** (2026-12-10). Part B **accepted** (2026-12-10), by the test fixed in §4: both comparisons confirmed on math-confirm2 ([results](../results/review-gating.md#results)).
+- **Status:** Part A **accepted** (2026-12-10). Part B **accepted** (2026-12-10), by the test fixed in §4: both comparisons confirmed on math-confirm2 ([results](../results/review-gating.md#results)). Part B **implemented** in synthesis (§6).
 - **Date:** 2026-12-10
 - **Spec sections:** §4.7 (statuses), §4.8, §9.5–9.8 (performance records)
 - **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) §6 (reviewer records) and §14.8 (calibration tasks), [Phase 1 results](../phase1/PHASE1_RESULTS.md)
@@ -32,7 +32,7 @@ Accepted 2026-12-10, after the test in §4 confirmed both comparisons on math-co
 2. **The main signal is agreement.** Where no objective check is possible, a hypothesis whose answer an independent derivation reproduces may be recorded as *agreed*: a status below `supported`, which stays reserved for answers that passed a check. Agreement is recorded as a signal, never as proof (as synthesis already says: "model agreement is not verification").
 3. **The review can only lower.** If the reviewer rejects an agreed answer (after the self-contradiction rule), it is not recorded as agreed; it is `disputed`. A reviewer's acceptance never raises a status.
 
-Today, a task with no check ends `inconclusive` or `disputed` and nothing is accepted. Part B lets agreement accept some answers there, and the review remove some of those, once synthesis has the *agreed* status (§6).
+Before Part B, a task with no check ended `inconclusive` or `disputed` and nothing was accepted. Part B lets agreement accept some answers there, and the review remove some of those, through the *agreed* status (§6).
 
 **Partial checks are not covered yet.** A hypothesis that passes a partial check is `supported`, with a limitation. Whether a reviewer's rejection should lower that is the same question on different tasks, and needs a recording of tasks whose checks really are partial (hard-60's partial-check track). Part B does not decide it.
 
@@ -77,12 +77,18 @@ Limits of the result, carried into the consequences (§6) and open questions (§
 
 - Part A changes no code: it records the purpose of what Phase 1 already does.
 - `dgi gating` is added for the test, and runs in the Kaggle replay cell. It makes no model calls.
-- Part B is accepted, so synthesis gets the *agreed* status for tasks without a check, given only to a pair established as independent (§7, item 3), and the status rules in the design and the spec change. That is a separate code change, not yet made.
-- Spec v0.4 should say what the review is for. Proposed wording, for Part A: *"Where a task has a complete objective check, the adversarial review does not affect the status. Its verdicts are scored against the check and form the reviewer's performance record."* For Part B: *"Where a task has no objective check, an answer reproduced by an independent derivation may be recorded as agreed, a status below supported. A reviewer's rejection prevents it; a reviewer's acceptance never raises a status."*
+- Part B is accepted, so synthesis has the *agreed* status for tasks without a check ([design §4](../phase1/PHASE1_DESIGN.md#4-status-rules-spec-47)). As built:
+  - It applies only where the task has no objective check (outcome `not_applicable`). A check that was skipped or could not evaluate an answer keeps the Phase 1 rule.
+  - The status is `agreed` when the derivation's answer is equivalent to the hypothesis, the hypothesis and derivation nodes are established as independent by the same gate as `reproduced` (ADR 0001 §7), and the effective verdict (after the self-contradiction rule) is not `reject`. The hypothesis's answer is accepted, with the limitation that model agreement is not verification and that the independence is declared, not attested.
+  - If the reviewer rejects, the status is `disputed` and nothing is accepted. A reviewer's acceptance never raises a status.
+  - If the pair is not established as independent, or the role assignment was weakened (ADR 0001 §4.5), the status stays `inconclusive`, and the record says why. This answers §7, item 3 for the federation: the filter the test in §4 did not apply is applied here.
+  - Tasks with a check are unchanged: the same statuses and accepted answers as before, whatever the review says. A test checks every combination of check outcomes, agreement, independence and verdict against the Phase 1 rules.
+  - Eval reports count accepted answers per status, so agreed answers are not mixed into the checked ones without a trace; the role-assignment experiment reports `agreed` and `agreed_wrong`.
+- Spec v0.4 should say what the review is for. Proposed wording, for Part A: *"Where a task has a complete objective check, the adversarial review does not affect the status. Its verdicts are scored against the check and form the reviewer's performance record."* For Part B: *"Where a task has no objective check, an answer reproduced by a derivation whose contributor is established as independent may be recorded as agreed, a status below supported. Agreement is a signal, not proof. A reviewer's rejection prevents it, and the status is then disputed; a reviewer's acceptance never raises a status."* Spec §4.7 would list *Agreed* between *Reproduced* and *Disputed*: *"Agreed: no objective check was possible, and an independent contributor reached the same answer."*
 
 ## 7. Open questions
 
 1. **Reviewing a share of workflows.** How large must the reviewer records be before complete-check tasks can be reviewed only in part, and how is the share drawn so that a reviewer cannot tell a calibrated review from another?
 2. **Partial checks** (§3): the same test on hard-60's partial-check track.
-3. **What counts as independent agreement.** Agreement between two models that share a lineage or an operator is weaker. Part B should require the pair to be established as independent (ADR 0001 §7), as `reproduced` does. The test in §4 does not apply this filter.
+3. **What counts as independent agreement.** Agreement between two models that share a lineage or an operator is weaker. Synthesis now requires the pair to be established as independent (ADR 0001 §7), as `reproduced` does (§6). The test in §4 did not apply this filter, so how much precision it adds on the real pool is not measured.
 4. **Reviewers whose records are poor.** Whether a lowering verdict should count only from reviewers whose records show they discriminate, and how that avoids becoming a ranking.

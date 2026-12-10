@@ -30,8 +30,12 @@ artifacts (:func:`reproduce_synthesis`). The central rules:
   answers that both pass it but disagree are a material disagreement: the
   status is "disputed" and no answer is accepted (spec §4.7). This is where an
   independent second model can catch what the check misses;
+* where the task has no objective check, an answer reproduced by a derivation
+  node established as independent is "agreed": a signal, below "supported",
+  never proof. A reviewer's rejection makes it "disputed"; a reviewer's
+  acceptance never raises a status (ADR 0002 Part B);
 * a role assignment that had to be weakened (``run_weaker``) caps the status:
-  never "reproduced" (ADR 0001 §4.5);
+  never "reproduced", never "agreed" (ADR 0001 §4.5);
 * a reviewer that rejects an answer equivalent to its own answer contradicts
   itself: that rejection is recorded as "unclear" (:func:`effective_review`).
 """
@@ -118,13 +122,26 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     established; otherwise the claim is only ``supported``.
 
     ``role_assignment`` describes how the contributors were chosen (ADR 0001).
-    If the assignment was weakened, the status is capped below ``reproduced``.
+    If the assignment was weakened, the status is capped below ``reproduced``,
+    and an answer without a check cannot be ``agreed``.
+
+    Where the task has no objective check (``not_applicable``), the status is
+    ``agreed`` only if the derivation's answer is equivalent to the
+    hypothesis, the pair is established as independent, and the effective
+    review verdict is not ``reject`` (ADR 0002 Part B). An independent pair
+    whose agreement the reviewer rejects is ``disputed``. Every other case
+    keeps the Phase 1 rule: ``inconclusive`` if the answers agree (or cannot
+    be compared), ``disputed`` if they differ. Tasks with a check are not
+    affected: there the review never changes the status (ADR 0002 Part A).
     """
     h, d = hypothesis.get("answer"), derivation.get("answer")
     agrees = answers_equivalent(task, h, d)
     dissent: list[str] = []
     limitations: list[str] = []
     accepted, accepted_from = None, None
+    eff = effective_review(task, review, h)
+    verdict = eff["verdict"]
+    weakened = bool(role_assignment and role_assignment["weakened"])
 
     if hyp_check.outcome == "passed" and der_check.outcome == "passed" and agrees is False and not hyp_check.complete:
         status = "disputed"
@@ -148,14 +165,34 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         if der_check.outcome == "passed":
             accepted, accepted_from = d, "derivation"
             limitations.append("accepted answer comes from the independent derivation; it was not adversarially reviewed")
+    elif (hyp_check.outcome == der_check.outcome == "not_applicable" and agrees is True
+          and derivation_independence["established"] and not weakened):
+        # No objective check exists for this task, and an independent derivation reproduced the answer
+        # (ADR 0002 Part B). Agreement is a signal, never proof; the review can only lower it.
+        if verdict == "reject":
+            status = "disputed"
+            dissent.append("adversarial reviewer rejected an answer the independent derivation reproduced; "
+                           "with no objective check, the rejection prevents 'agreed': "
+                           + "; ".join(review.get("concerns", [])[:3]))
+        else:
+            status = "agreed"
+            accepted, accepted_from = h, "hypothesis"
+            limitations.append("no objective check: the answer is accepted because an independent derivation "
+                               "reproduced it, and model agreement is not verification")
     else:
-        # No objective check was possible. Agreement is recorded but is not evidence of truth.
+        # No objective check was possible (or it could not decide). Agreement is recorded but is not
+        # evidence of truth, and accepts nothing here.
         status = "disputed" if agrees is False else "inconclusive"
         if agrees:
             limitations.append("hypothesis and derivation agree, but model agreement is not verification")
+            if hyp_check.outcome == "not_applicable" and not derivation_independence["established"]:
+                limitations.append(
+                    "the answers agree, but this is not 'agreed': "
+                    f"{derivation_independence['a']}/{derivation_independence['b']} are not established as "
+                    "independent (" + "; ".join(derivation_independence["reasons"]) + ")")
+            elif hyp_check.outcome == "not_applicable" and weakened:
+                limitations.append("the answers agree, but this is not 'agreed': the role assignment was weakened")
 
-    eff = effective_review(task, review, h)
-    verdict = eff["verdict"]
     if eff["rule"] == SELF_CONTRADICTION:
         dissent.append("adversarial reviewer rejected an answer equivalent to its own; recorded as 'unclear': "
                        + "; ".join(review.get("concerns", [])[:3]))
@@ -178,13 +215,13 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     independence = dict(derivation_independence)
     if role_assignment is not None:
         independence["evidence_level"] = selection.INDEPENDENCE_EVIDENCE
-        if role_assignment["weakened"]:
+        if weakened:
             limitations.append("role assignment was weakened because the pool could not meet: "
                                + ", ".join(role_assignment["weakened"]) + "; the outcome cannot be 'reproduced'")
             if status == "reproduced":
                 status = "supported"
-        if status == "reproduced":
-            limitations.append("'reproduced' relies on operator independence that is declared, not attested "
+        if status in ("reproduced", "agreed"):
+            limitations.append(f"'{status}' relies on operator independence that is declared, not attested "
                                "(ADR 0001 §7)")
 
     record = {

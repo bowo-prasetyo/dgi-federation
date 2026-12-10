@@ -48,12 +48,15 @@ def test_math_status_rules(mock_config, tasks, task_map, hyp, der, status, accep
 
 
 def test_model_agreement_never_supports_a_claim(mock_config, tasks, task_map):
-    """Spec §1.3 'no consensus-as-truth': two models agreeing on a wrong answer is still inconclusive."""
+    """Spec §1.3 'no consensus-as-truth': two independent models agreeing on a wrong answer, with no check,
+    are only 'agreed' (ADR 0002 Part B), never 'supported', and the record says agreement is not verification."""
     fed, _ = scripted_fed(mock_config, tasks, hyp="Venus", der="venus")
     result = fed.workflow.run(task_map["general-001"])
-    assert result.status == "inconclusive"
-    assert result.accepted_answer is None
+    assert result.status == "agreed"
+    assert result.accepted_answer == "Venus"  # accepted for that status: a signal, not proof
     assert any("not verification" in lim for lim in result.record["limitations"])
+    assert any("'agreed' relies on operator independence that is declared" in lim
+               for lim in result.record["limitations"])
 
 
 def test_disagreement_without_objective_check_is_disputed(mock_config, tasks, task_map):
@@ -256,3 +259,145 @@ def test_synthesis_records_the_rule_and_keeps_the_models_verdict(task_map):
     assert any("equivalent to its own" in d and "lacks justification" in d for d in record["dissent"])
     assert not any("rejected a hypothesis that passed" in d for d in record["dissent"])
     schemas.validate("verification_record", record)
+
+
+# ---------------------------------------------------------------------------
+# The 'agreed' status: tasks without a check (ADR 0002 Part B)
+# ---------------------------------------------------------------------------
+
+NO_CHECK = CheckResult("not_applicable", "none", "no objective verification method for this task")
+
+
+def _no_check(task_map, *, hyp="Mercury", der="mercury", review=None, independence=INDEPENDENT,
+              role_assignment=None, check=NO_CHECK):
+    from dgi import schemas
+
+    record = synthesize(task_map["general-001"], hypothesis={"answer": hyp}, derivation={"answer": der},
+                        review=review or {"verdict": "accept"}, hyp_check=check, der_check=check,
+                        diversity_info={"pairs": [], "warnings": []}, derivation_independence=independence,
+                        expected_models={}, role_assignment=role_assignment)
+    schemas.validate("verification_record", record)
+    return record
+
+
+@pytest.mark.parametrize("review", [
+    {"verdict": "accept"},
+    {"verdict": "unclear"},
+    # A rejection of the reviewer's own answer is 'unclear' under the self-contradiction rule: it does not lower.
+    {"verdict": "reject", "own_answer": "MERCURY", "concerns": ["no source"]},
+])
+def test_independent_agreement_without_a_check_is_agreed(task_map, review):
+    record = _no_check(task_map, review=review)
+    assert record["status"] == "agreed"
+    assert record["accepted_answer"] == "Mercury" and record["accepted_from"] == "hypothesis"
+    assert record["derivation_agrees"] is True
+    assert any("model agreement is not verification" in lim for lim in record["limitations"])
+
+
+def test_a_review_rejection_makes_agreement_disputed(task_map):
+    record = _no_check(task_map, review={"verdict": "reject", "own_answer": "Venus", "concerns": ["wrong planet"]})
+    assert record["status"] == "disputed"
+    assert record["accepted_answer"] is None and record["accepted_from"] is None
+    assert record["review"]["verdict"] == "reject" and record["review"]["rule"] is None
+    assert any("prevents 'agreed'" in d and "wrong planet" in d for d in record["dissent"])
+
+
+@pytest.mark.parametrize("verdict", ["accept", "reject", "unclear"])
+def test_agreement_of_a_pair_not_established_as_independent_keeps_todays_status(task_map, verdict):
+    record = _no_check(task_map, review={"verdict": verdict, "concerns": []}, independence=NOT_INDEPENDENT)
+    assert record["status"] == "inconclusive" and record["accepted_answer"] is None
+    assert any("this is not 'agreed'" in lim and "same operator; same model family" in lim
+               for lim in record["limitations"])
+
+
+def test_agreement_under_a_weakened_assignment_is_not_agreed(task_map):
+    weakened = {"mode": "random", "outcome": "assigned_weaker", "weakened": ["operator_distinct"],
+                "selection_protocol": "x", "randomness_source": "x", "withdrawals": 0}
+    record = _no_check(task_map, role_assignment=weakened)
+    assert record["status"] == "inconclusive" and record["accepted_answer"] is None
+    assert any("not 'agreed': the role assignment was weakened" in lim for lim in record["limitations"])
+
+
+@pytest.mark.parametrize("hyp, der, status", [
+    ("Mercury", "Venus", "disputed"),  # they disagree: as before
+    ("Mercury", None, "inconclusive"),  # no derivation answer, so no agreement: as before
+])
+@pytest.mark.parametrize("independence", [INDEPENDENT, NOT_INDEPENDENT])
+def test_a_review_acceptance_alone_never_accepts(task_map, hyp, der, status, independence):
+    record = _no_check(task_map, hyp=hyp, der=der, review={"verdict": "accept"}, independence=independence)
+    assert record["status"] == status and record["accepted_answer"] is None
+
+
+@pytest.mark.parametrize("check", [
+    CheckResult("skipped", "pytest:visible-tests", "disabled"),
+    CheckResult("error", "sympy:substitute-and-solveset", "the checker could not evaluate this answer"),
+])
+def test_agreed_is_only_for_tasks_without_a_check(task_map, check):
+    """A check that was skipped or could not decide is not a task without a check: today's status stands."""
+    record = synthesize(task_map["math-005"], hypothesis={"answer": "[2, 3]"}, derivation={"answer": "[3, 2]"},
+                        review={"verdict": "accept"}, hyp_check=check, der_check=check,
+                        diversity_info={"pairs": [], "warnings": []}, derivation_independence=INDEPENDENT,
+                        expected_models={})
+    assert record["status"] == "inconclusive" and record["accepted_answer"] is None
+
+
+def test_review_rejection_of_agreement_disputes_end_to_end(mock_config, tasks, task_map):
+    fed, _ = scripted_fed(mock_config, tasks, hyp="Mercury", der="Mercury", verdict="reject")
+    result = fed.workflow.run(task_map["general-001"])
+    assert result.status == "disputed" and result.accepted_answer is None
+    synthesis = fed.registry.workflow(result.workflow_id).syntheses[0]
+    assert synthesis["record"] == result.record  # the ledger accepts and records the new status rule
+    fed.registry.verify_log()
+
+
+def test_correlated_nodes_never_agree(tasks, task_map):
+    from pathlib import Path
+
+    from dgi.config import load_config
+
+    cfg = load_config(Path(__file__).resolve().parent.parent / "configs" / "correlated-mock.toml")
+    providers = {"node-a": Scripted("Mercury"), "node-b": Scripted(None), "node-c": Scripted("Mercury")}
+    result = build_federation(cfg, tasks, providers=providers).workflow.run(task_map["general-001"])
+    assert result.status == "inconclusive" and result.accepted_answer is None
+
+
+# Regression: on tasks with a check, statuses and accepted answers are exactly the Phase 1 rules
+# (PHASE1_DESIGN §4 as it stood before 'agreed'), whatever the review says.
+
+def _phase1_rule(hyp_check, der_check, agrees, independent):
+    """The status table before ADR 0002 Part B, for tasks with a check."""
+    if hyp_check.outcome == der_check.outcome == "passed" and agrees is False and not hyp_check.complete:
+        return "disputed", None
+    if hyp_check.outcome == "passed":
+        return ("reproduced" if der_check.outcome == "passed" and independent else "supported"), "hypothesis"
+    if hyp_check.outcome == "failed":
+        return "refuted", ("derivation" if der_check.outcome == "passed" else None)
+    return ("disputed" if agrees is False else "inconclusive"), None
+
+
+_OUTCOMES = ["passed", "failed", "error", "skipped"]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("hyp_outcome", _OUTCOMES)
+@pytest.mark.parametrize("der_outcome", _OUTCOMES)
+@pytest.mark.parametrize("der", ["[3, 2]", "[2]", "not maths ]["])  # agrees: True, False, None
+@pytest.mark.parametrize("independence", [INDEPENDENT, NOT_INDEPENDENT])
+def test_tasks_with_a_check_keep_their_statuses(task_map, complete, hyp_outcome, der_outcome, der, independence):
+    hyp_check = CheckResult(hyp_outcome, "sympy:substitute-and-solveset", "", complete=complete)
+    der_check = CheckResult(der_outcome, "sympy:substitute-and-solveset", "", complete=complete)
+    answers = {"hypothesis": "[2, 3]", "derivation": der}
+    seen = set()
+    for review in ({"verdict": "accept"}, {"verdict": "unclear"}, {"verdict": "reject", "concerns": ["no"]},
+                   {"verdict": "reject", "own_answer": "[2, 3]"}):
+        record = synthesize(task_map["math-005"], hypothesis={"answer": "[2, 3]"}, derivation={"answer": der},
+                            review=review, hyp_check=hyp_check, der_check=der_check,
+                            diversity_info={"pairs": [], "warnings": []}, derivation_independence=independence,
+                            expected_models={})
+        status, accepted_from = _phase1_rule(hyp_check, der_check, record["derivation_agrees"],
+                                             independence["established"])
+        assert record["status"] == status != "agreed"
+        assert record["accepted_from"] == accepted_from
+        assert record["accepted_answer"] == (answers[accepted_from] if accepted_from else None)
+        seen.add((record["status"], record["accepted_answer"]))
+    assert len(seen) == 1  # the review never changes the outcome where there is a check
