@@ -8,7 +8,7 @@ is never an objective check: tasks with ``type = "none"`` return
 from __future__ import annotations
 
 from ..tasks import Task
-from . import math_sympy
+from . import answers, math_sympy
 from .base import CheckResult
 from .code_pytest import run_tests
 
@@ -78,6 +78,8 @@ def _equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
         return math_sympy.answers_equivalent(a, b)
     if vtype == "pytest":
         return None  # two programs cannot be compared for equivalence in general
+    if task.verifier.get("answer_type"):
+        return answers.equivalent(task.verifier, a, b)  # compared as the declared type
     return _normalize(a) == _normalize(b)
 
 

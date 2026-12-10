@@ -42,14 +42,29 @@ class Task:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Task":
+        from .verification import answers
+
         if d.get("kind") not in ("math", "code", "general"):
             raise ValueError(f"task {d.get('task_id')}: unknown kind {d.get('kind')!r}")
+        verifier = d.get("verifier", {"type": "none"})
+        try:
+            answers.validate(verifier)
+        except ValueError as e:
+            raise ValueError(f"task {d.get('task_id')}: {e}") from e
+        if verifier.get("answer_type"):
+            # Scoring compares each reference answer as the declared type: one that cannot be read
+            # as it would score every answer wrong, so it is a mistake in the task.
+            ref = d.get("reference", {})
+            for a in ref.get("accepted_answers") or [ref.get("answer")]:
+                if a is not None and answers.canonical(verifier, a) is None:
+                    raise ValueError(f"task {d.get('task_id')}: reference answer {a!r} is not a "
+                                     f"{verifier['answer_type']}")
         return cls(
             task_id=d["task_id"],
             kind=d["kind"],
             prompt=d["prompt"],
             answer_format=d.get("answer_format", ""),
-            verifier=d.get("verifier", {"type": "none"}),
+            verifier=verifier,
             reference=d.get("reference", {}),
             mock=d.get("mock", {}),
             category=str(d.get("category", "")),
