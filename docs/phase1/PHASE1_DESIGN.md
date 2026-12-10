@@ -113,11 +113,25 @@ Rules that always hold:
 | `integer_condition` | the answer is a positive integer (plain digits, bounded) for which every condition expression is 0; for "the smallest n such that …" minimality is not checked | **partial** |
 | `sympy_equivalent` | symbolic difference simplifies to zero; with `form = "expanded"` the answer must also be fully expanded | complete |
 | `pytest` | run visible tests against the candidate module | **partial** (hidden tests used for scoring only) |
-| `none` | none; general-reasoning tasks | n/a |
+| `none` | none; general-reasoning tasks. Answers are compared only with each other, by `answer_type` if one is declared (below) | n/a |
 
 Notation must not decide the result. `log(|u|)` is treated as `log(u)` when checking antiderivatives (both have derivative u'/u; SymPy's complex symbols otherwise reject the correct `log(abs(x))`), and `arctan`, `arcsin`, `arccos` are accepted as spellings.
 
 Models also write the same answer in different notations. `normalize_notation` rewrites them before parsing: `i` for the imaginary unit (`7i`, `i*sqrt(43)`), lowercase `e` for Euler's number, `√` (`i√47`, `3√3/2 i`), list items written as strings (`["5i", "-5i"]`), braces as brackets, Unicode `π · × − ∞ ² ³`, `sin^2(x)`, and the LaTeX final answers use (`\frac`, `\dfrac`, `\sqrt{…}`, `\arctan` and other function names, `\pi`, `\left`/`\right`, `\cdot`). In the first 120-task run with real models, 13 correct complex-root answers were refuted for writing `i`; because the workflow's own verifier shares this parser, the federation abstained on all 13. What is still rejected, on purpose: decimals in place of exact values (`1.7320508…` for `sqrt(3)`), unbalanced brackets (no guessing what was meant), answers that are not a final value (`atan(x) + C` for a definite integral, `… from 1 to 2`, `d/dx … = …`) and code (`sp.I`).
+
+**Comparing answers on tasks without a check.** There, agreement between the hypothesis and the derivation is the only signal (`agreed`, §4), so the comparison decides the status. A `none` task can declare `answer_type` in its verifier, and both synthesis and scoring then compare answers as that type (`verification/answers.py`):
+
+| `answer_type` | Read as | Equal, for example | Cannot be read |
+|---|---|---|---|
+| `number` | exactly one number: integers, decimals, simple fractions, scientific notation, thousands in comma groups of three; compared as exact values; words, units and `%` around it ignored | `0.5` and `1/2`; `1,000` and `1000.` | `3 or 4`, `1,5`, `1960s`, `forty-two` |
+| `year` | a `number` that is a non-zero integer, with optional `BC`/`BCE` (negative) or `AD`/`CE` | `1969` and `In 1969.` | `1969.5`, `the 1960s` |
+| `choice` | one letter: `B`, `(b)`, `B)`, `B.`, `Option B`; with `choices = "ABCD"`, only those | `B` and `(b)` | `A or B`, a letter outside `choices` |
+| `name` | text after Unicode normalisation, without accents, case, punctuation or a leading article | `The Eiffel Tower` and `eiffel tower.`; `Zürich` and `Zurich` | punctuation only |
+
+- An answer that cannot be read as its type makes agreement unknown, which is `inconclusive`, never `agreed`. Scoring counts it as wrong.
+- The comparison never reads the reference answer. A task whose reference answer cannot be read as its type is refused when loaded, since every answer would otherwise score wrong.
+- Because units are ignored, a task's `answer_format` must fix the unit ("in kilometres", "as a percentage").
+- Tasks that declare no `answer_type` keep the Phase 1 comparison: lowercased text, surrounding space and a final full stop removed. No existing benchmark declares one, so their records do not change.
 
 Code checks are the slow step (each starts a fresh interpreter), and the same answer is often checked more than once. Their results are cached per process, keyed on the solution, the tests and the resource limits. `error` results are never cached because they may be transient.
 
