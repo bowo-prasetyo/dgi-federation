@@ -16,6 +16,7 @@ Written 2026-12-10, after configuration F was adopted ([ADR 0001 §14.8](../deci
 - **Not shown:** that mixing models helps *as such*. Random and constrained assignment (B, C) and reviewer eligibility (D) were behind checked best-of-3 in every seed on both new task sets.
 - **Kept, under its own pre-set rule:** paired contributor eligibility (F), with records carried over from earlier work. It beat D in 20 of 20 seeds and was behind checked best-of-3 in 4 of 20 ([details](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start)). It is now the default. It is still below A (56.5% against 59.2% on math-confirm2).
 - **No configuration accepted a wrong answer**, in any run or seed. The objective check, not the federation, is what guarantees that. The single answer accepted 88–92 wrong ones per 201 tasks.
+- **The review's role is decided** ([ADR 0002](../decisions/0002-what-the-review-is-for.md)): with a complete check it never changes a status; without one, agreement between two different models decides, and the review can only veto. With the check hidden, agreed answers were right 92.8% of the time on math-confirm2, the review's acceptances 50.7%, and the same model agreeing with itself 66.1% ([details](../results/review-gating.md#results)).
 
 Nothing here has been tested beyond maths, beyond this pool, or with operators who are really independent.
 
@@ -49,7 +50,7 @@ These are described, not confirmed:
 
 | Item | State | Where |
 |---|---|---|
-| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Part A decided: where the check is complete, the review calibrates reviewer records and never changes a status. Part B (tasks without a check) waits on a replay test. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
+| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Decided. Where the check is complete, the review calibrates reviewer records and never changes a status. Without a check, agreement between two models is the signal (about 93% precise with the check hidden, against about 51–57% for the review alone), and the review can only lower (+2 points). The *agreed* status is not built yet. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
 | **Other kinds of task.** Code, and checks that are only partial. | Not run on the real pool. Needs the code checker sandboxed first. | design §9 items 1, 3 |
 | **Code checker sandbox** | Open: a subprocess with resource limits, not a security sandbox. | design §9 item 3 |
 | **Spec v0.4** | ADR 0001 proposes wording; nothing is written into the spec yet. | design §9 item 2 |
