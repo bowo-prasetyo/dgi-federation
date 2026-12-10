@@ -1,0 +1,222 @@
+# A six-model pool: the five models of colab-pool.example.toml (unchanged,
+# same node ids and settings) and OLMo 2 7B as node-f. Made for the benchmark of
+# tasks that really have no objective check (ADR 0002 §4, §7 item 3): only 6 of
+# the five-model pool's 10 pairs can be established as independent, because
+# phi4-mini's lineage is partial; node-f adds 4 more of its 5 new pairs.
+#
+# Use it for new recordings only. Recordings made with the five-model pool
+# (math-60, math-confirm, math-confirm2, ...) have no answers from node-f and
+# must be replayed with colab-pool.example.toml.
+#
+# Served by Ollama (OpenAI-compatible API on localhost:11434) on one GPU.
+# See docs/kaggle/real-pool-experiment.md (POOL = 6) for the notebook cell.
+#
+# Workflow: record every answer once on the GPU, then replay for many seeds:
+#
+#   dgi record --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl \
+#              --cache /content/drive/MyDrive/dgi/pool-cache-math60
+#   dgi experiment --config configs/colab-pool.example.toml --tasks benchmarks/math-60.jsonl \
+#              --replay /content/drive/MyDrive/dgi/pool-cache-math60 --seeds 20 --out eval-results/pool-experiment
+#
+# Six model families, none of them "thinking" models (thinking makes answers
+# long and slow on a T4). Their weights do not all fit in the T4's memory at
+# once; `dgi record` asks one model at a time, so each is loaded about twice.
+#
+# Operators: each node declares its own operator, so the draw has something to
+# separate. In fact one person (you) runs them all on one machine: operator
+# independence is SIMULATED (ADR 0001 §7, §9.1), and reports say so.
+#
+# Sampling is pinned (temperature 0, fixed seed) so answers are as repeatable
+# as the GPU allows; recording then fixes one answer per prompt. The baseline
+# node's extra samples (self-consistency, best-of-3) use sample_temperature and
+# seed + sample: at temperature 0 they would all be the same answer.
+#
+# json_mode asks Ollama to constrain replies to a JSON object. Without it, a
+# fifth of the replies in the first run (hard-60) were not valid JSON.
+#
+# Changing any
+# prompt or inference setting invalidates the recorded answers: replay refuses
+# them, and you record into a new cache directory.
+#
+# Provenance: put each model's ID from `ollama list` in weights_hash, e.g.
+# weights_hash = "ollama:845dbda0ea48", so a silently re-pulled model shows up.
+#
+# Lineage: "declared" means the base model and its maker are stated in the
+# public model card; the four base models here were trained separately by
+# different organisations. That is a declaration taken from model cards, not
+# something DGI verified. Phi-4-mini is left "partial": it was trained largely
+# on synthetic data produced by other models, so its lineage is not fully
+# known, and it is never counted as independent of anything.
+#
+# OLMo 2 7B (node-f) is "declared": its model card (allenai/OLMo-2-1124-7B-Instruct)
+# names the base model, allenai/OLMo-2-1124-7B, and its maker, Ai2, and the base
+# model was pretrained by Ai2 on its own Dolma data. Its fine-tuning mix
+# (allenai/tulu-3-sft-olmo-2-mixture) "includes output data generated from third
+# party models", and the card points to the Gemma Terms of Use for them; no share
+# is given. It is not trained largely on other models' outputs, the line that
+# makes phi4-mini "partial", so it is declared, like the four instruct models
+# above, whose fine-tuning data is not published at all. Read 2026-12-10.
+#
+# The `role` fields are used only by configuration A (fixed roles).
+
+network_id = "dgi-colab-pool6"
+deterministic_keys = false
+
+[selection]
+mode = "paired_contributors"
+independence = "default"
+insufficient_policy = "run_weaker"
+seed_delay = 1
+# Reviewer eligibility (configuration D). With 40 tasks a reviewer sees about
+# 8 per run, so a low minimum is needed for the records to matter at all.
+reviewer_min_reviews = 3
+reviewer_max_missed_permille = 700
+reviewer_max_false_rejection_permille = 300
+# Mode "eligible_contributors" (experiment configuration E, ADR 0001 §14): a node may
+# take the hypothesis or derivation role on a kind of task only once, over at least
+# `contributor_min_contributions` answers with a definitive check, at least this share
+# passed; until then it is a newcomer (eligible for default workflows only). If fewer
+# than `contributor_min_operators` operators are eligible, the threshold is not applied
+# and the workflow is labelled weaker (or not run, under the wait/cancel policies).
+contributor_min_contributions = 20
+contributor_min_right_permille = 300
+contributor_min_operators = 3
+# Mode "paired_contributors" (experiment configuration F, ADR 0001 §14.7): a node is
+# compared with its co-solvers on the same tasks, and excluded from hypothesis and
+# derivation once, over at least `contributor_paired_min_discordant` tasks where exactly
+# one of the two was right, a one-sided sign test gives p <= this permille. If fewer than
+# `contributor_min_operators` operators are left, the excluded nodes with the weakest
+# evidence against them are re-admitted (default workflows only).
+contributor_paired_min_discordant = 10
+contributor_paired_max_p_permille = 50
+
+[evaluation]
+baseline_node = "node-a"
+
+[verification]
+# Model-written code would run inside the Colab VM, not a sandbox. Keep off:
+# code tasks (hard-60's code track) are then skipped; math-60 has none.
+allow_code_execution = false
+
+[[nodes]]
+node_id = "node-a"
+operator_id = "operator-1"
+role = "hypothesis"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "qwen2.5:7b"
+family = "qwen"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["Qwen2.5-7B"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
+
+[[nodes]]
+node_id = "node-b"
+operator_id = "operator-2"
+role = "review"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "llama3.1:8b"
+family = "llama"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["Llama-3.1-8B"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
+
+[[nodes]]
+node_id = "node-c"
+operator_id = "operator-3"
+role = "derivation"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "gemma3:4b"
+family = "gemma"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["gemma-3-4b-pt"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
+
+[[nodes]]
+node_id = "node-d"
+operator_id = "operator-4"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "phi4-mini"
+family = "phi"
+provider = "self-hosted"
+lineage_status = "partial"
+known_ancestors = ["Phi-4-mini"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
+
+[[nodes]]
+node_id = "node-e"
+operator_id = "operator-5"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "granite3.3:2b"
+family = "granite"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["granite-3.3-2b-base"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
+
+[[nodes]]
+node_id = "node-f"
+operator_id = "operator-6"
+infrastructure = ["host:colab-t4"]
+[nodes.model]
+model_id = "olmo2:7b"
+family = "olmo"
+provider = "self-hosted"
+lineage_status = "declared"
+known_ancestors = ["OLMo-2-1124-7B"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+max_tokens = 2048
+timeout = 900
+json_mode = true
+temperature = 0
+sample_temperature = 0.7
+seed = 1
