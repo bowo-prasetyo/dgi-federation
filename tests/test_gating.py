@@ -113,3 +113,29 @@ def test_cli_writes_the_report(pool_config, math_tasks, tmp_path):
                  "--out", str(out)]) == 0
     # math-60 has more tasks than were recorded: the rest have no answers and are skipped, not an error
     assert (out / "gating.md").exists() and (out / "gating.json").exists()
+
+
+def test_the_independence_filter_drops_agreement_between_related_nodes(pool_config, math_tasks, tmp_path):
+    """node-a and node-d share an operator and a model family, and here give the same wrong answer. Over every
+    triple their agreement accepts it; over pairs established as independent (the gate 'agreed' needs) it is gone."""
+    providers = {}
+    for i, n in enumerate(pool_config.nodes):
+        index = 0 if n.spec.node_id == "node-d" else i  # node-d's wrong answers are node-a's
+        providers[n.spec.node_id] = Solver(n.spec.model.model_id, index, "fair")
+    record(pool_config, math_tasks, tmp_path / "related", providers=providers)
+    g = gating_comparison(pool_config, math_tasks, tmp_path / "related", resamples=200)
+
+    ind = g["independent_pairs"]
+    blocked = {(p["a"], p["b"]): p["reasons"] for p in ind["pairs"] if not p["established"]}
+    assert set(blocked) == {("node-a", "node-d"), ("node-b", "node-f")}
+    assert {"same operator", "same model family"} <= set(blocked[("node-a", "node-d")])
+    n = len(pool_config.nodes)
+    independent_ordered = n * (n - 1) - 2 * len(blocked)
+    assert ind["triples"] == len(math_tasks) * independent_ordered * (n - 2)
+
+    assert g["all_triples"]["rules"]["agree"]["precision"] < 1.0  # a/d agreeing on a wrong answer
+    assert ind["rules"]["agree"]["precision"] == 1.0
+    assert ind["rules"]["agree"]["right_kept"] == 1.0
+    assert len(ind["comparisons"]) == len(g["comparisons"])
+    md = render_gating(g)
+    assert "## Pairs established as independent" in md and "| node-a / node-d | no | same operator" in md

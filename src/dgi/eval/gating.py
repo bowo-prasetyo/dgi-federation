@@ -30,15 +30,23 @@ triples of a task are resampled together, because they share the task.
 
 The same-model comparison, ``self_agree``, accepts the baseline node's first
 answer when its second sample agrees with it.
+
+Synthesis gives *agreed* only to a hypothesis/derivation pair established as
+independent (ADR 0002 §6; :func:`dgi.selection.independent`, the gate
+``reproduced`` uses). ``independent_pairs`` repeats the rule table and the two
+comparisons over the triples whose pair passes that gate, judged from the
+config's declared node records. It is description: the comparisons fixed in
+ADR 0002 §4 are the ones over every triple, and are not changed.
 """
 
 from __future__ import annotations
 
 import random
-from itertools import permutations
+from itertools import combinations, permutations
 from pathlib import Path
 from typing import Any
 
+from .. import selection
 from ..config import FederationConfig
 from ..replay import AnswerCache, cache_path, review_key, solve_key
 from ..tasks import Task
@@ -76,15 +84,27 @@ def _zero() -> dict[str, int]:
     return {"accepted": 0, "accepted_right": 0}
 
 
+def pair_independence(cfg: FederationConfig) -> dict[tuple[str, str], dict[str, Any]]:
+    """For every ordered pair of nodes, whether the config's declared records establish them as independent.
+
+    The same gate synthesis applies to the hypothesis and derivation nodes (:func:`dgi.selection.independent`)."""
+    entries = {n.spec.node_id: {"node_id": n.spec.node_id, "operator_id": n.spec.operator_id,
+                                "model": n.spec.model.to_dict(), "runtime_provenance_id": n.spec.runtime.provenance_id,
+                                "infrastructure": list(n.spec.infrastructure)} for n in cfg.nodes}
+    return {(a, b): selection.independent(entries[a], entries[b]) for a, b in permutations(entries, 2)}
+
+
 def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *,
                       resamples: int = RESAMPLES, seed: int = SEED) -> dict[str, Any]:
     scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
     nodes = [n.spec.node_id for n in cfg.nodes]
+    independence = pair_independence(cfg)
     caches = {n: AnswerCache(cache_path(cache_dir, n)) for n in nodes}
     models = {n.spec.node_id: n.spec.model.model_id for n in cfg.nodes}
     fixed = _fixed_roles(cfg)
 
     per_task: list[dict[str, Any]] = []  # counts per rule, per task, over all triples
+    per_task_independent: list[dict[str, Any]] = []  # the same, over triples whose pair is independent
     fixed_totals = {r: _zero() for r in RULES} | {"triples": 0, "right": 0}
     self_agree = {"tasks": 0, "right": 0, "accepted": 0, "accepted_right": 0}
     missing_reviews = 0
@@ -104,6 +124,7 @@ def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path,
         agree = {(h, d): answers_equivalent(t, answers[h], answers[d]) is True
                  for h, d in permutations(nodes, 2) if answers[h] is not None}
         counts = {r: _zero() for r in RULES} | {"triples": 0, "right": 0}
+        counts_independent = {r: _zero() for r in RULES} | {"triples": 0, "right": 0}
         for h, d, r in permutations(nodes, 3):
             if answers[h] is None:
                 continue  # no hypothesis: nothing to accept
@@ -111,7 +132,8 @@ def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path,
             if verdict == "missing":
                 missing_reviews += 1
                 continue
-            buckets = [counts] + ([fixed_totals] if fixed == (h, d, r) else [])
+            buckets = [counts] + ([fixed_totals] if fixed == (h, d, r) else []) + \
+                ([counts_independent] if independence[(h, d)]["established"] else [])
             for b in buckets:
                 b["triples"] += 1
                 b["right"] += right[h]
@@ -120,6 +142,7 @@ def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path,
                         b[rule]["accepted"] += 1
                         b[rule]["accepted_right"] += right[h]
         per_task.append(counts)
+        per_task_independent.append(counts_independent)
 
         base = cfg.baseline_node_id()
         if answers.get(base) is not None:
@@ -143,6 +166,12 @@ def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path,
                        **_rates(self_agree["accepted"], self_agree["accepted_right"],
                                 self_agree["tasks"], self_agree["right"])},
         "comparisons": [_compare(per_task, better, worse, keep, resamples, seed) for better, worse, keep in COMPARISONS],
+        "independent_pairs": {
+            "pairs": [independence[(a, b)] for a, b in combinations(nodes, 2)],
+            **_summary(_sum(per_task_independent)),
+            "comparisons": [_compare(per_task_independent, better, worse, keep, resamples, seed)
+                            for better, worse, keep in COMPARISONS],
+        },
         "bootstrap": {"resamples": resamples, "seed": seed, "lower_percentile": LOWER_PERCENTILE},
         "missing_reviews": missing_reviews,
     }
@@ -263,21 +292,41 @@ def render_gating(g: dict[str, Any]) -> str:
                f"right kept {_pct(s['right_kept'])} ({s['accepted_right']} right of {s['accepted']} accepted, "
                f"{s['total']} tasks).")]
     b = g["bootstrap"]
+    ind = g.get("independent_pairs")
+    if ind:
+        established = [p for p in ind["pairs"] if p["established"]]
+        lines += ["", (f"## Pairs established as independent ({ind['triples']} hypotheses, {ind['right']} right)"), "",
+                  ("Synthesis gives *agreed* only when the hypothesis and derivation nodes are established as "
+                   "independent (ADR 0002 §6), from the declared records in the config. These are the triples whose "
+                   f"pair passes that gate: {len(established)} of {len(ind['pairs'])} pairs of nodes. Description, "
+                   "not part of the test fixed in ADR 0002 §4."), "",
+                  "| Pair | Established | Reasons |", "|---|---|---|"]
+        lines += [f"| {p['a']} / {p['b']} | {'yes' if p['established'] else 'no'} | {'; '.join(p['reasons']) or '-'} |"
+                  for p in ind["pairs"]]
+        lines += [""] + _rule_table(ind["rules"])
+        lines += ["", "The two comparisons of ADR 0002 §4, over these triples only (description):", ""]
+        lines += _comparison_table(ind["comparisons"])
     lines += ["", "## The comparisons fixed in ADR 0002 §4", "",
               (f"Precision difference, every triple. Lower bound: the {b['lower_percentile']}th percentile of "
                f"{b['resamples']} bootstrap resamples of the tasks (seed {b['seed']}), all triples of a task "
                "together. Confirmed when the lower bound is above 0 and the first rule keeps at least the "
                "required share of the second rule's right answers, where one is required."), "",
-              "| Comparison | Precision difference | Lower bound | Right kept, first / second (required) | Confirmed |",
-              "|---|---|---|---|---|"]
-    for c in g["comparisons"]:
+              ]
+    lines += _comparison_table(g["comparisons"])
+    if g["missing_reviews"]:
+        lines += ["", f"{g['missing_reviews']} triples had no recorded review (an incomplete recording) and are left out."]
+    return "\n".join(lines) + "\n"
+
+
+def _comparison_table(comparisons: list[dict[str, Any]]) -> list[str]:
+    lines = ["| Comparison | Precision difference | Lower bound | Right kept, first / second (required) | Confirmed |",
+             "|---|---|---|---|---|"]
+    for c in comparisons:
         lines.append(f"| {LABELS[c['better']]} vs {LABELS[c['worse']].lower()} | {_pts(c['precision_difference'])} "
                      f"| {_pts(c['lower_bound'])} | {_pct(c['right_kept_ratio'])} "
                      f"({'-' if c['min_right_kept_ratio'] is None else _pct(c['min_right_kept_ratio'])}) "
                      f"| {'yes' if c['confirmed'] else 'no'} |")
-    if g["missing_reviews"]:
-        lines += ["", f"{g['missing_reviews']} triples had no recorded review (an incomplete recording) and are left out."]
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def _rule_table(rules: dict[str, Any]) -> list[str]:
