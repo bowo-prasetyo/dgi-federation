@@ -183,12 +183,17 @@ benchmarks/         phase1-smoke.jsonl (15 tasks: math, code, general)
                     hard-60.jsonl (complete-check, partial-check and code tracks) + generate_hard.py
 tests/              unit, integration and adversarial tests
 docs/decisions/     architecture decision records (ADRs)
+docs/phase1/        this design, and PHASE1_RESULTS.md: where the Phase 1 question stands
+docs/results/       each tested question, with its rule fixed before the run and its result
 ```
 
 ## 9. Next steps
 
-1. Run `configs/live.example.toml` with three genuinely different model families on a larger benchmark (at least 100 tasks per kind) and publish the four-arm table and the error correlations. On math-120 (all checks complete) Qwen3 8B alone was right on 118 of 120 and `verified_best_of_3` on 120, so a second model had nothing to add; `hard-60` is the follow-up, built so that "verified" and "correct" can differ.
-2. Feed the results back into spec v0.4. In particular: is the adversarial reviewer worth its cost, given how often it agrees with the objective check?
-3. Put the code verifier inside a container sandbox before running untrusted models.
-4. Start Phase 2 behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.
-5. Task-scoped role assignment ([ADR 0001](../decisions/0001-task-scoped-role-assignment.md)) is implemented for Phase 1 (§3.1), with the A–D experiment on mock models (`dgi experiment`). Next: run it on a small real pool of open models. `dgi record` records every answer and review a draw could need, once, on the GPU, and `--replay` runs the seeds on a CPU (`replay.py`; Colab steps in [`docs/colab/real-pool-experiment.md`](../colab/real-pool-experiment.md), config `configs/colab-pool.example.toml`). Then decide whether the review verdict should affect the status at all (today it is recorded as dissent only, so reviewer eligibility cannot change accuracy).
+Where the Phase 1 question stands, what it rests on and what is open: [PHASE1_RESULTS.md](PHASE1_RESULTS.md). Done so far: a real five-model pool recorded and replayed (`dgi record`, `--replay`), fixed roles confirmed against checked best-of-3 on maths, the review prompt and the self-contradiction rule, and configuration F adopted as the default (ADR 0001 §14.8).
+
+1. **Decide what the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? Answer it by replaying the existing recordings, then feed it into spec v0.4.
+2. **Put the code verifier inside a container sandbox** before running untrusted models on code.
+3. **Run the pool on other kinds of task:** hard-60's code and partial-check tracks, where "verified" and "correct" can differ.
+4. **Write the ADR 0001 wording into spec v0.4**, with the results above.
+5. **Pair complementarity, hidden calibration tasks, full lineage declarations and withdrawals** (ADR 0001 §14.8.6).
+6. **Start Phase 2** behind the `LocalRegistry` interface, using an existing BFT engine rather than new consensus code.
