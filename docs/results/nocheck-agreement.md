@@ -2,7 +2,7 @@
 
 [ADR 0002](../decisions/0002-what-the-review-is-for.md) Part B was accepted on a stand-in: maths tasks whose check was hidden ([review-gating.md](review-gating.md)). There, an answer two independent models agreed on was right about 93% of the time, and about 95% when the reviewer had not rejected it. The ADR says what that cannot show: tasks these models were *able* to check may be easier to agree on correctly than tasks that have no check. This page fixes, before any recording, the test on tasks that really have none. Results are added below when they are in, and the rule is not changed afterwards.
 
-**Status: a draft for the owner's approval.** The rule below, and the 80% floor in particular, must be confirmed before the first recording. Once a recording exists, it is not changed.
+**Status: fixed 2026-12-10, before any recording, with the owner's approval** (the 80% floor included). It is not changed once a recording exists.
 
 ## The tasks and the pool
 
