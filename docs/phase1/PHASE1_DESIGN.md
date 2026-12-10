@@ -191,7 +191,7 @@ docs/results/       each tested question, with its rule fixed before the run and
 
 Where the Phase 1 question stands, what it rests on and what is open: [PHASE1_RESULTS.md](PHASE1_RESULTS.md). Done so far: a real five-model pool recorded and replayed (`dgi record`, `--replay`), fixed roles confirmed against checked best-of-3 on maths, the review prompt and the self-contradiction rule, and configuration F adopted as the default (ADR 0001 §14.8).
 
-1. **Decide what the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? Answer it by replaying the existing recordings, then feed it into spec v0.4.
+1. **Decide what the review is for:** [ADR 0002](../decisions/0002-what-the-review-is-for.md). Part A is accepted. Part B waits on a replay test (`dgi gating`, [rule](../results/review-gating.md)).
 2. **Put the code verifier inside a container sandbox** before running untrusted models on code.
 3. **Run the pool on other kinds of task:** hard-60's code and partial-check tracks, where "verified" and "correct" can differ.
 4. **Write the ADR 0001 wording into spec v0.4**, with the results above.

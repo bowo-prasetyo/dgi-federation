@@ -1,4 +1,4 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reviews``, ``dgi reparse``,
+"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reviews``, ``dgi gating``, ``dgi reparse``,
 ``dgi verify-ledger``."""
 
 from __future__ import annotations
@@ -170,6 +170,27 @@ def _cmd_reviews(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_gating(args: argparse.Namespace) -> int:
+    from .eval.gating import gating_comparison, render_gating
+
+    cfg = load_config(Path(args.config))
+    tasks = load_tasks(Path(args.tasks))
+    try:
+        result = gating_comparison(cfg, tasks, Path(args.cache))
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    md = render_gating(result)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "gating.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "gating.md").write_text(md, encoding="utf-8")
+        print(f"wrote {out / 'gating.json'} and {out / 'gating.md'}", file=sys.stderr)
+    print(md)
+    return 0
+
+
 def _cmd_reparse(args: argparse.Namespace) -> int:
     from .replay import reparse
 
@@ -267,6 +288,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", required=True, help="the recorded answers and reviews")
     p.add_argument("--out", help="directory for reviews.json and reviews.md")
     p.set_defaults(func=_cmd_reviews)
+
+    p = sub.add_parser("gating", help="compare ways of accepting an answer without the objective check (ADR 0002)")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True)
+    p.add_argument("--cache", required=True, help="the recorded answers and reviews")
+    p.add_argument("--out", help="directory for gating.json and gating.md")
+    p.set_defaults(func=_cmd_gating)
 
     p = sub.add_parser("reparse", help="parse recorded replies again with the current parser, into a new cache")
     p.add_argument("--cache", required=True, help="the recorded answers")
