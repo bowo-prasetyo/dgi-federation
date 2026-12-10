@@ -89,7 +89,7 @@ Each artifact is signed only by the node that produced it. A signature means "th
 | check skipped or could not decide | answers agree, or cannot be compared | `inconclusive` | none |
 | check skipped or could not decide | answers differ | `disputed` | none |
 
-"No objective check" means the task has none (verifier type `none`, outcome `not_applicable`). A check that was skipped by configuration or could not evaluate an answer is not that case, and keeps the Phase 1 rule. "Review verdict" is the verdict after the self-contradiction rule: a rejection of an answer equivalent to the reviewer's own answer is recorded as `unclear` ([reviewer prompt](../results/reviewer-prompt.md)). A weakened role assignment (ADR 0001 §4.5) caps the status below `reproduced` and, without a check, below `agreed`: agreement is then `inconclusive`.
+"No objective check" means the task has none (verifier type `none`, outcome `not_applicable`). A check that was skipped by configuration or could not evaluate an answer is not that case, and keeps the Phase 1 rule. "Review verdict" is the verdict after the self-contradiction rule: a rejection of an answer equivalent to the reviewer's own answer is recorded as `unclear` ([reviewer prompt](../results/reviewer-prompt.md)). A weakened role assignment (ADR 0001 §4.5) caps the status below `reproduced` and, without a check, below `agreed`: agreement is then `inconclusive`. Records made under these rules carry the method reference `…synthesis@0.2`; `@0.1` records predate `agreed`.
 
 Rules that always hold:
 

@@ -26,7 +26,7 @@ from .registry import FINALITY_STATUS, LocalRegistry, RegistryError, checkpoint_
 from .tasks import Task
 from .transport import LocalBus
 
-METHOD_REFERENCE = "dgi-phase1/hypothesis-review-derivation-synthesis@0.1"
+METHOD_REFERENCE = "dgi-phase1/hypothesis-review-derivation-synthesis@0.2"
 WORKFLOW_TYPE = "hypothesis_verification_synthesis"
 
 

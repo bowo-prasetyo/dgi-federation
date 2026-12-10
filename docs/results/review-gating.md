@@ -92,3 +92,7 @@ Configuration A's own triple (qwen2.5:7b proposes, gemma3:4b derives, llama3.1:8
 - **Agreement accepts only about one hypothesis in five.** Most tasks without a check would still end `inconclusive` or `disputed`.
 - **A stand-in, not the real case.** These are maths tasks with the check hidden. Tasks that really have no check may be harder to agree on by chance and harder to review. Partial checks were not tested.
 - **No independence filter.** Every ordered pair of nodes was counted as an agreeing pair. Part B requires the pair to be established as independent (ADR 0002 §7, item 3), which this test did not apply.
+
+### After the result: the independence filter
+
+Added 2026-12-10, after the results above, and not part of the test. Synthesis gives *agreed* only to a hypothesis/derivation pair established as independent ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §6), which the test did not apply. `dgi gating` now also reports, as description, the same rules and the two comparisons over the triples whose pair passes that gate, judged from the declared node records in the config: section *Pairs established as independent* in its report, `independent_pairs` in its JSON. The rule fixed above and the decision it gave are unchanged. Neither recording has been replayed with it yet.
