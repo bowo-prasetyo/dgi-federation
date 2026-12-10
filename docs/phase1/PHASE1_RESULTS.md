@@ -49,7 +49,7 @@ These are described, not confirmed:
 
 | Item | State | Where |
 |---|---|---|
-| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Open. Answerable by replaying the recordings that exist, with no new GPU time. | design §9 item 2 |
+| **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Part A decided: where the check is complete, the review calibrates reviewer records and never changes a status. Part B (tasks without a check) waits on a replay test. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
 | **Other kinds of task.** Code, and checks that are only partial. | Not run on the real pool. Needs the code checker sandboxed first. | design §9 items 1, 3 |
 | **Code checker sandbox** | Open: a subprocess with resource limits, not a security sandbox. | design §9 item 3 |
 | **Spec v0.4** | ADR 0001 proposes wording; nothing is written into the spec yet. | design §9 item 2 |

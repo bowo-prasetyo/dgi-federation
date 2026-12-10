@@ -194,15 +194,23 @@ sh(f"rm -rf /kaggle/temp/dgi-federation && git clone -q -b {BRANCH} https://gith
 os.chdir("/kaggle/temp/dgi-federation")
 sh(["git", "log", "--oneline", "-1"])
 sh(["dgi", "reviews", "--config", CONFIG, "--tasks", TASKS, "--cache", found[0], "--out", f"{OUT}/reviews"])
+sh(["dgi", "gating", "--config", CONFIG, "--tasks", TASKS, "--cache", found[0], "--out", f"{OUT}/gating"])
 if CONFIGURATIONS:
     sh(["dgi", "experiment", "--config", CONFIG, "--tasks", TASKS, "--replay", found[0], "--seeds", "20",
         "--configurations", CONFIGURATIONS, "--out", f"{OUT}/experiment"] + warm)
-for report in (f"{OUT}/reviews/reviews.md", f"{OUT}/experiment/experiment.md"):
+for report in (f"{OUT}/reviews/reviews.md", f"{OUT}/gating/gating.md", f"{OUT}/experiment/experiment.md"):
     if os.path.exists(report):
         print(open(report).read(), flush=True)
 ```
 
-The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews are scored, which takes a few minutes.
+The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `gating/gating.md` compares ways of accepting an answer without the objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews and the gating comparison run, which takes a few minutes.
+
+**For ADR 0002's test** ([the rule](../results/review-gating.md)), set `CONFIGURATIONS = ""` and run the cell twice, once per recording:
+
+```python
+SET, RECORDING = "math-confirm", "pool-cache-mathconfirm-reviews"   # exploratory: attach notebookd3593730b2's output
+SET, RECORDING = "math-confirm2", "pool-cache-mathconfirm2"          # the confirmation: attach notebook9f164174c8's output
+```
 
 **Records carried over (warm-up).** To let the nodes' records start from an earlier recording instead of empty ([ADR 0001 §14.7.6](../decisions/0001-task-scoped-role-assignment.md#1476-records-carried-over)), attach that recording's output too and set `WARM_UP_SET` and `WARM_UP_RECORDING` to its task set and folder. Every run then works through those tasks first, under the same configuration and seed, and only `SET` is measured. Both recordings must have been made with the same prompts and settings, or the replay stops with an error. A run then takes about twice as long. For the [warm-start test of F](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start), set:
 
