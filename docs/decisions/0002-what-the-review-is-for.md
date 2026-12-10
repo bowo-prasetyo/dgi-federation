@@ -1,6 +1,6 @@
 # ADR 0002: What the adversarial review is for
 
-- **Status:** Part A **accepted** (2026-12-10). Part B **proposed**, and decided by the test fixed in §4 ([the rule](../results/review-gating.md)).
+- **Status:** Part A **accepted** (2026-12-10). Part B **accepted** (2026-12-10), by the test fixed in §4: both comparisons confirmed on math-confirm2 ([results](../results/review-gating.md#results)).
 - **Date:** 2026-12-10
 - **Spec sections:** §4.7 (statuses), §4.8, §9.5–9.8 (performance records)
 - **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) §6 (reviewer records) and §14.8 (calibration tasks), [Phase 1 results](../phase1/PHASE1_RESULTS.md)
@@ -24,15 +24,15 @@ So the question splits in two. Where the check is complete, the review cannot im
 2. **The review's purpose there is calibration.** Each verdict is scored against the check and goes into the reviewer's record (ADR 0001 §6). Its concerns stay in the record as dissent.
 3. **The cost stays for now.** Every workflow is still reviewed, so the records grow as fast as possible while the pool is small. Reviewing only a random share of complete-check workflows is the obvious saving; when and how much is an open question (§7, item 1).
 
-## 3. Decision, Part B: tasks without a check (proposed)
+## 3. Decision, Part B: tasks without a check (accepted)
 
-Proposed, to be accepted or rejected by the test in §4:
+Accepted 2026-12-10, after the test in §4 confirmed both comparisons on math-confirm2 (§4.1):
 
 1. **The review alone never accepts an answer.** A reviewer's acceptance is not evidence enough without a check.
 2. **The main signal is agreement.** Where no objective check is possible, a hypothesis whose answer an independent derivation reproduces may be recorded as *agreed*: a status below `supported`, which stays reserved for answers that passed a check. Agreement is recorded as a signal, never as proof (as synthesis already says: "model agreement is not verification").
 3. **The review can only lower.** If the reviewer rejects an agreed answer (after the self-contradiction rule), it is not recorded as agreed; it is `disputed`. A reviewer's acceptance never raises a status.
 
-Today, a task with no check ends `inconclusive` or `disputed` and nothing is accepted. Part B would let agreement accept some answers there, and the review remove some of those.
+Today, a task with no check ends `inconclusive` or `disputed` and nothing is accepted. Part B lets agreement accept some answers there, and the review remove some of those, once synthesis has the *agreed* status (§6).
 
 **Partial checks are not covered yet.** A hypothesis that passes a partial check is `supported`, with a limitation. Whether a reviewer's rejection should lower that is the same question on different tasks, and needs a recording of tasks whose checks really are partial (hard-60's partial-check track). Part B does not decide it.
 
@@ -45,6 +45,21 @@ Fixed before the confirmation run, in [docs/results/review-gating.md](../results
 - **Comparison 1, agreement against the review alone:** Part B item 1–2 needs agreement's precision to be higher, with the bootstrap lower bound above zero.
 - **Comparison 2, agreement with the review lowering against agreement alone:** Part B item 3 needs the lowering to raise precision, with the lower bound above zero, while keeping at least 80% of the right answers agreement accepts.
 - **Outcomes:** both confirmed: Part B is accepted. Only comparison 1: B is accepted without item 3, and the review stays advice-only everywhere. Neither: B is rejected, and tasks without a check keep today's statuses.
+
+### 4.1 Result
+
+Run 2026-12-10 ([details](../results/review-gating.md#results)). On math-confirm2, the confirmation set:
+
+- **Comparison 1 confirmed.** Agreement's precision was 92.8%, the review alone's 50.7%: +42.1 points, lower bound +36.6.
+- **Comparison 2 confirmed.** Agreement unless the reviewer rejects reached 95.1%: +2.4 points over agreement alone, lower bound +1.1, keeping 89.0% of agreement's right answers.
+
+math-confirm, exploratory, came out the same way (+36.5 and +2.3 points). Part B is accepted with item 3.
+
+Limits of the result, carried into the consequences (§6) and open questions (§7):
+
+- The review's gain is about two points of precision. The veto is kept because it is cheap to apply and costs no extra call (the review runs anyway for Part A), not because it is large.
+- Agreement accepted about one hypothesis in five (coverage 22.6%).
+- The test counted every pair of nodes. Agreement between a pair not established as independent was not separated out (§7, item 3).
 
 **What this test can and cannot show.** Maths tasks with the check hidden stand in for tasks without a check. They are tasks these models were *able* to check, and agreement on them may be more meaningful than on open questions. A confirmation supports Part B for tasks like these. Tasks whose checks really are missing or partial need their own recording.
 
@@ -62,8 +77,8 @@ Fixed before the confirmation run, in [docs/results/review-gating.md](../results
 
 - Part A changes no code: it records the purpose of what Phase 1 already does.
 - `dgi gating` is added for the test, and runs in the Kaggle replay cell. It makes no model calls.
-- If Part B is accepted, synthesis gets the *agreed* status for tasks without a check, and the status rules in the design and the spec change. That is a separate change, made only after the test.
-- Spec v0.4 should say what the review is for. Proposed wording, for Part A: *"Where a task has a complete objective check, the adversarial review does not affect the status. Its verdicts are scored against the check and form the reviewer's performance record."*
+- Part B is accepted, so synthesis gets the *agreed* status for tasks without a check, given only to a pair established as independent (§7, item 3), and the status rules in the design and the spec change. That is a separate code change, not yet made.
+- Spec v0.4 should say what the review is for. Proposed wording, for Part A: *"Where a task has a complete objective check, the adversarial review does not affect the status. Its verdicts are scored against the check and form the reviewer's performance record."* For Part B: *"Where a task has no objective check, an answer reproduced by an independent derivation may be recorded as agreed, a status below supported. A reviewer's rejection prevents it; a reviewer's acceptance never raises a status."*
 
 ## 7. Open questions
 

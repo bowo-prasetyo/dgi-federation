@@ -54,4 +54,41 @@ dgi gating --config configs/colab-pool.example.toml --tasks benchmarks/math-conf
 
 ## Results
 
-*Not run yet.*
+Both recordings were replayed on 2026-12-10 from main at `11ca5e8`, on a CPU with no model calls: math-confirm in notebook `notebookaeb88cd03b`, math-confirm2 in notebook `notebook2f7319556c`.
+
+### Confirmation: math-confirm2
+
+11,376 hypotheses scored (201 tasks, up to 60 triples each), 4,092 of them right.
+
+| Comparison | Precision difference | Lower bound (1.25th percentile) | Right kept, first rule / second | Confirmed |
+|---|---|---|---|---|
+| 1. Agree − reviewer accepts | +42.1 points | +36.6 | (not part of the rule) | **yes** |
+| 2. Agree, reviewer did not reject − agree | +2.4 points | +1.1 | 89.0% (at least 80% needed) | **yes** |
+
+**Decision, by the table above: ADR 0002 Part B is accepted**, with item 3.
+
+### Every rule, both recordings
+
+Precision is right answers among those accepted. Coverage is the share of all hypotheses accepted; right kept is the share of right hypotheses accepted.
+
+| Rule | math-confirm2 (confirmation) | math-confirm (exploratory) |
+|---|---|---|
+| Accept every hypothesis | 36.0% | 40.4% |
+| Reviewer accepts | 50.7% (coverage 51.8%) | 57.0% (coverage 54.5%) |
+| Hypothesis and derivation agree | 92.8% (coverage 22.6%, right kept 58.2%) | 93.5% (coverage 25.8%, right kept 59.7%) |
+| They agree, and the reviewer did not reject | 95.1% (coverage 19.6%, right kept 51.8%) | 95.8% (right kept 55.3%) |
+| They agree, and the reviewer accepts | 94.8% | 96.0% |
+| *Not part of the test:* the same model twice (`node-a`) | 66.1% (coverage 82.1%) | 62.6% |
+
+On math-confirm the two comparisons came out the same way: +36.5 points (lower bound +31.7) and +2.3 points (lower bound +1.2, right kept 92.6%).
+
+Configuration A's own triple (qwen2.5:7b proposes, gemma3:4b derives, llama3.1:8b reviews), reported as description: on math-confirm2, agreement accepted 51 answers and all 51 were right; with the review lowering, 42 of 42. On math-confirm, 58 of 60 and 49 of 49.
+
+### What this shows, and what it does not
+
+- **The review is not evidence enough on its own.** Its acceptances were right about half the time, against a base rate of 36–40%.
+- **Agreement between two different models is the strong signal.** Agreed answers were right about 93% of the time. The same model agreeing with itself was right about 64%: the second model adds what a second sample does not.
+- **The review's veto is real but small.** It adds about two points of precision, at the cost of about one right agreed answer in ten.
+- **Agreement accepts only about one hypothesis in five.** Most tasks without a check would still end `inconclusive` or `disputed`.
+- **A stand-in, not the real case.** These are maths tasks with the check hidden. Tasks that really have no check may be harder to agree on by chance and harder to review. Partial checks were not tested.
+- **No independence filter.** Every ordered pair of nodes was counted as an agreeing pair. Part B requires the pair to be established as independent (ADR 0002 §7, item 3), which this test did not apply.
