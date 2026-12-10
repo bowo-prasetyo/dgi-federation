@@ -68,4 +68,34 @@ dgi gating --config configs/colab-pool6.example.toml --tasks benchmarks/nocheck-
 
 ## Results
 
-None yet.
+### Exploratory: nocheck-explore
+
+Recorded 2026-12-10 from main at `b68834a` in notebook `notebook3a29602517` (GPU T4 x2; 7,600 calls, all recorded), and replayed on a CPU in notebook `notebook692c9a5eec`. Description only: nothing in the rule depends on it.
+
+Over the triples whose pair is established as independent (15,984 hypotheses, 14,832 right; 10 of 15 pairs pass, as expected):
+
+| | Result | Threshold in the rule |
+|---|---|---|
+| Comparison 1: agree − reviewer accepts | +3.0 points, lower bound +2.0 | above 0 |
+| Comparison 2: agree, reviewer did not reject − agree | +0.2 points, lower bound +0.0 (above 0 before rounding); right kept 99.5% | above 0, and at least 80% kept |
+| Floor: precision of *agree, reviewer did not reject* | 99.6% | at least 80% |
+
+| Rule (independent triples) | Precision | Coverage | Right kept |
+|---|---|---|---|
+| Accept every hypothesis | 92.8% | 100.0% | 100.0% |
+| Reviewer accepts | 96.5% | 95.3% | 99.1% |
+| Hypothesis and derivation agree | 99.4% | 87.1% | 93.3% |
+| They agree, and the reviewer did not reject | 99.6% | 86.5% | 92.8% |
+| They agree, and the reviewer accepts | 99.6% | 86.2% | 92.6% |
+
+Over every triple (23,980 hypotheses): comparison 1 +3.2 (lower bound +2.1), comparison 2 +0.2 (lower bound +0.0). The same model twice (qwen2.5:7b's two samples agreeing) gave 98.0% at full coverage: with short factual answers, its second sample always matched its first.
+
+What it shows, before the confirmation run:
+
+- **These questions are easy for this pool.** Accepting every hypothesis is right 92.8% of the time, against 36–40% on the maths stand-in. Agreement still cuts the wrong acceptances about twelvefold (from 7.2% to 0.6%), keeping 87% of the hypotheses.
+- **The review's veto barely matters here.** With so few wrong answers left after agreement, it adds 0.2 points, and its lower bound is only just above zero. On the confirmation set, comparison 2 may go either way. This was noted here before the confirmation run; the rule is not changed for it.
+- **Reviewers almost never reject a right answer** on these tasks (0.7% after the self-contradiction rule, against 11–14% on maths), and catch about half the wrong ones (48%).
+
+### Confirmation: nocheck-confirm
+
+Not recorded yet.
