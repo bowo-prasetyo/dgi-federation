@@ -61,7 +61,7 @@ Limits of the result, carried into the consequences (§6) and open questions (§
 - Agreement accepted about one hypothesis in five (coverage 22.6%).
 - The test counted every pair of nodes. Agreement between a pair not established as independent was not separated out (§7, item 3).
 
-**What this test can and cannot show.** Maths tasks with the check hidden stand in for tasks without a check. They are tasks these models were *able* to check, and agreement on them may be more meaningful than on open questions. A confirmation supports Part B for tasks like these. Tasks whose checks really are missing or partial need their own recording.
+**What this test can and cannot show.** Maths tasks with the check hidden stand in for tasks without a check. They are tasks these models were *able* to check, and agreement on them may be more meaningful than on open questions. A confirmation supports Part B for tasks like these. Tasks whose checks really are missing or partial need their own recording. The test on tasks with no check is fixed in [nocheck-agreement.md](../results/nocheck-agreement.md) (factual questions, six-model pool), before its recording.
 
 ## 5. Alternatives considered
 

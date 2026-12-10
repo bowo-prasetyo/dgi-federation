@@ -90,7 +90,7 @@ Configuration A's own triple (qwen2.5:7b proposes, gemma3:4b derives, llama3.1:8
 - **Agreement between two different models is the strong signal.** Agreed answers were right about 93% of the time. The same model agreeing with itself was right about 64%: the second model adds what a second sample does not.
 - **The review's veto is real but small.** It adds about two points of precision, at the cost of about one right agreed answer in ten.
 - **Agreement accepts only about one hypothesis in five.** Most tasks without a check would still end `inconclusive` or `disputed`.
-- **A stand-in, not the real case.** These are maths tasks with the check hidden. Tasks that really have no check may be harder to agree on by chance and harder to review. Partial checks were not tested.
+- **A stand-in, not the real case.** These are maths tasks with the check hidden. Tasks that really have no check may be harder to agree on by chance and harder to review. Partial checks were not tested. The test on tasks that really have no check is [nocheck-agreement.md](nocheck-agreement.md).
 - **No independence filter.** Every ordered pair of nodes was counted as an agreeing pair. Part B requires the pair to be established as independent (ADR 0002 §7, item 3), which this test did not apply.
 
 ### After the result: the independence filter
