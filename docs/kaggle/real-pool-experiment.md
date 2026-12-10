@@ -33,12 +33,14 @@ assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs
 
 SET = "math-60"  # or "math-60b" / "math-confirm" / "math-confirm2" (201 new tasks each): see "Confirming on held-out tasks"
 REVIEWS_ONLY = False  # True: re-record only the reviews of an attached recording: see "Re-recording only the reviews"
+POOL = 5  # 6 adds OLMo 2 7B (node-f), for new recordings only: see "The six-model pool"
 W = "/kaggle/working"
-NAME = SET.replace("-", "")
+NAME = SET.replace("-", "") + ("-pool6" if POOL == 6 else "")
 TAG = NAME + ("-reviews" if REVIEWS_ONLY else "")
 CACHE, OUT = f"{W}/pool-cache-{TAG}", f"{W}/pool-results-{TAG}"
-CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
-MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"]
+CONFIG = "configs/colab-pool6.example.toml" if POOL == 6 else "configs/colab-pool.example.toml"
+TASKS = f"benchmarks/{SET}.jsonl"
+MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"] + (["olmo2:7b"] if POOL == 6 else [])
 RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
 LOG = open(f"{W}/run.log", "a")
 
@@ -69,7 +71,7 @@ if REVIEWS_ONLY:
     EARLIER = found[0]
     say(f"reviewing again the answers in {EARLIER}")
 
-# 2. Ollama and the five models (about 17 GB)
+# 2. Ollama and the models (about 17 GB for the five; POOL = 6 adds one more 7B model)
 # A mirror that is mid-sync can fail `apt-get update` for one index: that is ignored, and the install retried.
 sh("command -v zstd > /dev/null || for i in 1 2 3; do apt-get -qq update > /dev/null; "
    "apt-get -qq install -y zstd > /dev/null && break; sleep 20; done", check=False)
@@ -166,11 +168,13 @@ assert sys.version_info >= (3, 11), f"Python {sys.version} is too old; dgi needs
 
 SET = "math-confirm"
 RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
+POOL = 5  # 6 for a recording made with POOL = 6 (its folder name ends in -pool6)
 BRANCH = "main"  # the code to replay with
 CONFIGURATIONS = "A,B,C,D,E,F"  # "" to skip the experiment and only score the reviews
 WARM_UP_SET, WARM_UP_RECORDING = "", ""  # e.g. "math-confirm", "pool-cache-mathconfirm-reviews": see below
 W = "/kaggle/working"
-CONFIG, TASKS = "configs/colab-pool.example.toml", f"benchmarks/{SET}.jsonl"
+CONFIG = "configs/colab-pool6.example.toml" if POOL == 6 else "configs/colab-pool.example.toml"
+TASKS = f"benchmarks/{SET}.jsonl"
 OUT = f"{W}/replay-{RECORDING}"
 
 def sh(cmd, check=True):
@@ -221,6 +225,13 @@ WARM_UP_SET, WARM_UP_RECORDING = "math-confirm", "pool-cache-mathconfirm-reviews
 ```
 
 and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-reviews.zip`'s (`notebookd3593730b2`).
+
+## The six-model pool
+
+`POOL = 6` records with `configs/colab-pool6.example.toml`: the same five models with the same settings, and OLMo 2 7B (`olmo2:7b`) as `node-f`. It is for the benchmark of tasks that really have no objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §4). Only 6 of the five-model pool's 10 pairs can be established as independent, because phi4-mini's lineage is declared only as partial; OLMo 2 adds 4 more (10 of 15). Its lineage, and why it counts as declared, is written in the config.
+
+- **New recordings only.** The output folder ends in `-pool6` (for example `pool-cache-<set>-pool6`), so a six-model recording is never mixed with a five-model one. Recordings made with five models have no answers from `node-f`: replay them with `POOL = 5`, as before.
+- **Check before the first run:** the tag `olmo2:7b` and its download size were not confirmed when this was written. The cell stops at the download if the tag is wrong. A sixth model also takes recording time: every model answers every task and reviews every other model's answer.
 
 ## Continuing an unfinished recording
 
