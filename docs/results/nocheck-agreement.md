@@ -98,4 +98,35 @@ What it shows, before the confirmation run:
 
 ### Confirmation: nocheck-confirm
 
-Not recorded yet.
+Recorded 2026-12-10 from main at `704436e` in notebook `notebook3d25191a82` (GPU T4 x2; 7,600 calls, all recorded), and replayed on a CPU in notebook `notebook6375b2035f` on 2026-12-11. This is the run the rule decides on.
+
+Over the triples whose pair is established as independent (15,984 hypotheses, 14,848 right; 10 of 15 pairs pass, as expected):
+
+| | Result | Threshold in the rule | Outcome |
+|---|---|---|---|
+| Comparison 1: agree − reviewer accepts | +2.6 points, lower bound +1.6 | above 0 | **confirmed** |
+| Comparison 2: agree, reviewer did not reject − agree | +0.3 points, lower bound +0.1; right kept 99.2% | above 0, and at least 80% kept | **confirmed** |
+| Floor: precision of *agree, reviewer did not reject* | 99.6% | at least 80% | **met** |
+
+**Decision, by the table above: ADR 0002 Part B stands on tasks that really have no check.**
+
+| Rule (independent triples) | Precision | Coverage | Right kept |
+|---|---|---|---|
+| Accept every hypothesis | 92.9% | 100.0% | 100.0% |
+| Reviewer accepts | 96.7% | 94.8% | 98.7% |
+| Hypothesis and derivation agree | 99.3% | 88.0% | 94.1% |
+| They agree, and the reviewer did not reject | 99.6% | 87.0% | 93.3% |
+| They agree, and the reviewer accepts | 99.7% | 86.6% | 93.0% |
+
+Description, not part of the test:
+
+- **Every triple** (23,980 hypotheses): comparison 1 +2.9 (lower bound +1.8), comparison 2 +0.4 (lower bound +0.1). The same model twice gave 99.0% at full coverage.
+- **The federation as run** (configuration F, one draw): 169 answers accepted as `agreed`, 168 right and 1 wrong; 29 tasks `disputed`. One task was `refuted` because the hypothesis node returned no answer.
+- **Wrong acceptances:** accepting every hypothesis is wrong 7.1% of the time; agreement with the review lowering is wrong 0.4% of the time (50 of 13,908), keeping 87% of the hypotheses.
+
+What the result does and does not support:
+
+- **It confirms what the exploratory run suggested, on separate questions.** Both comparisons and the floor hold.
+- **Comparison 2 passed narrowly.** Its lower bound is +0.1 point: the review's veto adds little on these tasks because agreement leaves few wrong answers for it to remove. It is confirmed by the rule as fixed; how much it matters is a separate question.
+- **The questions were easy for this pool** (92.9% of hypotheses right before any rule), as noted before this run. The floor is met by a wide margin, so the result says `agreed` is reliable on stable factual questions like these. It does not show that it stays reliable where models are often wrong.
+- **One person runs every node**, so operator independence is declared, not real, as in every recording so far.
