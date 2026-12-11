@@ -1,5 +1,5 @@
 """Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reviews``, ``dgi gating``, ``dgi reparse``,
-``dgi verify-ledger``."""
+``dgi verify-ledger``, ``dgi check-weights``."""
 
 from __future__ import annotations
 
@@ -232,6 +232,20 @@ def _provenance_flag(p: argparse.ArgumentParser) -> None:
                         "in --state-dir, record the change in the ledger as a new provenance version")
 
 
+def _cmd_check_weights(args) -> int:
+    from .weights import check_weights
+
+    text = Path(args.listing).read_text(encoding="utf-8") if args.listing else sys.stdin.read()
+    result = check_weights(load_config(Path(args.config)), text)
+    for line in result.matched:
+        print(f"ok        {line}")
+    for line in result.unchecked:
+        print(f"unchecked {line}")
+    for line in result.problems:
+        print(f"MISMATCH  {line}")
+    return 0 if result.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -300,6 +314,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", required=True, help="the recorded answers")
     p.add_argument("--out", required=True, help="a new directory for the reparsed answers")
     p.set_defaults(func=_cmd_reparse)
+
+    p = sub.add_parser("check-weights", help="compare `ollama list` with the weights_hash each node declares")
+    p.add_argument("--config", required=True)
+    p.add_argument("--listing", help="a file with the output of `ollama list` (default: read it from stdin)")
+    p.set_defaults(func=_cmd_check_weights)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

@@ -82,7 +82,7 @@ If a tag no longer exists, choose another model from the same family and change 
 !pip install -q -e .
 ```
 
-Optional: copy each model's ID from `ollama list` into `weights_hash` in the config, as described in its comments. A model re-pulled with new weights then shows up as a provenance change.
+The config declares each model's ID from `ollama list` as `weights_hash` (taken on Kaggle, 2026-12-10). Before recording, check that Ollama still serves those weights: `!ollama list | dgi check-weights --config configs/colab-pool.example.toml` prints `MISMATCH` and exits with an error if a tag now points to other weights. In that case record into a new cache and update the ID.
 
 ### 6. Record (resumable)
 

@@ -38,8 +38,10 @@
 # prompt or inference setting invalidates the recorded answers: replay refuses
 # them, and you record into a new cache directory.
 #
-# Provenance: put each model's ID from `ollama list` in weights_hash, e.g.
-# weights_hash = "ollama:845dbda0ea48", so a silently re-pulled model shows up.
+# Provenance: weights_hash is each model's ID from `ollama list` on Kaggle
+# (2026-12-10). The recording cell runs `dgi check-weights` before recording and
+# stops if Ollama now serves other weights under the same tag. If a tag was
+# re-published on purpose, record into a new cache and update the ID here.
 #
 # Lineage: "declared" means the base model and its maker are stated in the
 # public model card; the four base models here were trained separately by
@@ -105,6 +107,7 @@ role = "hypothesis"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "qwen2.5:7b"
+weights_hash = "ollama:845dbda0ea48"
 family = "qwen"
 provider = "self-hosted"
 lineage_status = "declared"
@@ -126,6 +129,7 @@ role = "review"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "llama3.1:8b"
+weights_hash = "ollama:46e0c10c039e"
 family = "llama"
 provider = "self-hosted"
 lineage_status = "declared"
@@ -147,6 +151,7 @@ role = "derivation"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "gemma3:4b"
+weights_hash = "ollama:68ceab7e468a"
 family = "gemma"
 provider = "self-hosted"
 lineage_status = "declared"
@@ -167,6 +172,7 @@ operator_id = "operator-4"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "phi4-mini"
+weights_hash = "ollama:78fad5d182a7"
 family = "phi"
 provider = "self-hosted"
 lineage_status = "partial"
@@ -187,6 +193,7 @@ operator_id = "operator-5"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "granite3.3:2b"
+weights_hash = "ollama:07bd1f170855"
 family = "granite"
 provider = "self-hosted"
 lineage_status = "declared"
@@ -207,6 +214,7 @@ operator_id = "operator-6"
 infrastructure = ["host:colab-t4"]
 [nodes.model]
 model_id = "olmo2:7b"
+weights_hash = "ollama:4208d3b406db"
 family = "olmo"
 provider = "self-hosted"
 lineage_status = "declared"

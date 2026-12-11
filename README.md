@@ -145,7 +145,7 @@ dgi eval --config configs/colab-ollama.example.toml --tasks benchmarks/hard-60.j
 
 That skips the 20 code tasks. To include them, use `configs/ollama-code.example.toml`, which turns code execution on: model-written code then runs in the notebook VM without a real sandbox, so only do it on a throwaway session with nothing private attached.
 
-`benchmarks/nocheck-explore.jsonl` and `benchmarks/nocheck-confirm.jsonl` (made by `benchmarks/generate_nocheck.py`) are for tasks that really have no objective check ([ADR 0002](docs/decisions/0002-what-the-review-is-for.md) §4): 200 short factual questions each (60 years, 45 numbers, 55 names, 40 multiple choice), sharing no question. With no check, the federation can at best record an answer as `agreed`, when an independent derivation reproduces it. The questions and reference answers were written by hand.
+`benchmarks/nocheck-explore.jsonl` and `benchmarks/nocheck-confirm.jsonl` (made by `benchmarks/generate_nocheck.py`) are for tasks that really have no objective check ([ADR 0002](docs/decisions/0002-what-the-review-is-for.md) §4): 200 short factual questions each (60 years, 45 numbers, 55 names, 40 multiple choice), sharing no question. With no check, the federation can at best record an answer as `agreed`, when an independent derivation reproduces it. The questions and reference answers were written by hand. `benchmarks/nocheck-hard.jsonl` (made by `benchmarks/generate_nocheck_hard.py`) is one more set of 200, with the same mix, asking about less often repeated facts, for the [test on harder questions](docs/results/nocheck-hard.md).
 
 ## Task format
 

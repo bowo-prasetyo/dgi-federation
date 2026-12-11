@@ -42,6 +42,7 @@ CONFIG = "configs/colab-pool6.example.toml" if POOL == 6 else "configs/colab-poo
 TASKS = f"benchmarks/{SET}.jsonl"
 MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"] + (["olmo2:7b"] if POOL == 6 else [])
 RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
+CHECK_WEIGHTS = True  # stop if Ollama serves other weights than the config declares: see "Model weights"
 LOG = open(f"{W}/run.log", "a")
 
 def say(text):
@@ -92,6 +93,8 @@ sh("rm -rf /kaggle/temp/dgi-federation && git clone -q https://github.com/bowo-p
    "/kaggle/temp/dgi-federation && pip install -q -e /kaggle/temp/dgi-federation", check=True)
 os.chdir("/kaggle/temp/dgi-federation")
 sh(["git", "log", "--oneline", "-1"])
+if CHECK_WEIGHTS:
+    sh(f"ollama list | dgi check-weights --config {CONFIG}", check=True)
 
 # 4. Record (resumes from the answers carried over; stops cleanly when time is short)
 status = sh(["dgi", "record", "--config", CONFIG, "--tasks", TASKS, "--cache", CACHE,
@@ -230,9 +233,19 @@ and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-
 
 `POOL = 6` records with `configs/colab-pool6.example.toml`: the same five models with the same settings, and OLMo 2 7B (`olmo2:7b`) as `node-f`. It is for the benchmark of tasks that really have no objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md) §4). Only 6 of the five-model pool's 10 pairs can be established as independent, because phi4-mini's lineage is declared only as partial; OLMo 2 adds 4 more (10 of 15). Its lineage, and why it counts as declared, is written in the config.
 
-- **The benchmark it is for:** `SET = "nocheck-explore"`, then `SET = "nocheck-confirm"`, each with `POOL = 6`. Their outputs are named `dgi-nocheckexplore-pool6.zip` and `dgi-nocheckconfirm-pool6.zip`. The test they answer is fixed in advance in docs/results before the first recording.
+- **The benchmark it is for:** `SET = "nocheck-explore"`, then `SET = "nocheck-confirm"`, each with `POOL = 6`. Their outputs are named `dgi-nocheckexplore-pool6.zip` and `dgi-nocheckconfirm-pool6.zip`. Then `SET = "nocheck-hard"`, the harder set, with output `dgi-nocheckhard-pool6.zip`. Each test is fixed in advance in docs/results before its recording.
 - **New recordings only.** The output folder ends in `-pool6` (for example `pool-cache-<set>-pool6`), so a six-model recording is never mixed with a five-model one. Recordings made with five models have no answers from `node-f`: replay them with `POOL = 5`, as before.
-- **Check before the first run:** the tag `olmo2:7b` and its download size were not confirmed when this was written. The cell stops at the download if the tag is wrong. A sixth model also takes recording time: every model answers every task and reviews every other model's answer.
+- **Recording time:** a sixth model answers every task and reviews every other model's answer. With short factual answers a 200-task recording took about 1h45m on a T4 (2026-12-10).
+
+## Model weights
+
+An Ollama tag such as `qwen2.5:7b` can be re-published with new weights, and a recording made partly before and partly after would mix two models under one name. Each model in `configs/colab-pool.example.toml` and `configs/colab-pool6.example.toml` therefore declares the ID `ollama list` showed on Kaggle on 2026-12-10, as `weights_hash = "ollama:<id>"`.
+
+With `CHECK_WEIGHTS = True` (the default), the cell runs `ollama list | dgi check-weights --config ...` after the install and before recording. Each model prints `ok` or `MISMATCH`, and a mismatch stops the run before anything is recorded:
+
+- **A mismatch** means Ollama now serves other weights under that tag. Do not continue an earlier recording with it. To record with the new weights, start a new recording (a new cache) and update the ID in the config in the same change, so the recording and the config agree.
+- **`CHECK_WEIGHTS = False`** skips the check, for example to look at a new model before its ID is written down. A recording made that way is not tied to the declared weights.
+- **Replay** needs no GPU and no Ollama, so it does not run the check.
 
 ## Continuing an unfinished recording
 
