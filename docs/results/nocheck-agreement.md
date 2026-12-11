@@ -130,3 +130,5 @@ What the result does and does not support:
 - **Comparison 2 passed narrowly.** Its lower bound is +0.1 point: the review's veto adds little on these tasks because agreement leaves few wrong answers for it to remove. It is confirmed by the rule as fixed; how much it matters is a separate question.
 - **The questions were easy for this pool** (92.9% of hypotheses right before any rule), as noted before this run. The floor is met by a wide margin, so the result says `agreed` is reliable on stable factual questions like these. It does not show that it stays reliable where models are often wrong.
 - **One person runs every node**, so operator independence is declared, not real, as in every recording so far.
+
+The follow-up on harder questions, with the same rule and a difficulty condition fixed in advance, is [nocheck-hard.md](nocheck-hard.md).

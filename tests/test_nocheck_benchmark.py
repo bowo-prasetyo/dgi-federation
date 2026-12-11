@@ -75,3 +75,53 @@ def test_the_mock_federation_runs_the_benchmark(mock_config):
     report = run_eval(build_federation(mock_config, tasks), tasks)
     assert report["progress"]["tasks_done"] == len(tasks)
     assert set(report["federation_status_counts"]) <= {"agreed", "disputed", "inconclusive"}
+
+
+# The harder set (docs/results/nocheck-hard.md)
+HARD = load_tasks(ROOT / "benchmarks" / "nocheck-hard.jsonl")
+
+
+def test_the_generator_reproduces_the_hard_set():
+    out = subprocess.run([sys.executable, str(ROOT / "benchmarks" / "generate_nocheck_hard.py")],
+                         capture_output=True, text=True, check=True, cwd=ROOT)
+    assert out.stdout == (ROOT / "benchmarks" / "nocheck-hard.jsonl").read_text(encoding="utf-8")
+
+
+def test_the_hard_set_has_the_same_mix_and_balanced_letters():
+    assert len(HARD) == 200 and len({t.prompt for t in HARD}) == 200
+    assert [t.task_id for t in HARD] == [f"nocheck-h{i:03d}" for i in range(1, 201)]
+    assert Counter(t.verifier["answer_type"] for t in HARD) == {"year": 60, "name": 55, "number": 45, "choice": 40}
+    letters = Counter(t.reference["accepted_answers"][0] for t in HARD if t.verifier["answer_type"] == "choice")
+    assert letters == {"A": 10, "B": 10, "C": 10, "D": 10}
+    for t in HARD:
+        assert t.kind == "general" and t.track == "no-check" and t.verifier["type"] == "none" and t.answer_format
+
+
+def test_the_hard_set_shares_no_question_with_any_other_benchmark():
+    hard = {t.prompt for t in HARD}
+    for path in sorted((ROOT / "benchmarks").glob("*.jsonl")):
+        if path.name != "nocheck-hard.jsonl":
+            assert not hard & {t.prompt for t in load_tasks(path)}, path.name
+
+
+def test_hard_references_score_right_and_distractors_wrong():
+    scorer = Scorer(allow_code_execution=False)
+    for t in HARD:
+        assert scorer.is_correct(t, t.mock["correct"]) is True, t.task_id
+        for d in t.mock["distractors"]:
+            assert scorer.is_correct(t, d) is False, (t.task_id, d)
+
+
+def test_hard_spelling_variants_agree():
+    by_prompt = {t.prompt: t for t in HARD}
+    mongolia = by_prompt["What is the capital of Mongolia?"]
+    assert answers_equivalent(mongolia, "Ulan Bator", "Ulaanbaatar") is False  # different words: both are accepted
+    assert Scorer(allow_code_execution=False).is_correct(mongolia, "Ulan Bator") is True
+    roentgen = by_prompt["Who discovered X-rays in 1895?"]
+    assert answers_equivalent(roentgen, "Röntgen", "Rontgen") is True  # accents are ignored
+
+
+def test_the_mock_federation_runs_the_hard_set(mock_config):
+    tasks = HARD[::20]
+    report = run_eval(build_federation(mock_config, tasks), tasks)
+    assert report["progress"]["tasks_done"] == len(tasks)

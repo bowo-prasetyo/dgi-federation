@@ -491,9 +491,9 @@ def _year_text(y: int) -> str:
     return f"{-y} BC" if y < 0 else str(y)
 
 
-def _year_tasks() -> list[dict[str, Any]]:
+def _year_tasks(years: list[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
     out = []
-    for prompt, y in YEARS:
+    for prompt, y in YEARS if years is None else years:
         wrong = [_year_text(y + 1 if y != -1 else 1), _year_text(y - 10 if y - 10 != 0 else -10)]
         out.append({"category": "year", "prompt": prompt, "answer_format": YEAR_FMT,
                     "verifier": {"type": "none", "answer_type": "year"},
@@ -501,9 +501,9 @@ def _year_tasks() -> list[dict[str, Any]]:
     return out
 
 
-def _number_tasks() -> list[dict[str, Any]]:
+def _number_tasks(numbers: list[tuple[str, str, str, str]] | None = None) -> list[dict[str, Any]]:
     out = []
-    for prompt, value, fmt, category in NUMBERS:
+    for prompt, value, fmt, category in NUMBERS if numbers is None else numbers:
         v = float(value)
         wrong = [f"{v + 1:g}", f"{v + 10:g}"]
         out.append({"category": category, "prompt": prompt, "answer_format": fmt,
@@ -512,10 +512,11 @@ def _number_tasks() -> list[dict[str, Any]]:
     return out
 
 
-def _name_tasks() -> list[dict[str, Any]]:
+def _name_tasks(names: list[tuple[str, list[str], str]] | None = None) -> list[dict[str, Any]]:
+    names = NAMES if names is None else names
     out = []
-    for i, (prompt, accepted, group) in enumerate(NAMES):
-        others = [a[0] for j, (_, a, g) in enumerate(NAMES) if g == group and j != i]
+    for i, (prompt, accepted, group) in enumerate(names):
+        others = [a[0] for j, (_, a, g) in enumerate(names) if g == group and j != i]
         # Two other answers of the same kind, chosen by position so the output is deterministic.
         wrong = [others[i % len(others)], others[(i + 1) % len(others)]]
         out.append({"category": group, "prompt": prompt, "answer_format": NAME_FMT[group],
@@ -524,9 +525,9 @@ def _name_tasks() -> list[dict[str, Any]]:
     return out
 
 
-def _choice_tasks() -> list[dict[str, Any]]:
+def _choice_tasks(choices: list[tuple[str, str, list[str]]] | None = None) -> list[dict[str, Any]]:
     out = []
-    for i, (question, correct, wrong) in enumerate(CHOICES):
+    for i, (question, correct, wrong) in enumerate(CHOICES if choices is None else choices):
         # The sets take alternate questions, so the position follows i // 2: within each set
         # the correct answer cycles through A, B, C, D.
         position = (i // 2) % 4
