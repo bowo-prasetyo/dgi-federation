@@ -22,7 +22,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install
         run: python -m pip install -e .
+      - name: Code sandbox (bubblewrap)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, and bubblewrap needs them.
+          bwrap --ro-bind / / true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          dgi check-sandbox
       - name: Unit and integration tests
+        env:
+          DGI_REQUIRE_SANDBOX: "1"
         run: python -m pytest
       - name: Mock evaluation smoke run
         run: |

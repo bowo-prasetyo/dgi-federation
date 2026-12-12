@@ -4,19 +4,22 @@
 #   dgi eval --config configs/ollama-code.example.toml \
 #            --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60
 #
-# WARNING: model-written code then runs inside the notebook VM with resource
-# limits but no real sandbox: it can read files and use the network there.
-# Only use this on a throwaway VM (a fresh Colab or Kaggle session) with no
-# secrets or private data attached, and with models you run yourself. With
-# colab-ollama.example.toml instead, the 20 code tasks are skipped and the
-# two maths tracks still run.
+# Model-written code then runs in the bubblewrap sandbox ([verification]
+# code_sandbox, the default): no network, a read-only system and only its own
+# working directory writable. Install it first (`apt-get install -y bubblewrap`)
+# and check with `dgi check-sandbox`; the config refuses to load if it cannot
+# run. The sandbox shares the host kernel and does not limit the number of
+# processes, so still prefer a throwaway VM (a fresh Colab or Kaggle session)
+# with no secrets attached. With colab-ollama.example.toml instead, the 20
+# code tasks are skipped and the two maths tracks still run.
 #
 network_id = "dgi-colab"
 deterministic_keys = false
 
 [verification]
-# See the warning at the top of this file.
+# See the note at the top of this file.
 allow_code_execution = true
+code_sandbox = "bubblewrap"  # "none" runs the code with resource limits only
 
 [[nodes]]
 node_id = "node-a"
