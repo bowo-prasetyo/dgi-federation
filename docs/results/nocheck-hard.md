@@ -123,3 +123,5 @@ What the set did show, side by side with the [confirmation set](nocheck-agreemen
 - **The wrong answers sat in a few groups.** In the single run of the evaluation (`eval/report.md`), node-a was right on every atomic number and capital, and on 59 of 60 years, but on only 5 of 10 authors, 4 of 8 chromosome counts and 5 of 9 scientists. The federation's three accepted wrong answers were one chromosome count, one polyhedron and one scientist.
 
 These are observations on a set that did not meet the condition, not a test. A test on hard questions needs a new set, fixed on a new page before its recording; the points above suggest building it from the groups where these models were actually wrong rather than writing "harder" questions across the board.
+
+That test is [nocheck-targeted.md](nocheck-targeted.md).
