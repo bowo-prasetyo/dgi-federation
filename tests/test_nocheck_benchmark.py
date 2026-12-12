@@ -125,3 +125,64 @@ def test_the_mock_federation_runs_the_hard_set(mock_config):
     tasks = HARD[::20]
     report = run_eval(build_federation(mock_config, tasks), tasks)
     assert report["progress"]["tasks_done"] == len(tasks)
+
+
+# The targeted set (docs/results/nocheck-targeted.md)
+TARGETED = load_tasks(ROOT / "benchmarks" / "nocheck-targeted.jsonl")
+
+
+def test_the_generator_reproduces_the_targeted_set():
+    out = subprocess.run([sys.executable, str(ROOT / "benchmarks" / "generate_nocheck_targeted.py")],
+                         capture_output=True, text=True, check=True)
+    assert out.stdout == (ROOT / "benchmarks" / "nocheck-targeted.jsonl").read_text(encoding="utf-8")
+
+
+def test_the_targeted_set_has_only_the_hard_kinds():
+    assert len(TARGETED) == 200 and len({t.prompt for t in TARGETED}) == 200
+    assert [t.task_id for t in TARGETED] == [f"nocheck-t{i:03d}" for i in range(1, 201)]
+    assert Counter(t.verifier["answer_type"] for t in TARGETED) == {"name": 120, "number": 80}
+    assert Counter(t.category for t in TARGETED) == {"author": 45, "scientist": 40, "composer": 35,
+                                                     "chromosomes": 30, "polyhedron": 25, "atoms": 25}
+    for t in TARGETED:
+        assert t.track == "no-check" and t.verifier["type"] == "none"
+
+
+def test_the_targeted_set_shares_no_question_with_any_other_benchmark():
+    targeted = {t.prompt for t in TARGETED}
+    for path in sorted((ROOT / "benchmarks").glob("*.jsonl")):
+        if path.name != "nocheck-targeted.jsonl":
+            assert not targeted & {t.prompt for t in load_tasks(path)}, path.name
+
+
+def test_targeted_references_score_right_and_distractors_wrong():
+    scorer = Scorer(allow_code_execution=False)
+    for t in TARGETED:
+        assert scorer.is_correct(t, t.mock["correct"]) is True, t.task_id
+        for d in t.mock["distractors"]:
+            assert scorer.is_correct(t, d) is False, (t.task_id, d)
+
+
+def test_targeted_polyhedra_satisfy_eulers_formula():
+    sys.path.insert(0, str(ROOT / "benchmarks"))
+    import generate_nocheck_targeted as gen
+
+    for solid, (f, e, v) in gen.SOLIDS.items():
+        assert f - e + v == 2, solid
+    by_prompt = {t.prompt: t for t in TARGETED}
+    assert by_prompt["How many faces does a snub dodecahedron have?"].reference["accepted_answers"] == ["92"]
+
+
+def test_targeted_spelling_variants_are_accepted():
+    by_prompt = {t.prompt: t for t in TARGETED}
+    scorer = Scorer(allow_code_execution=False)
+    oersted = by_prompt["Who discovered in 1820 that an electric current deflects a compass needle?"]
+    for spelling in ("Ørsted", "Oersted", "Orsted"):
+        assert scorer.is_correct(oersted, spelling) is True, spelling
+    kekule = by_prompt["Who proposed the ring structure of benzene in 1865?"]
+    assert scorer.is_correct(kekule, "Kekule") is True  # accents are ignored
+
+
+def test_the_mock_federation_runs_the_targeted_set(mock_config):
+    tasks = TARGETED[::20]
+    report = run_eval(build_federation(mock_config, tasks), tasks)
+    assert report["progress"]["tasks_done"] == len(tasks)
