@@ -201,6 +201,21 @@ def cache_path(cache_dir: Path, node_id: str) -> Path:
     return cache_dir / f"{node_id}.jsonl"
 
 
+def check_recording_nodes(cfg: FederationConfig, cache_dir: Path) -> None:
+    """Refuse a recording that holds answers of nodes the config does not have.
+
+    Replaying a six-model recording with a five-model config would silently
+    leave the sixth node out, so every pair and triple with it would be missing
+    from the results without any sign of it.
+    """
+    configured = {n.spec.node_id for n in cfg.nodes}
+    extra = sorted(f.stem for f in Path(cache_dir).glob("*.jsonl") if f.stem not in configured)
+    if extra:
+        raise CacheMismatch(f"{cache_dir} holds answers of {', '.join(extra)}, which this config does not have: "
+                            "replay a recording with the config it was recorded with (a recording whose folder "
+                            "ends in -pool6 needs configs/colab-pool6.example.toml).")
+
+
 def _live(cfg: FederationConfig) -> dict[str, ModelProvider]:
     return {n.spec.node_id: build_provider(n.spec.model.model_id, n.spec.model.family, n.provider) for n in cfg.nodes}
 
@@ -213,6 +228,8 @@ def replay_providers(cfg: FederationConfig, cache_dir: Path, *, check_behaviour:
     tasks) whose answers are served too. They must have been recorded with the
     same model behaviour, and an entry recorded in two of them must agree.
     """
+    for d in (cache_dir, *extra_dirs):
+        check_recording_nodes(cfg, d)
     out: dict[str, ModelProvider] = {}
     for n in cfg.nodes:
         caches = []

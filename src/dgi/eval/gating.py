@@ -48,7 +48,13 @@ from typing import Any
 
 from .. import selection
 from ..config import FederationConfig
-from ..replay import AnswerCache, cache_path, review_key, solve_key
+from ..replay import (
+    AnswerCache,
+    cache_path,
+    check_recording_nodes,
+    review_key,
+    solve_key,
+)
 from ..tasks import Task
 from ..verification import answers_equivalent
 from ..workflow import effective_review
@@ -96,6 +102,7 @@ def pair_independence(cfg: FederationConfig) -> dict[tuple[str, str], dict[str, 
 
 def gating_comparison(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *,
                       resamples: int = RESAMPLES, seed: int = SEED) -> dict[str, Any]:
+    check_recording_nodes(cfg, cache_dir)
     scorer = Scorer(allow_code_execution=cfg.allow_code_execution)
     nodes = [n.spec.node_id for n in cfg.nodes]
     independence = pair_independence(cfg)
