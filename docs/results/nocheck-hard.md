@@ -4,7 +4,7 @@ The [first no-check test](nocheck-agreement.md) confirmed [ADR 0002](../decision
 
 This page fixes, before any recording, a test on harder questions. It reuses the earlier rule unchanged and adds one condition fixed in advance: the set must turn out hard enough for the result to speak to hard questions. Results are added below when they are in, and the rule is not changed afterwards.
 
-**Status: proposed.** It is fixed when this page is merged, before any recording, with the owner's approval (the 75% difficulty condition included). It is not changed once a recording exists.
+**Status: fixed, and run.** The rule was merged on 2026-12-11 with the owner's approval (the 75% difficulty condition included), before any recording, and was not changed afterwards. **Result: the difficulty condition was not met** (84.5%, above 75%), so the result is description only and ADR 0002 Part B is unchanged. See [Results](#results).
 
 ## The tasks and the pool
 
@@ -77,4 +77,49 @@ dgi gating --config configs/colab-pool6.example.toml --tasks benchmarks/nocheck-
 
 ## Results
 
-Not recorded yet.
+**Recording:** Kaggle notebook `notebook264c28150f`, T4, at commit `0adc036`, 7,600 of 7,600 calls, all six weights matching (`dgi check-weights`: six `ok`). **Replay:** CPU notebook `notebook28937b231f`, same commit.
+
+### The decision
+
+Over the 15,984 triples whose hypothesis and derivation nodes are established as independent (10 of 15 pairs):
+
+| Check | Fixed in advance | Result | |
+|---|---|---|---|
+| Difficulty: precision of *Accept every hypothesis* | at most 75% | **84.5%** (13,504 right of 15,984) | **not met** |
+
+The difficulty condition is checked first and is not met. By the [decision table](#the-rule-fixed-before-any-recording), the set was not hard enough: the result is reported as description and says nothing about hard questions. **ADR 0002 Part B is unchanged.** Per the rule, the questions are not replaced and the test is not run again on a subset.
+
+### Description (not part of the test)
+
+The same rules, over the same triples:
+
+| Rule | Accepted (right) | Precision | Coverage | Right kept |
+|---|---|---|---|---|
+| Accept every hypothesis | 15,984 (13,504) | 84.5% | 100.0% | 100.0% |
+| Reviewer accepts | 14,252 (13,205) | 92.7% | 89.2% | 97.8% |
+| Hypothesis and derivation agree | 11,960 (11,800) | 98.7% | 74.8% | 87.4% |
+| They agree, and the reviewer did not reject | 11,715 (11,619) | 99.2% | 73.3% | 86.0% |
+| They agree, and the reviewer accepts | 11,668 (11,576) | 99.2% | 73.0% | 85.7% |
+
+| Comparison | Precision difference | Lower bound | Right kept, first / second (required) | Would have been |
+|---|---|---|---|---|
+| Hypothesis and derivation agree vs reviewer accepts | +6.0 | +4.4 | 89.4% (-) | confirmed |
+| They agree, and the reviewer did not reject vs hypothesis and derivation agree | +0.5 | +0.2 | 98.5% (80.0%) | confirmed |
+
+Had the set been hard enough, both comparisons would have been confirmed and the floor met (99.2%). This is written down so it is not read later as a near-miss in either direction. It is not a result on hard questions.
+
+What the set did show, side by side with the [confirmation set](nocheck-agreement.md):
+
+| Over independent triples | Easy set (`nocheck-confirm`) | This set (`nocheck-hard`) |
+|---|---|---|
+| Wrong hypotheses, before any rule | 7.1% (1,136 of 15,984) | 15.5% (2,480 of 15,984) |
+| Wrong hypotheses that two models still agreed on | 96 (8.5% of wrong) | 160 (6.5% of wrong) |
+| ... and that no reviewer rejected | 50 (4.4% of wrong) | 96 (3.9% of wrong) |
+| Precision of *they agree, and the reviewer did not reject* | 99.6% | 99.2% |
+| Coverage of the same rule | 87.0% | 73.3% |
+
+- **The set was harder, but only about twice as error-prone as the easy one,** not the three times or more that 75% asked for. Writing "less often repeated" facts by hand did not move these models far enough.
+- **Agreement filtered a similar share of the wrong answers on both sets** (about 92–94% of them rejected by disagreement, about 96% with the review's veto). With twice as many wrong answers to start with, precision fell by less than half a point, and coverage fell by 14 points: the extra difficulty showed up mostly as fewer answers accepted, not as more wrong answers accepted.
+- **The wrong answers sat in a few groups.** In the single run of the evaluation (`eval/report.md`), node-a was right on every atomic number and capital, and on 59 of 60 years, but on only 5 of 10 authors, 4 of 8 chromosome counts and 5 of 9 scientists. The federation's three accepted wrong answers were one chromosome count, one polyhedron and one scientist.
+
+These are observations on a set that did not meet the condition, not a test. A test on hard questions needs a new set, fixed on a new page before its recording; the points above suggest building it from the groups where these models were actually wrong rather than writing "harder" questions across the board.
