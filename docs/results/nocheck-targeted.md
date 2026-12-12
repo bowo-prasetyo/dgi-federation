@@ -4,7 +4,7 @@ The [first no-check test](nocheck-agreement.md) confirmed [ADR 0002](../decision
 
 That set's wrong answers sat in a few kinds of question. Node-a, the strongest model, was right on only 5 of 10 authors, 4 of 8 chromosome counts, 5 of 9 scientists, 5 of 7 composers and 4 of 6 polyhedra, against 59 of 60 years, all 25 atomic numbers, all 15 capitals and 39 of 40 multiple choice. This page fixes, before any recording, a test on a new set made only of the hard kinds. The rule is the same; only the questions change.
 
-**Status: proposed.** It is fixed when this page is merged, before any recording, with the owner's approval (including the last-attempt clause below). It is not changed once a recording exists.
+**Status: fixed, and run.** Fixed before any recording, with the owner's approval (including the last-attempt clause below), and not changed since. Result: the difficulty condition is met, both comparisons are confirmed and the floor is met, so ADR 0002 Part B stands on harder questions too ([Results](#results)).
 
 ## The tasks and the pool
 
@@ -78,4 +78,51 @@ The same rule as [nocheck-hard.md](nocheck-hard.md#the-rule-fixed-before-any-rec
 
 ## Results
 
-Not recorded yet.
+**Recording:** Kaggle notebooks `notebook605494cab8` (stopped at its time budget, 4,726 calls) and `notebook63f0a7c380` (continued from it), T4, at commit `5857f8c`, 7,600 of 7,600 calls, all six weights matching (`dgi check-weights`: six `ok` in both runs). **Replay:** CPU notebook `notebooka3d24b5bec`, same commit, with `POOL = 6`. (A first replay, `notebookc915ba543a`, was run by mistake with the five-model config and left node-f out; it is not the test and is not used here.)
+
+### The decision
+
+Over the 15,760 triples whose hypothesis and derivation nodes are established as independent (10 of 15 pairs):
+
+| Check | Fixed in advance | Result | |
+|---|---|---|---|
+| Difficulty: precision of *Accept every hypothesis* | at most 75% | **34.6%** (5,456 right of 15,760) | **met** |
+| Comparison 1: *agree* minus *reviewer accepts* | lower bound above 0 | **+31.5** points, lower bound **+25.8** | **confirmed** |
+| Comparison 2: *agree, reviewer did not reject* minus *agree* | lower bound above 0, and at least 80% of right answers kept | **+4.2** points, lower bound **+2.6**; 96.1% kept | **confirmed** |
+| Floor: precision of *agree, reviewer did not reject* | at least 80% | **85.5%** (2,544 right of 2,974) | **met** |
+
+By the [decision table](#the-rule-fixed-before-any-recording): **ADR 0002 Part B stands on harder questions too.** Nothing is reopened and no code changes.
+
+### Description (not part of the test)
+
+The same rules, over the same triples:
+
+| Rule | Accepted (right) | Precision | Coverage | Right kept |
+|---|---|---|---|---|
+| Accept every hypothesis | 15,760 (5,456) | 34.6% | 100.0% | 100.0% |
+| Reviewer accepts | 10,086 (5,026) | 49.8% | 64.0% | 92.1% |
+| Hypothesis and derivation agree | 3,256 (2,648) | 81.3% | 20.7% | 48.5% |
+| They agree, and the reviewer did not reject | 2,974 (2,544) | 85.5% | 18.9% | 46.6% |
+| They agree, and the reviewer accepts | 2,880 (2,469) | 85.7% | 18.3% | 45.2% |
+
+Side by side with the two earlier sets:
+
+| Over independent triples | Easy set (`nocheck-confirm`) | Harder set (`nocheck-hard`) | This set (`nocheck-targeted`) |
+|---|---|---|---|
+| Wrong hypotheses, before any rule | 7.1% (1,136 of 15,984) | 15.5% (2,480 of 15,984) | 65.4% (10,304 of 15,760) |
+| Wrong hypotheses that two models still agreed on | 96 (8.5% of wrong) | 160 (6.5% of wrong) | 608 (5.9% of wrong) |
+| ... and that no reviewer rejected | 50 (4.4% of wrong) | 96 (3.9% of wrong) | 430 (4.2% of wrong) |
+| Precision of *they agree, and the reviewer did not reject* | 99.6% | 99.2% | 85.5% |
+| Coverage of the same rule | 87.0% | 73.3% | 18.9% |
+
+- **The test passed, but `agreed` is much less reliable here than on the earlier sets.** About one accepted answer in seven is wrong (430 of 2,974), against fewer than one in a hundred before. The floor is met by 5.5 points; it is a point estimate, as the rule fixed, with no lower bound of its own.
+- **Agreement lets through about the same share of wrong answers on all three sets:** about 4% of wrong hypotheses (3.9–4.4%) survive agreement and the review's veto. What changed is how many wrong hypotheses there are to start with. When two thirds of hypotheses are wrong, the same filter leaves about 14% of what it accepts wrong.
+- **Coverage fell to 18.9%.** Agreement and the veto keep fewer than half of the right answers (46.6%) and abstain on the other four fifths of hypotheses. On questions like these, the federation mostly says nothing, and is wrong about one time in seven when it does accept.
+- **The review's veto helps more here** (+4.2 points, against +0.3 and +0.5 before), because there are many more wrong answers for a reviewer to catch.
+- **In the single run of the evaluation** (`eval/report.md`, one draw of roles), 44 answers were `agreed` and 7 of them wrong (84.1%): two authors, two composers, one atom count, one polyhedron and one scientist. Ten tasks had both solvers give the same wrong answer.
+
+### What it means
+
+The decision table says Part B stands, and it does: agreement between independent nodes picks right answers far better than the review alone (+31.5 points), the review's veto adds to it, and what is accepted is right at least 80% of the time. That was the bar fixed in advance.
+
+The bar is not high. An `agreed` answer on questions like these is wrong about one time in seven. Synthesis already labels `agreed` as accepted without an objective check (ADR 0002 Part B); this result is the measurement of what that label means where the models are often wrong. Raising the floor, or adding a third independent solver before `agreed`, would be a new decision in ADR 0002, not a change this test calls for.
