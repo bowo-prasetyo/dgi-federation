@@ -221,3 +221,19 @@ def test_the_cli_replays_a_warm_up(tmp_path, capsys):
     assert main(args + ["--replay", str(tmp_path / "test"), "--warm-up-replay", str(tmp_path / "warm")]) == 0
     out = capsys.readouterr().out
     assert "Records carried over" in out and "6 warm-up tasks" in out
+
+
+def test_a_recording_with_more_nodes_than_the_config_is_refused(pool_config, hard_tasks, tmp_path):
+    # A six-model recording replayed with a five-model config must not silently drop the sixth node.
+    from dgi.eval.gating import gating_comparison
+    from dgi.eval.reviews import review_audit
+
+    record(pool_config, hard_tasks[:3], tmp_path)
+    fewer = replace(pool_config, nodes=[n for n in pool_config.nodes if n.spec.node_id != "node-c"])
+    with pytest.raises(CacheMismatch, match="holds answers of node-c, which this config does not have"):
+        replay_providers(fewer, tmp_path)
+    with pytest.raises(CacheMismatch, match="node-c"):
+        review_audit(fewer, hard_tasks[:3], tmp_path)
+    with pytest.raises(CacheMismatch, match="node-c"):
+        gating_comparison(fewer, hard_tasks[:3], tmp_path, resamples=10)
+    replay_providers(pool_config, tmp_path)  # the full config still replays

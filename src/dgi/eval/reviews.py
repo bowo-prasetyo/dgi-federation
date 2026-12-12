@@ -19,7 +19,13 @@ from pathlib import Path
 from typing import Any
 
 from ..config import FederationConfig
-from ..replay import AnswerCache, cache_path, review_key, solve_key
+from ..replay import (
+    AnswerCache,
+    cache_path,
+    check_recording_nodes,
+    review_key,
+    solve_key,
+)
 from ..tasks import Task
 from ..workflow import SELF_CONTRADICTION, effective_review
 from .metrics import Scorer
@@ -44,6 +50,7 @@ def review_audit(cfg: FederationConfig, tasks: list[Task], cache_dir: Path) -> d
     The top-level ``reviewers`` and ``totals`` use the models' verdicts;
     ``with_rule`` scores the same reviews with the verdicts the protocol records.
     """
+    check_recording_nodes(cfg, cache_dir)
     raw = _audit(cfg, tasks, cache_dir, apply_rule=False)
     ruled = _audit(cfg, tasks, cache_dir, apply_rule=True)
     return {**raw, "with_rule": {"reviewers": ruled["reviewers"], "totals": ruled["totals"]}}

@@ -179,6 +179,10 @@ W = "/kaggle/working"
 CONFIG = "configs/colab-pool6.example.toml" if POOL == 6 else "configs/colab-pool.example.toml"
 TASKS = f"benchmarks/{SET}.jsonl"
 OUT = f"{W}/replay-{RECORDING}"
+for r in (RECORDING, WARM_UP_RECORDING):  # a -pool6 recording needs POOL = 6, and only it
+    if r and r.endswith("-pool6") != (POOL == 6):
+        raise SystemExit(f"{r} was recorded with {'six' if r.endswith('-pool6') else 'five'} models: "
+                         f"set POOL = {6 if r.endswith('-pool6') else 5}")
 
 def sh(cmd, check=True):
     print("$ " + (cmd if isinstance(cmd, str) else " ".join(cmd)), flush=True)
@@ -210,7 +214,7 @@ for report in (f"{OUT}/reviews/reviews.md", f"{OUT}/gating/gating.md", f"{OUT}/e
         print(open(report).read(), flush=True)
 ```
 
-The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `gating/gating.md` compares ways of accepting an answer without the objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews and the gating comparison run, which takes a few minutes.
+If `POOL` does not match the recording (a folder ending in `-pool6` needs `POOL = 6`), the cell stops before it installs anything, and `dgi` itself refuses a recording that holds answers of a node the config does not have. The reports are printed at the end of the log and saved under **Output** in `replay-…/`: `reviews/reviews.md` scores every recorded review, as the models gave them and with the protocol's self-contradiction rule ([reviewer prompt](../results/reviewer-prompt.md#follow-up-the-self-contradiction-rule)). `gating/gating.md` compares ways of accepting an answer without the objective check ([ADR 0002](../decisions/0002-what-the-review-is-for.md)). `experiment/experiment.md` is the replayed experiment. With `CONFIGURATIONS = ""` only the reviews and the gating comparison run, which takes a few minutes.
 
 **For ADR 0002's test** ([the rule](../results/review-gating.md)), set `CONFIGURATIONS = ""` and run the cell twice, once per recording:
 
