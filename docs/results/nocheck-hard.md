@@ -124,4 +124,4 @@ What the set did show, side by side with the [confirmation set](nocheck-agreemen
 
 These are observations on a set that did not meet the condition, not a test. A test on hard questions needs a new set, fixed on a new page before its recording; the points above suggest building it from the groups where these models were actually wrong rather than writing "harder" questions across the board.
 
-That test is [nocheck-targeted.md](nocheck-targeted.md).
+That test is [nocheck-targeted.md](nocheck-targeted.md). It met the difficulty condition, and Part B stood.
