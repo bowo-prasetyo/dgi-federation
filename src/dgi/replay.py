@@ -376,7 +376,7 @@ def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baselin
     caps = {n.spec.node_id: set(n.spec.capabilities) for n in cfg.nodes}
     model = {n.spec.node_id: n.spec.model.model_id for n in cfg.nodes}
     baseline = cfg.baseline_node_id()
-    total, done = plan_size(cfg, tasks, baseline_samples), 0
+    total, done = plan_size(cfg, tasks, baseline_samples, code_tasks=code_tasks), 0
     deadline = None if stop_after is None else time.monotonic() + stop_after
 
     def due() -> None:

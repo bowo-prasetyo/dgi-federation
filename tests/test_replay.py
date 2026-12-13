@@ -254,8 +254,11 @@ def test_code_tasks_are_recorded_without_running_code_and_checked_later(pool_con
     def must_not_run(*args, **kwargs):
         raise AssertionError("recording ran model-written code")
     monkeypatch.setattr(code_pytest, "_execute", must_not_run)
-    stats = record(off, some, tmp_path / "with", code_tasks=True)
+    shown = []
+    stats = record(off, some, tmp_path / "with", code_tasks=True, progress=shown.append)
     assert stats["complete"]
+    assert stats["calls_planned"] == stats["calls_done"] == plan_size(off, some, 3, code_tasks=True)
+    assert shown[-1].startswith(f"[{stats['calls_done']}/{stats['calls_planned']}]")  # the counter ends at its total
     assert all(t.task_id in cache_path(tmp_path / "with", "node-a").read_text() for t in code)
     assert plan_size(off, some, 3, code_tasks=True) > plan_size(off, some, 3)
 
