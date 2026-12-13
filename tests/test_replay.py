@@ -237,3 +237,32 @@ def test_a_recording_with_more_nodes_than_the_config_is_refused(pool_config, har
     with pytest.raises(CacheMismatch, match="node-c"):
         gating_comparison(fewer, hard_tasks[:3], tmp_path, resamples=10)
     replay_providers(pool_config, tmp_path)  # the full config still replays
+
+
+def test_code_tasks_are_recorded_without_running_code_and_checked_later(pool_config, hard_tasks, tmp_path,
+                                                                        monkeypatch):
+    # Kaggle records (no sandbox there), a sandboxed machine replays and checks (replay-code workflow).
+    from dgi.verification import code_pytest
+
+    code = [t for t in hard_tasks if t.kind == "code"][:2]
+    some = code + [t for t in hard_tasks if t.kind != "code"][:2]
+    off = replace(pool_config, allow_code_execution=False)
+
+    record(off, some, tmp_path / "without")
+    assert not any(t.task_id in cache_path(tmp_path / "without", "node-a").read_text() for t in code)
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("recording ran model-written code")
+    monkeypatch.setattr(code_pytest, "_execute", must_not_run)
+    stats = record(off, some, tmp_path / "with", code_tasks=True)
+    assert stats["complete"]
+    assert all(t.task_id in cache_path(tmp_path / "with", "node-a").read_text() for t in code)
+    assert plan_size(off, some, 3, code_tasks=True) > plan_size(off, some, 3)
+
+    monkeypatch.undo()
+    code_pytest.clear_cache()
+    replay_cfg = replace(pool_config, allow_code_execution=True)
+    report = run_eval(build_federation(replay_cfg, some, providers=replay_providers(replay_cfg, tmp_path / "with")),
+                      some)
+    assert report["skipped_tasks"] == []  # the code tasks are scored, not skipped
+    assert code_pytest.cache_stats().misses > 0  # their answers were run, here, in the sandbox

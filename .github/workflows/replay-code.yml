@@ -1,0 +1,95 @@
+name: Replay code tasks in the sandbox
+
+# Kaggle cannot run the bubblewrap sandbox, so code tasks are recorded there without running any
+# model-written code (`dgi record --code-tasks`) and checked here, where the sandbox works.
+# See docs/kaggle/real-pool-experiment.md, "Code tasks".
+
+on:
+  workflow_dispatch:
+    inputs:
+      kaggle_notebook:
+        description: "Kaggle notebook whose output holds the recording, as owner/slug (needs the KAGGLE_USERNAME and KAGGLE_KEY secrets)"
+        required: false
+        default: ""
+      recording_url:
+        description: "Or: an https URL of a zip that holds the recording"
+        required: false
+        default: ""
+      recording:
+        description: "The recording's folder, e.g. pool-cache-hard60"
+        required: true
+      set:
+        description: "The task set it was recorded on (benchmarks/<set>.jsonl)"
+        required: true
+        default: "hard-60"
+      pool:
+        description: "The pool it was recorded with"
+        type: choice
+        options: ["5", "6"]
+        default: "5"
+      configurations:
+        description: "Experiment configurations to replay, e.g. A,B,C,D,E,F (empty: only the evaluation and reviews)"
+        required: false
+        default: ""
+      ref:
+        description: "The code to replay with"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Code sandbox (bubblewrap)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, and bubblewrap needs them.
+          bwrap --ro-bind / / true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          dgi check-sandbox
+      - name: Download the recording
+        env:
+          NOTEBOOK: ${{ inputs.kaggle_notebook }}
+          URL: ${{ inputs.recording_url }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          mkdir -p fetched
+          if [ -n "$NOTEBOOK" ]; then
+            [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || { echo "set the KAGGLE_USERNAME and KAGGLE_KEY secrets"; exit 2; }
+            python -m pip install -q kaggle
+            kaggle kernels output "$NOTEBOOK" -p fetched
+          elif [ -n "$URL" ]; then
+            case "$URL" in https://*) ;; *) echo "recording_url must start with https://"; exit 2 ;; esac
+            curl -fsSL "$URL" -o fetched/recording.zip
+          else
+            echo "give kaggle_notebook or recording_url"; exit 2
+          fi
+          find fetched -maxdepth 2 | head -20
+      - name: Replay with code execution on, in the sandbox
+        env:
+          FETCHED: fetched
+          RECORDING: ${{ inputs.recording }}
+          SET: ${{ inputs.set }}
+          POOL: ${{ inputs.pool }}
+          CONFIGURATIONS: ${{ inputs.configurations }}
+          OUT: replay-code
+        run: bash .github/scripts/replay-code.sh
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-code-${{ inputs.recording }}
+          path: replay-code/
+          if-no-files-found: ignore

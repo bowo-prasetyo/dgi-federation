@@ -43,6 +43,7 @@ TASKS = f"benchmarks/{SET}.jsonl"
 MODELS = ["qwen2.5:7b", "llama3.1:8b", "gemma3:4b", "phi4-mini", "granite3.3:2b"] + (["olmo2:7b"] if POOL == 6 else [])
 RECORD_MINUTES = 600  # Kaggle ends a run at 12 h and then keeps nothing: stop in time to save
 CHECK_WEIGHTS = True  # stop if Ollama serves other weights than the config declares: see "Model weights"
+CODE_TASKS = False  # True: also record the answers to code tasks, running none of them: see "Code tasks"
 LOG = open(f"{W}/run.log", "a")
 
 def say(text):
@@ -98,7 +99,8 @@ if CHECK_WEIGHTS:
 
 # 4. Record (resumes from the answers carried over; stops cleanly when time is short)
 status = sh(["dgi", "record", "--config", CONFIG, "--tasks", TASKS, "--cache", CACHE,
-             "--stop-after", str(RECORD_MINUTES)] + (["--answers-from", EARLIER] if EARLIER else []))
+             "--stop-after", str(RECORD_MINUTES)] + (["--answers-from", EARLIER] if EARLIER else [])
+            + (["--code-tasks"] if CODE_TASKS else []))
 
 # 5. The experiment and the four-arm evaluation, replayed from the recorded answers
 if status == 0:
@@ -232,6 +234,19 @@ WARM_UP_SET, WARM_UP_RECORDING = "math-confirm", "pool-cache-mathconfirm-reviews
 ```
 
 and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-reviews.zip`'s (`notebookd3593730b2`).
+
+## Code tasks
+
+Kaggle cannot run the sandbox that model-written code runs in: `dgi check-sandbox` there says `No permissions to create new namespace`, because Kaggle's container does not allow the user namespaces bubblewrap needs. So code tasks are split across two machines:
+
+1. **Record on Kaggle**, with `CODE_TASKS = True` in the [recording cell](#the-cell) and a task set that has code tasks (for example `SET = "hard-60"`). The models write their answers to the code tasks and nothing runs them: the config keeps `allow_code_execution = false`, and recording never runs code anyway. The reports the cell prints at the end leave the code tasks out, because Kaggle does not check them.
+2. **Check on GitHub Actions**, where the sandbox works: the repository's **Actions** tab, workflow **Replay code tasks in the sandbox**, **Run workflow**. Give the recording's folder (for example `pool-cache-hard60`), the task set and the pool, and where to get it:
+   - **`kaggle_notebook`**: the notebook as `owner/slug` (from its URL). This needs two repository secrets, `KAGGLE_USERNAME` and `KAGGLE_KEY`, from an API token made under Kaggle **Settings → API**. They are read only by the download step, never by the step that runs model code.
+   - **`recording_url`**: or an `https` link to the output zip, for example a release asset.
+
+   It replays the recording with code execution on, in the sandbox, and runs the evaluation and the review scores (and the experiment, if `configurations` is set). The reports are in the run's summary and in its artifact `replay-code-<recording>`.
+
+The same script runs on any Linux machine where `dgi check-sandbox` says `ok`: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay-code.sh`.
 
 ## The six-model pool
 
