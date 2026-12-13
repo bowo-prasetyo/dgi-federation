@@ -7,7 +7,7 @@ This page fixes, before any recording, a test on easier tasks with the same two 
 1. **Does the federation let fewer wrong answers through a partial check than a single model's checked best-of-3?**
 2. **Should `refuted` stop accepting the derivation's answer when the check is partial?**
 
-**Status: proposed.** It is fixed when this page is merged, before any recording, with the owner's approval. It is not changed once a recording exists.
+**Status: fixed, and the exploratory run done.** Fixed before any recording, with the owner's approval, and not changed since. Result: node-a was right on 24 of 100, one short of the 25 fixed in advance, so by the rule the set is beyond the pool and there is no confirmation on it ([Results](#results)). One easier set may be written, on a new page.
 
 ## The tasks and the pool
 
@@ -80,4 +80,25 @@ On `partial-confirm`, recorded and evaluated as the exploratory set was:
 
 ## Results
 
-Not recorded yet.
+### Exploratory run (`partial-explore`)
+
+**Recording:** Kaggle notebook `notebook03fe1a7696`, T4, at commit `363bf73`, 2,700 of 2,700 calls, with the weights checked. The evaluation and the reviews were run in the same notebook.
+
+**The decision.** The first row of the [table fixed before the recording](#what-follows-from-the-exploratory-run) applies: node-a's first answers were right on **24 of 100**, fewer than 25. **The set is beyond the pool.** No confirmation set is generated or sized from it, and neither question is answered. By the rule, **one** easier set may be written and fixed on a new page; if that is also beyond the pool, both questions stay open in Phase 1.
+
+The run missed the limit by one answer. The limit was fixed in advance, so it is applied as written: a limit that bends when a run is close is not a limit.
+
+### Description (not part of the test)
+
+| Arm | Right | Wrong but accepted | Abstained |
+|---|---|---|---|
+| single (node-a's first answer) | 24 | 76 | 0 |
+| checked best-of-3 | 25 | 21 | 54 |
+| federation | 23 | 20 | 57 |
+
+- **The checks were fooled often.** Checked best-of-3 accepted 21 wrong answers, and the federation 20, so the effect the test is about is there. Wrong answers accepted, task by task: only the federation on 9 tasks, only checked best-of-3 on 10 (p = 1.0).
+- **Had the set qualified,** the sizing rule would have given *d* = 0.19 and *r* = 0.13, so ⌈12 / 0.19⌉ = 64 and ⌈10 / 0.13⌉ = 77 tasks, which both round up to the minimum of 100.
+- **The `refuted` path was mostly wrong:** 13 answers accepted that way, 2 right and 11 wrong (15%). `supported` (the hypothesis passed and the derivation did not) was right on 10 of 19 (53%). `reproduced` was right on all 11. With a partial check, an answer that passes while the other node's fails is about as likely wrong as right, and one accepted through `refuted` usually wrong. This is description on a set that did not qualify; it is not the answer to question 2.
+- **Which kinds were within reach.** node-a's first answer, right of the tasks of each kind: common multiple 10 of 13, double root 7 of 12, three integer roots 6 of 13, biquadratic 1 of 13, triangular 0 of 12, two remainders 0 of 13, square root mod p 0 of 12, roots with a complex pair 0 of 12. Four of the eight builders were beyond these models. Checked best-of-3 was fooled most on biquadratics (12 of 13 wrong answers accepted: the positive roots only, which pass the check) and triangular numbers (7).
+- **A second model rescued more than a second sample:** on the tasks the hypothesis node got wrong, the derivation node was right on 8 of 77 (10.4%), node-a's second sample on 1 of 76 (1.3%).
+- **Reviewers:** discrimination +24.6 points over all reviews, +28.5 with the self-contradiction rule.
