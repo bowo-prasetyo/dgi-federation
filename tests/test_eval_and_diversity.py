@@ -108,3 +108,18 @@ def test_agreed_answers_are_counted_apart(mock_config, tasks):
     measures = exp["configurations"]["A"]["measures"]
     assert measures["agreed"]["mean"] == len(general) and measures["agreed_wrong"]["mean"] == 0
     assert "Agreed (no check" in experiment_markdown(exp)
+
+
+def test_wrong_answers_accepted_are_compared_task_by_task():
+    # On hard-60's partial-check tasks a plausible wrong answer passes the check (results/partial-easy.md).
+    from dgi.tasks import load_tasks
+
+    tasks = [t for t in load_tasks(ROOT / "benchmarks/hard-60.jsonl") if t.kind != "code"]
+    report = run_eval(build_federation(load_config(ROOT / "configs/genesis-mock.toml"), tasks), tasks)
+    for other in ("verified_best_of_3", "single"):
+        c = report["paired_wrong_accepted"][other]
+        fed_wrong = report["summary"]["federation"]["wrong_but_accepted"]
+        other_wrong = report["summary"][other]["wrong_but_accepted"]
+        assert c["only_first_correct"] - c["only_second_correct"] == fed_wrong - other_wrong
+    assert report["paired_wrong_accepted"]["single"]["only_second_correct"] > 0
+    assert "Only federation accepted a wrong answer" in to_markdown(report)

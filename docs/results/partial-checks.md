@@ -100,6 +100,8 @@ The [table fixed before the recording](#what-follows-fixed-before-the-recording)
 | code | node-a right on 16 of 20; checked best-of-3 accepted **1** wrong answer | at most 2 wrong accepted | **The check is fooled too rarely to matter here.** The visible tests are nearly complete for these models on these tasks. A confirmation would need harder hidden edge cases. |
 | complete-check | no arm accepted a wrong answer | (the bug check) | **No bug.** node-a was right on only 2 of 20, so this track was also beyond the pool, as in the [first hard-60 run](../colab/real-pool-experiment.md#the-first-run-hard-60). |
 
+The test on easier partial-check tasks is [partial-easy.md](partial-easy.md).
+
 **So no track leads to a confirmation.** With this pool, Phase 1 still cannot say whether a federation catches wrong answers that a partial check lets through. On the maths, the models are too rarely right for the question to arise. On the code, the visible tests let through only one wrong answer in 20 tasks.
 
 ### Description (not part of the test)
