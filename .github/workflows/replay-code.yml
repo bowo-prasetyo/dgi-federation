@@ -68,7 +68,7 @@ jobs:
           mkdir -p fetched
           if [ -n "$NOTEBOOK" ]; then
             [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ] || { echo "set the KAGGLE_USERNAME and KAGGLE_KEY secrets"; exit 2; }
-            python -m pip install -q kaggle
+            python -m pip install -q kaggle six  # kaggle 2.x imports six without declaring it
             kaggle kernels output "$NOTEBOOK" -p fetched
           elif [ -n "$URL" ]; then
             case "$URL" in https://*) ;; *) echo "recording_url must start with https://"; exit 2 ;; esac
