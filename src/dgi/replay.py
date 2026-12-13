@@ -263,13 +263,19 @@ def replay_providers(cfg: FederationConfig, cache_dir: Path, *, check_behaviour:
     return out
 
 
-def recording_tasks(cfg: FederationConfig, tasks: list[Task]) -> list[Task]:
-    return [t for t in tasks if t.kind != "code" or cfg.allow_code_execution]
+def recording_tasks(cfg: FederationConfig, tasks: list[Task], *, code_tasks: bool = False) -> list[Task]:
+    """The tasks a recording covers: code tasks only if the config runs code, or if ``code_tasks``.
+
+    Recording never runs model-written code; it only asks the models. ``code_tasks``
+    records their answers to code tasks on a machine that will not run them, so
+    they can be checked later where the sandbox works (``dgi record --code-tasks``).
+    """
+    return [t for t in tasks if t.kind != "code" or cfg.allow_code_execution or code_tasks]
 
 
-def plan_size(cfg: FederationConfig, tasks: list[Task], baseline_samples: int) -> int:
+def plan_size(cfg: FederationConfig, tasks: list[Task], baseline_samples: int, *, code_tasks: bool = False) -> int:
     """Calls a complete recording needs (cached ones included)."""
-    tasks = recording_tasks(cfg, tasks)
+    tasks = recording_tasks(cfg, tasks, code_tasks=code_tasks)
     can = {n.spec.node_id: set(n.spec.capabilities) for n in cfg.nodes}
     solves = sum(1 for t in tasks for n in can if t.kind in can[n]) + \
         sum(baseline_samples - 1 for t in tasks if t.kind in can[cfg.baseline_node_id()])
@@ -345,7 +351,7 @@ class _OutOfTime(Exception):
 def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baseline_samples: int = 3,
            providers: dict[str, ModelProvider] | None = None,
            progress: Callable[[str], None] | None = None,
-           stop_after: float | None = None) -> dict[str, Any]:
+           stop_after: float | None = None, code_tasks: bool = False) -> dict[str, Any]:
     """Record everything any draw could ask of any node. Resumable; returns call counts.
 
     Order: every node's answers (node by node), then every node's reviews of the
@@ -359,7 +365,7 @@ def record(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, baselin
     """
     if baseline_samples < 1:
         raise ValueError("baseline_samples must be at least 1")
-    tasks = recording_tasks(cfg, tasks)
+    tasks = recording_tasks(cfg, tasks, code_tasks=code_tasks)
     live = providers or _live(cfg)
     rec: dict[str, RecordingProvider] = {}
     for n in cfg.nodes:

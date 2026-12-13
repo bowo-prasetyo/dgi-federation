@@ -132,12 +132,14 @@ def _cmd_record(args: argparse.Namespace) -> int:
             return 2
         else:
             print(f"{args.cache} already holds the carried answers: resuming", file=sys.stderr)
-    print(f"recording up to {plan_size(cfg, tasks, args.baseline_samples)} calls into {args.cache} "
+    print(f"recording up to {plan_size(cfg, tasks, args.baseline_samples, code_tasks=args.code_tasks)} calls into "
+          f"{args.cache} "
           "(answers already recorded are skipped)", file=sys.stderr)
     try:
         stats = record(cfg, tasks, Path(args.cache), baseline_samples=args.baseline_samples,
                        progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
-                       stop_after=None if args.stop_after is None else args.stop_after * 60)
+                       stop_after=None if args.stop_after is None else args.stop_after * 60,
+                       code_tasks=args.code_tasks)
     except CacheMismatch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -330,6 +332,9 @@ def main(argv: list[str] | None = None) -> int:
                         "recorded: for a review-prompt change, judged on exactly the same answers")
     p.add_argument("--stop-after", type=float, metavar="MINUTES",
                    help="stop cleanly before the next call after this many minutes (exit code 3); a rerun resumes")
+    p.add_argument("--code-tasks", action="store_true",
+                   help="also record the models' answers to code tasks when the config does not run code: nothing "
+                        "is executed here, and they are checked later where the sandbox works (replay-code workflow)")
     p.set_defaults(func=_cmd_record)
 
     p = sub.add_parser("reviews", help="score every review in a recording against the objective check")
