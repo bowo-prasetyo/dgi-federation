@@ -7,7 +7,7 @@ The questions are unchanged:
 1. **Does the federation let fewer wrong answers through a partial check than a single model's checked best-of-3?**
 2. **Should `refuted` stop accepting the derivation's answer when the check is partial?**
 
-**Status: proposed.** It is fixed when this page is merged, before any recording, with the owner's approval. It is not changed once a recording exists.
+**Status: fixed, and the exploratory run done.** Fixed before any recording, with the owner's approval, and not changed since. Result: node-a was right on 51 of 100, so the set is within the pool, and the confirmation has 134 tasks by the sizing rule ([Results](#results)). The confirmation set is generated and committed; it is not recorded yet.
 
 ## What changes, and what does not
 
@@ -63,4 +63,31 @@ Exactly as in [partial-easy.md](partial-easy.md#the-confirmation-fixed-now): que
 
 ## Results
 
-Not recorded yet.
+### Exploratory run (`partial-easier`)
+
+**Recording:** Kaggle notebook `notebookecc6dadf6e`, T4, at commit `c030f91`, 2,700 of 2,700 calls, with the weights checked. The evaluation and the reviews were run in the same notebook.
+
+**The decision.** node-a's first answers were right on **51 of 100**, at least 25, so the set is within the pool and the confirmation is sized by the rule of [partial-easy.md](partial-easy.md#what-follows-from-the-exploratory-run):
+
+| | From the run | Size |
+|---|---|---|
+| Question 1 | checked best-of-3 accepted 10 wrong answers (at least 3), and on 9 tasks exactly one of it and the federation accepted a wrong answer: *d* = 0.09 | ⌈12 / 0.09⌉ = 134 |
+| Question 2 | 21 answers accepted through `refuted`: *r* = 0.21 | ⌈10 / 0.21⌉ = 48 |
+| The set | the larger, even, between 100 and 200 | **134** |
+
+Both questions are asked. The confirmation set is `benchmarks/partial-easier-confirm.jsonl`, 134 tasks (`--set easier-confirm --tasks 134`, seed 20261216), committed before its recording. It shares no prompt with this set, partial-explore or hard-60.
+
+### Description (not part of the test)
+
+| Arm | Right | Wrong but accepted | Abstained |
+|---|---|---|---|
+| single (node-a's first answer) | 51 | 49 | 0 |
+| checked best-of-3 | 55 | 10 | 35 |
+| federation | 47 | 11 | 42 |
+
+- **Wrong answers accepted, task by task:** only the federation on 5 tasks, only checked best-of-3 on 4 (p = 1.0). With so few discordant tasks the exploratory run says nothing either way; that is what the confirmation's size is for.
+- **Right answers:** checked best-of-3 55, the federation 47: the federation was right on 85% as many tasks, above the 80% floor question 1 requires. Only the federation right on 8 tasks, only checked best-of-3 on 16 (p = 0.15).
+- **Accepted by status:** `refuted` 21, of which 15 right (71%); `supported` 23, 19 right (83%); `reproduced` 14, 13 right (93%). The `refuted` figure is below the 80% floor of question 2, on fewer acceptances than the confirmation aims at; it is description here, not the answer.
+- **By kind,** node-a's first answer right: common multiple 12 of 13, k·n divisible by m 10 of 12, three integer roots 7 of 13, double root 6 of 13, (x² − p²)(x − c) 6 of 12, two remainders 4 of 13, (x² − p²)(x² + c) 3 of 12, n² divisible by m 3 of 12. Every kind was solved at least sometimes.
+- **A second model rescued more than a second sample:** on the tasks the hypothesis node got wrong, the derivation node was right on 16 of 66 (24.2%), node-a's second sample on 3 of 49 (6.1%).
+- **Reviewers:** discrimination +38.2 points over all reviews, +33.1 with the self-contradiction rule.

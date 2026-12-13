@@ -97,3 +97,9 @@ def test_the_easier_set_uses_its_own_builders_and_its_confirmation_is_new():
     for bad in (["--set", "easier-confirm", "--tasks", "99"], ["--set", "easier-confirm", "--tasks", "201"],
                 ["--set", "easier", "--tasks", "50"]):
         assert subprocess.run([sys.executable, str(GEN), *bad], capture_output=True, check=False).returncode != 0, bad
+
+
+def test_the_easier_confirmation_file_is_the_generated_one():
+    # Sized from the exploratory run by the rule fixed in docs/results/partial-easier.md: 134 tasks.
+    path = ROOT / "benchmarks" / "partial-easier-confirm.jsonl"
+    assert _generate("--set", "easier-confirm", "--tasks", "134") == path.read_text(encoding="utf-8")
