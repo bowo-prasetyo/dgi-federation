@@ -246,6 +246,8 @@ Kaggle cannot run the sandbox that model-written code runs in: `dgi check-sandbo
 
    It replays the recording with code execution on, in the sandbox, and runs the evaluation and the review scores (and the experiment, if `configurations` is set). The reports are in the run's summary and in its artifact `replay-code-<recording>`.
 
+The run on hard-60's code and partial-check tracks, and what it measures, is fixed in [partial-checks.md](../results/partial-checks.md).
+
 The same script runs on any Linux machine where `dgi check-sandbox` says `ok`: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay-code.sh`.
 
 ## The six-model pool
