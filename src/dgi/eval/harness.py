@@ -226,6 +226,11 @@ def _outcomes(rows: list[dict[str, Any]], arm: str) -> list[ArmOutcome]:
     return [ArmOutcome(r["task_id"], r["answers"][arm], r["correct"][arm], r["calls"][arm], {}) for r in rows]
 
 
+def _wrong_accepted(rows: list[dict[str, Any]], arm: str) -> list[bool]:
+    """Per task: did this arm accept an answer that was scored wrong?"""
+    return [r["answers"][arm] is not None and r["correct"][arm] is False for r in rows]
+
+
 def _breakdown(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -350,6 +355,11 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         "paired": {other: paired_comparison([r["correct"]["federation"] for r in rows],
                                             [r["correct"][other] for r in rows])
                    for other in ("verified_best_of_3", "single")},
+        # The same test on wrong answers accepted (an arm that abstains accepts none). This is what a
+        # partial check is about: which arm lets fewer wrong answers through (results/partial-easy.md).
+        "paired_wrong_accepted": {other: paired_comparison(_wrong_accepted(rows, "federation"),
+                                                           _wrong_accepted(rows, other))
+                                  for other in ("verified_best_of_3", "single")},
         "by_track": _breakdown(rows, "track"),
         "by_difficulty": _breakdown(rows, "difficulty"),
         "by_category": _breakdown(rows, "category"),
