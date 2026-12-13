@@ -4,7 +4,7 @@ Every Phase 1 result so far is on tasks whose check either decides correctness (
 
 This page fixes, before the recording, what the run on `benchmarks/hard-60.jsonl` measures and what each outcome leads to. **It is exploratory, not a confirmation**, and says so in advance: the set is too small to confirm anything, and part of it was beyond these models the last time it was run.
 
-**Status: proposed.** It is fixed when this page is merged, before the recording, with the owner's approval. It is not changed once a recording exists.
+**Status: fixed, and run.** Fixed before the recording, with the owner's approval, and not changed since. Result: the partial-check maths track was beyond the pool, and on the code track the visible tests let through only one wrong answer, so neither track leads to a confirmation ([Results](#results)).
 
 ## The tasks and the pool
 
@@ -78,4 +78,35 @@ Each track is read on its own, in this order:
 
 ## Results
 
-Not recorded yet.
+**Recording:** Kaggle notebook `notebook79b9553302`, T4, at commit `5b1eebc`, 1,620 of 1,620 calls, all five weights matching (`dgi check-weights`: five `ok`), with `CODE_TASKS = True`. **Replay with code execution on:** GitHub Actions run 3 of *Replay code tasks in the sandbox*, at commit `9d0c39b`, in the bubblewrap sandbox, with configurations A and F. (The reports the recording notebook printed left out the code tasks, as planned, and are not used here.)
+
+### By track
+
+From the evaluation, all 60 tasks. Each cell: right / wrong but accepted, out of 20.
+
+| Track | single (node-a's first answer) | checked best-of-3 | federation |
+|---|---|---|---|
+| code | 16 / 4 | 17 / 1 | 15 / 1 |
+| complete-check | 2 / 18 | 2 / 0 | 1 / 0 |
+| partial-check | 0 / 20 | 0 / 2 | 0 / 2 |
+
+### The decision, track by track
+
+The [table fixed before the recording](#what-follows-fixed-before-the-recording), read in its order:
+
+| Track | What the run shows | Row that applies | What follows |
+|---|---|---|---|
+| partial-check | node-a right on **0 of 20** | fewer than 5 right | **Beyond the pool.** Nothing about partial checks can be read from it. A later test needs easier partial-check tasks, written and fixed on a new page. |
+| code | node-a right on 16 of 20; checked best-of-3 accepted **1** wrong answer | at most 2 wrong accepted | **The check is fooled too rarely to matter here.** The visible tests are nearly complete for these models on these tasks. A confirmation would need harder hidden edge cases. |
+| complete-check | no arm accepted a wrong answer | (the bug check) | **No bug.** node-a was right on only 2 of 20, so this track was also beyond the pool, as in the [first hard-60 run](../colab/real-pool-experiment.md#the-first-run-hard-60). |
+
+**So no track leads to a confirmation.** With this pool, Phase 1 still cannot say whether a federation catches wrong answers that a partial check lets through. On the maths, the models are too rarely right for the question to arise. On the code, the visible tests let through only one wrong answer in 20 tasks.
+
+### Description (not part of the test)
+
+- **The comparison read first** (federation against checked best-of-3, wrong answers accepted, partial-check track): 2 against 2. On a track where every answer was wrong, it says nothing.
+- **Over all 60 tasks:** the federation was right on 16 (26.7%) and checked best-of-3 on 19 (31.7%); each accepted 3 wrong answers. On the tasks where only one was right it was 1 to 4 (p = 0.375). Configuration A was right on 18, behind checked best-of-3 only on `code-007`. F, over 20 seeds, was right on 28.8% on average and behind checked best-of-3 in 17 of 20 seeds. F started from empty records here, as in the runs where it trailed for the same reason.
+- **Every wrong answer the federation accepted came through `refuted`:** the hypothesis failed the check, and the derivation's answer, which passed, was accepted (flagged as not reviewed). Of the 8 answers accepted that way, 5 were right and 3 wrong (2 partial-check, 1 code). The 11 answers accepted as `supported` or `reproduced` were all right. On a partial check, the derivation passing is not proof either. Whether `refuted` should accept the derivation's answer when the check is partial is a design question this run raises, not one it settles.
+- **A second model rescued more than a second sample:** on the tasks the hypothesis node got wrong, the derivation node was right on 5 of 49 (10.2%), and node-a's second sample on 2 of 42 (4.8%).
+- **Reviewers discriminated on code, not on the maths.** Over all reviews, discrimination was +34.1 points (wrong caught 44.8%, right rejected 10.7%). In the recording notebook's own report, which covers only the 40 maths tasks, it was +5.2.
+- **How many answers were right at all:** node-a's first answers were right on 16 code tasks, 2 complete-check and 0 partial-check. Over all 60 tasks, each node's own answer was right on 46–62 of about 215 answers given (`reviews/reviews.md`, *Own answer right*). The summary does not split these by track.
