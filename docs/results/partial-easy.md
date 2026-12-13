@@ -7,7 +7,7 @@ This page fixes, before any recording, a test on easier tasks with the same two 
 1. **Does the federation let fewer wrong answers through a partial check than a single model's checked best-of-3?**
 2. **Should `refuted` stop accepting the derivation's answer when the check is partial?**
 
-**Status: fixed, and the exploratory run done.** Fixed before any recording, with the owner's approval, and not changed since. Result: node-a was right on 24 of 100, one short of the 25 fixed in advance, so by the rule the set is beyond the pool and there is no confirmation on it ([Results](#results)). One easier set may be written, on a new page.
+**Status: fixed, and the exploratory run done.** Fixed before any recording, with the owner's approval, and not changed since. Result: node-a was right on 24 of 100, one short of the 25 fixed in advance, so by the rule the set is beyond the pool and there is no confirmation on it ([Results](#results)). The one easier set is fixed in [partial-easier.md](partial-easier.md).
 
 ## The tasks and the pool
 
@@ -84,7 +84,7 @@ On `partial-confirm`, recorded and evaluated as the exploratory set was:
 
 **Recording:** Kaggle notebook `notebook03fe1a7696`, T4, at commit `363bf73`, 2,700 of 2,700 calls, with the weights checked. The evaluation and the reviews were run in the same notebook.
 
-**The decision.** The first row of the [table fixed before the recording](#what-follows-from-the-exploratory-run) applies: node-a's first answers were right on **24 of 100**, fewer than 25. **The set is beyond the pool.** No confirmation set is generated or sized from it, and neither question is answered. By the rule, **one** easier set may be written and fixed on a new page; if that is also beyond the pool, both questions stay open in Phase 1.
+**The decision.** The first row of the [table fixed before the recording](#what-follows-from-the-exploratory-run) applies: node-a's first answers were right on **24 of 100**, fewer than 25. **The set is beyond the pool.** No confirmation set is generated or sized from it, and neither question is answered. By the rule, **one** easier set may be written and fixed on a new page; if that is also beyond the pool, both questions stay open in Phase 1. That set is [partial-easier.md](partial-easier.md).
 
 The run missed the limit by one answer. The limit was fixed in advance, so it is applied as written: a limit that bends when a run is close is not a limit.
 

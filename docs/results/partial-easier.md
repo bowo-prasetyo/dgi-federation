@@ -1,0 +1,66 @@
+# Partial checks the pool can reach: the easier set
+
+[partial-easy.md](partial-easy.md) fixed a test of partial checks on tasks meant to be within the pool's reach. Its exploratory set was not: node-a's first answers were right on 24 of 100, one short of the 25 it required ([results](partial-easy.md#results)). Its rule allows **one** easier set, fixed on a new page. This is that page, and that set is the last attempt: if it is also beyond the pool, both questions stay open in Phase 1.
+
+The questions are unchanged:
+
+1. **Does the federation let fewer wrong answers through a partial check than a single model's checked best-of-3?**
+2. **Should `refuted` stop accepting the derivation's answer when the check is partial?**
+
+**Status: proposed.** It is fixed when this page is merged, before any recording, with the owner's approval. It is not changed once a recording exists.
+
+## What changes, and what does not
+
+Only the tasks, and the largest confirmation set (below). The checks, the validation, the pool, what is measured, the decision rules and the confirmation are those of [partial-easy.md](partial-easy.md), and are not repeated here except where they differ.
+
+## The tasks
+
+Made by `benchmarks/generate_partial.py --set easier`, half of each kind, with the same two partial checks:
+
+| Kind | Builder | On the first set | Here | The trap: passes the check but is wrong |
+|---|---|---|---|---|
+| smallest n | common multiple | 10 of 13 right | kept, numbers 4–24 (were 4–30) | the product of the two numbers |
+| smallest n | two remainders | 0 of 13 | moduli 2, 3, 4, 5, 7 (were up to 9) | the answer plus the product of the moduli |
+| smallest n | n² divisible by m | new, replaces triangular numbers (0 of 12) | m from 8 to 150, not square-free | m itself |
+| smallest n | k·n divisible by m | new, replaces square roots modulo a prime (0 of 12) | k 2–20, m 6–60 | m itself |
+| real roots | three integer roots | 6 of 13 | kept, roots −5 to 5 (were −6 to 6) | one root left out |
+| real roots | a double root | 7 of 12 | kept, roots −5 to 5 | one root left out |
+| real roots | (x² − p²)(x − c) | new, replaces biquadratics (1 of 13) | p 1–7, c −7 to 7 | −p left out |
+| real roots | (x² − p²)(x² + c) | new, replaces two roots and a complex pair (0 of 12) | p, c 1–9 | −p left out |
+
+- The three kinds the pool solved most often are kept, with smaller numbers. The other five are replaced by easier forms that keep the trap the test is about: a larger n that also satisfies the condition, or a root left out, often the negative one.
+- Every task is validated as before: the reference passes the check and the scoring, every distractor is wrong, and at least one distractor passes the check.
+- No prompt repeats within a set, from hard-60, or from partial-explore. The confirmation set also shares no prompt with this set.
+- **Exploratory set:** `benchmarks/partial-easier.jsonl`, 100 tasks, seed 20261215: 12 or 13 of each builder.
+- **Confirmation set:** `benchmarks/partial-easier-confirm.jsonl`, seed 20261216, generated only after the exploratory run, with the size fixed below (`--set easier-confirm --tasks N`).
+
+## What follows from the exploratory run
+
+The same table and sizing rule as [partial-easy.md](partial-easy.md#what-follows-from-the-exploratory-run), with two differences:
+
+| The exploratory run shows | What follows |
+|---|---|
+| Fewer than 25 of node-a's 100 first answers right | The set is beyond the pool. **No further set is written.** Both questions stay open in Phase 1, and the results page says so. |
+| Otherwise | The confirmation is sized by the rule of partial-easy.md and run. |
+
+- **At most 200 tasks** in the confirmation, not 400. The easier builders have fewer distinct tasks: 200 is what they can make without repeating a prompt. A question whose own size would exceed 200 is not asked. On the first set the rule gave 64 and 77 tasks, both rounded up to the minimum of 100, so this limit is not expected to bind.
+
+## The confirmation
+
+Exactly as in [partial-easy.md](partial-easy.md#the-confirmation-fixed-now): question 1 is confirmed if the federation accepted a wrong answer on fewer tasks than checked best-of-3, p < 0.05 on the discordant tasks, and the federation was right on at least 80% as many tasks. Question 2 reopens `refuted` if fewer than 80% of at least 10 `refuted` acceptances are right. One run of each set; nothing is replaced or run again on a subset.
+
+## Why these choices
+
+- **Keep what the pool solved, replace what it did not.** The first set showed which kinds were within reach. Making all eight kinds easier, rather than dropping five, keeps both kinds of trap in every set.
+- **The same trap in each new builder.** The test is about checks that let a wrong answer through, so each builder has a plausible wrong answer that passes: m itself for the divisibility questions, the positive root alone for the polynomials. On the first set, checked best-of-3 was fooled most by exactly that: 12 of 13 biquadratics, by giving only the positive roots.
+- **One more set, then stop.** Chosen before the first set was recorded, so that difficulty cannot be tuned until a result appears.
+
+## How to run it
+
+1. **Explore**, on a Kaggle GPU: the [recording cell](../kaggle/real-pool-experiment.md#the-cell) with `SET = "partial-easier"`, `POOL = 5` and `CHECK_WEIGHTS = True`. It has 100 tasks, about 2,700 calls, and took about 2 hours 50 minutes on partial-explore. The output is `dgi-partialeasier.zip`, and the evaluation report is printed at the end of the log.
+2. **Size the confirmation** by the rule, and generate it: `python benchmarks/generate_partial.py --set easier-confirm --tasks N > benchmarks/partial-easier-confirm.jsonl`. Commit that file before the recording.
+3. **Confirm**, on a Kaggle GPU, with `SET = "partial-easier-confirm"`. The output is `dgi-partialeasierconfirm.zip`.
+
+## Results
+
+Not recorded yet.
