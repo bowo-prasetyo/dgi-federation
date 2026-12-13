@@ -246,6 +246,42 @@ def _cmd_check_weights(args) -> int:
     return 0 if result.ok else 1
 
 
+def _cmd_check_sandbox(args: argparse.Namespace) -> int:
+    from .verification import code_pytest
+
+    ok, reason = code_pytest.sandbox_status()
+    if not ok:
+        print(f"not available: {reason}")
+        return 1
+    result = code_pytest.run_tests(_SANDBOX_PROBE, _SANDBOX_PROBE_TESTS, label="sandbox-check")
+    print(f"{'ok' if result.outcome == 'passed' else 'not isolated'}: {result.detail}")
+    return 0 if result.outcome == "passed" else 1
+
+
+# Run inside the sandbox by `dgi check-sandbox`: the network and the checker's own files must be out of reach.
+_SANDBOX_PROBE = "import os\nCHECKER_DIR = os.path.dirname(os.path.abspath(__file__))\n"
+_SANDBOX_PROBE_TESTS = """import os, socket, sys
+
+def test_no_network():
+    try:
+        socket.create_connection(("1.1.1.1", 53), timeout=3)
+    except OSError:
+        return
+    raise AssertionError("the network is reachable")
+
+def test_checker_files_hidden():
+    assert not os.path.exists(CHECKER_FILES), "the checker's files are visible"
+
+def test_system_read_only():
+    try:
+        open(os.path.join(os.path.dirname(sys.executable), "dgi-sandbox-write-test"), "w").close()
+    except OSError:
+        return
+    raise AssertionError("the Python installation is writable")
+"""
+_SANDBOX_PROBE_TESTS = f"CHECKER_FILES = {str(Path(__file__).resolve().parent)!r}\n" + _SANDBOX_PROBE_TESTS
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -319,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", required=True)
     p.add_argument("--listing", help="a file with the output of `ollama list` (default: read it from stdin)")
     p.set_defaults(func=_cmd_check_weights)
+
+    p = sub.add_parser("check-sandbox", help="check that model-written code can run in the bubblewrap sandbox here")
+    p.set_defaults(func=_cmd_check_sandbox)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

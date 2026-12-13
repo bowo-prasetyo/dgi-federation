@@ -69,6 +69,7 @@ class FederationConfig:
     deterministic_keys: bool
     selection: SelectionConfig = field(default_factory=SelectionConfig)
     baseline_node: str = ""  # node whose model the single-model baselines use
+    code_sandbox: str = "bubblewrap"  # where model-written code runs: "bubblewrap" or "none" (code_pytest)
 
     def baseline_node_id(self) -> str:
         """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
@@ -152,10 +153,18 @@ def load_config(path: Path) -> FederationConfig:
     baseline = str(raw.get("evaluation", {}).get("baseline_node", ""))
     if baseline and baseline not in {n.spec.node_id for n in nodes}:
         raise ValueError(f"[evaluation] baseline_node {baseline!r} is not a node in this config")
+    allow_code = bool(verification.get("allow_code_execution", False))
+    code_sandbox = str(verification.get("code_sandbox", "bubblewrap"))
+    if code_sandbox not in code_pytest.SANDBOXES:
+        raise ValueError(f"[verification] code_sandbox must be one of {', '.join(code_pytest.SANDBOXES)}; "
+                         f"got {code_sandbox!r}")
+    if allow_code:
+        code_pytest.use_sandbox(code_sandbox)  # refuses here, before any run, if the sandbox cannot run
     return FederationConfig(
         network_id=raw["network_id"],
         nodes=nodes,
-        allow_code_execution=bool(verification.get("allow_code_execution", False)),
+        allow_code_execution=allow_code,
+        code_sandbox=code_sandbox,
         deterministic_keys=bool(raw.get("deterministic_keys", False)),
         selection=_selection(raw, nodes),
         baseline_node=baseline,
@@ -200,7 +209,7 @@ def verification_policy(cfg: FederationConfig) -> dict[str, str | int | bool]:
     policy: dict[str, str | int | bool] = {"code_execution": cfg.allow_code_execution}
     if cfg.allow_code_execution:
         policy.update({
-            "code_isolation": "subprocess with rlimits (not a security sandbox)",
+            "code_isolation": code_pytest.ISOLATION[cfg.code_sandbox],
             "code_timeout_seconds": code_pytest.TIMEOUT_SECONDS,
             "code_memory_limit_bytes": code_pytest.MEMORY_LIMIT_BYTES,
             "code_cpu_limit_seconds": code_pytest.CPU_LIMIT_SECONDS,

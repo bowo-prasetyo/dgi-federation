@@ -62,8 +62,8 @@ These are described, not confirmed:
 |---|---|---|
 | **What the review is for.** Should a verdict ever change a status, and is the reviewer worth its call? | Decided, and run on tasks that really have no check. Where the check is complete, the review calibrates reviewer records and never changes a status. Without a check, agreement between two independent models is the signal and the review can only lower it. Synthesis records it as the *agreed* status (design §4). It held on easy factual questions (99.6% precise) and on hard ones (85.5%). | [ADR 0002](../decisions/0002-what-the-review-is-for.md), [nocheck-agreement](../results/nocheck-agreement.md), [nocheck-targeted](../results/nocheck-targeted.md) |
 | **How strict `agreed` should be where models are often wrong.** On hard questions about one agreed answer in seven was wrong. A higher floor or a third independent solver would each be a new decision. | Open. The test did not call for a change. | [nocheck-targeted](../results/nocheck-targeted.md#what-it-means) |
-| **Other kinds of task.** Code, and checks that are only partial. | Not run on the real pool. Needs the code checker sandboxed first. | design §9 items 1, 3 |
-| **Code checker sandbox** | Open: a subprocess with resource limits, not a security sandbox. | design §9 item 3 |
+| **Other kinds of task.** Code, and checks that are only partial. | Not run on the real pool. The code checker is now sandboxed; check that the sandbox runs on Kaggle (`dgi check-sandbox`) first. | design §9 items 2, 3 |
+| **Code checker sandbox** | Done: bubblewrap by default, with no network, a read-only system and only its working directory writable. It shares the host kernel, so it does not stop kernel exploits. Not yet checked on Kaggle. | design §5, §9 item 2 |
 | **Spec v0.4** | ADR 0001 proposes wording; nothing is written into the spec yet. | design §9 item 2 |
 | **Pair complementarity.** Can the draw prefer pairs like A's without a fixed assignment? | Open | ADR 0001 §14.8.6 item 1 |
 | **Hidden calibration tasks**, and proving they were unseen | Open | ADR 0001 §10 item 2, §14.8.6 item 2 |

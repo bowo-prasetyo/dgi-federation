@@ -1,27 +1,42 @@
 """Software verification adapter: run a candidate solution against tests (spec §4.5).
 
-WARNING: this runs model-produced code in a subprocess with resource limits,
-a temporary working directory, an isolated interpreter (``-I``) and a minimal
-environment. That is containment against accidents, **not a security sandbox**:
-the code can still reach the filesystem and network. Running it is therefore
-opt-in (``allow_code_execution``). Use a real sandbox (container, gVisor,
-Firecracker) before pointing this at untrusted models or the public network.
+Model-written code runs in a fresh interpreter (``-I``), in a temporary working
+directory, with CPU, memory and time limits and a minimal environment. Running
+it at all is opt-in (``allow_code_execution``).
+
+By default it also runs inside a **bubblewrap** sandbox (``code_sandbox =
+"bubblewrap"``): no network, the system and the Python installation mounted
+read-only, a private ``/tmp``, its own process, IPC and host-name namespaces,
+and the working directory as the only writable place. The sandbox dies with
+the checker. This stops the code from reading the operator's files, reaching
+the network or changing anything outside its working directory.
+
+What it does not stop: the code shares the host kernel, so a kernel exploit
+escapes it; no seccomp filter narrows the system calls; and there is no limit
+on the number of processes, so a fork bomb can load the machine until the time
+limit kills the whole sandbox. ``code_sandbox = "none"`` runs the code with
+the limits only, which is containment against accidents, not a sandbox.
+
+The setting is process-wide, like the limits: :func:`use_sandbox` sets it,
+and ``load_config`` calls it for a config that turns code execution on.
 
 Results are cached per process, keyed on everything that determines them: the
-solution, the tests, the module name, the label and the resource limits.
-Starting a fresh interpreter for each check is by far the slowest step, and the
-same answer is often checked several times (repeated samples, baselines and
-the federation checking the same text, scoring). A solution whose behaviour
-depends on time or randomness is judged once per process; such code would give
-an unreliable verdict either way.
+solution, the tests, the module name, the label, the resource limits and the
+sandbox. Starting a fresh interpreter for each check is by far the slowest
+step, and the same answer is often checked several times (repeated samples,
+baselines and the federation checking the same text, scoring). A solution
+whose behaviour depends on time or randomness is judged once per process; such
+code would give an unreliable verdict either way.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -33,6 +48,101 @@ from .base import CheckResult
 TIMEOUT_SECONDS = 30
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
 CPU_LIMIT_SECONDS = 20
+
+SANDBOXES = ("bubblewrap", "none")
+ISOLATION = {
+    "bubblewrap": "bubblewrap sandbox: no network, read-only system, private /tmp, own process namespace; "
+                  "shares the host kernel, no seccomp filter, no process-count limit",
+    "none": "subprocess with rlimits (not a security sandbox)",
+}
+_sandbox = "bubblewrap"
+_probe: tuple[bool, str] | None = None
+
+
+class SandboxUnavailable(RuntimeError):
+    """The configured sandbox cannot run on this machine."""
+
+
+def sandbox() -> str:
+    """The sandbox model-written code runs in, for this process."""
+    return _sandbox
+
+
+def use_sandbox(name: str) -> None:
+    """Run model-written code in sandbox ``name`` from now on, in this process.
+
+    ``"bubblewrap"`` is checked first, and refused with the reason when it
+    cannot run here, so a run fails before it starts rather than on its first
+    code task.
+    """
+    global _sandbox
+    if name not in SANDBOXES:
+        raise ValueError(f"code_sandbox must be one of {', '.join(SANDBOXES)}; got {name!r}")
+    if name == "bubblewrap":
+        ok, reason = sandbox_status()
+        if not ok:
+            raise SandboxUnavailable(
+                f"the bubblewrap sandbox cannot run here: {reason}. Install it (for example "
+                "`apt-get install -y bubblewrap`) and check with `dgi check-sandbox`, or set "
+                '[verification] code_sandbox = "none" to run model-written code without a sandbox.')
+    _sandbox = name
+
+
+def sandbox_status() -> tuple[bool, str]:
+    """Whether bubblewrap can run Python here, and why not; probed once per process."""
+    global _probe
+    if _probe is None:
+        _probe = _check_bubblewrap()
+    return _probe
+
+
+def _check_bubblewrap() -> tuple[bool, str]:
+    if shutil.which("bwrap") is None:
+        return False, "the bwrap command is not installed"
+    with tempfile.TemporaryDirectory(prefix="dgi-sandbox-check-") as tmp:
+        cmd = _bubblewrap(tmp, [sys.executable, "-I", "-c", "import pytest"])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, str(e)
+    if proc.returncode != 0:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        return False, lines[-1] if lines else f"bwrap exited with {proc.returncode}"
+    return True, "ok"
+
+
+def _python_paths() -> list[str]:
+    """Directories the interpreter and its installed packages live in, outside /usr."""
+    paths = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix,
+             os.path.dirname(os.path.realpath(sys.executable))}
+    for key in ("stdlib", "platstdlib", "purelib", "platlib"):
+        paths.add(sysconfig.get_paths()[key])
+    real = sorted({os.path.realpath(x) for x in paths if x and os.path.isdir(x)})
+    out: list[str] = []
+    for x in real:
+        if x == "/usr" or x.startswith("/usr/") or any(x.startswith(o + "/") for o in out):
+            continue
+        out.append(x)
+    return out
+
+
+def _bubblewrap(work: str, inner: list[str]) -> list[str]:
+    """``inner`` run in a bubblewrap sandbox whose only writable directory is ``work``, seen as /work."""
+    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+           "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    for path in ("/bin", "/sbin", "/lib", "/lib32", "/lib64"):
+        if os.path.islink(path):
+            cmd += ["--symlink", os.readlink(path), path]
+        elif os.path.isdir(path):
+            cmd += ["--ro-bind", path, path]
+    for path in ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d"):
+        cmd += ["--ro-bind-try", path, path]
+    for path in _python_paths():
+        cmd += ["--ro-bind", path, path]
+    cmd += ["--bind", work, "/work", "--chdir", "/work",
+            "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/work",
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1"]
+    return cmd + inner
 
 
 def _limits(memory_limit: int, cpu_limit: int) -> None:  # pragma: no cover - runs in the child process
@@ -65,7 +175,7 @@ def run_tests(solution: str, tests: str, *, module_name: str = "solution", label
     ``error`` results (pytest could not run properly) are never cached, since
     they may be transient. ``passed`` and ``failed``, including timeouts, are.
     """
-    key = (solution, tests, module_name, label, TIMEOUT_SECONDS, MEMORY_LIMIT_BYTES, CPU_LIMIT_SECONDS)
+    key = (solution, tests, module_name, label, TIMEOUT_SECONDS, MEMORY_LIMIT_BYTES, CPU_LIMIT_SECONDS, _sandbox)
     if key in _cache:
         _cache.move_to_end(key)
         _stats.hits += 1
@@ -90,14 +200,22 @@ def clear_cache() -> None:
 
 
 def _execute(solution: str, tests: str, module_name: str, label: str,
-             timeout: int, memory_limit: int, cpu_limit: int) -> CheckResult:
+             timeout: int, memory_limit: int, cpu_limit: int, sandbox_name: str) -> CheckResult:
     method = f"pytest:{label}-tests"
+    if sandbox_name == "bubblewrap":
+        ok, reason = sandbox_status()
+        if not ok:
+            return CheckResult("error", method, f"bubblewrap sandbox unavailable: {reason}")
     with tempfile.TemporaryDirectory(prefix="dgi-verify-") as tmp:
         root = Path(tmp)
         (root / f"{module_name}.py").write_text(solution, encoding="utf-8")
         (root / f"test_{label}.py").write_text(tests, encoding="utf-8")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1", "HOME": tmp}
-        cmd = [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", tmp, tmp]
+        if sandbox_name == "bubblewrap":
+            cmd = _bubblewrap(tmp, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                    "--rootdir", "/work", "/work"])
+        else:
+            cmd = [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", tmp, tmp]
         try:
             proc = subprocess.run(
                 cmd, cwd=tmp, env=env, capture_output=True, text=True, timeout=timeout,
