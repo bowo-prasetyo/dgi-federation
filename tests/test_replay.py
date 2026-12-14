@@ -241,7 +241,7 @@ def test_a_recording_with_more_nodes_than_the_config_is_refused(pool_config, har
 
 def test_code_tasks_are_recorded_without_running_code_and_checked_later(pool_config, hard_tasks, tmp_path,
                                                                         monkeypatch):
-    # Kaggle records (no sandbox there), a sandboxed machine replays and checks (replay-code workflow).
+    # Kaggle records (no sandbox there), a sandboxed machine replays and checks (the "Replay a recording" workflow).
     from dgi.verification import code_pytest
 
     code = [t for t in hard_tasks if t.kind == "code"][:2]

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Replay a recording on a CPU and write the reports. Used by .github/workflows/replay.yml; also runs on any Linux
+# machine (with code execution on, only where `dgi check-sandbox` says ok).
+#
+#   FETCHED=dir RECORDING=pool-cache-hard60 SET=hard-60 POOL=5 OUT=out bash .github/scripts/replay.sh
+#
+# FETCHED: where the recording was downloaded (zips in it are unpacked). RECORDING: the recording's folder name.
+# SET: benchmarks/<SET>.jsonl. POOL: 5 or 6. CONFIGURATIONS (optional): experiment configurations, e.g. A,B,F.
+# CODE (optional, default false): true replays with code execution on, in the bubblewrap sandbox, for code tasks
+#   recorded with `dgi record --code-tasks`.
+# WARM_UP_SET, WARM_UP_RECORDING (optional, together): tasks every experiment run works through first, unmeasured,
+#   so that the records start from earlier work (ADR 0001 §14.7.6). WARM_UP_FETCHED: where that recording was
+#   downloaded (default: FETCHED).
+# CONFIG (optional): the config the recording was made with, instead of the one POOL names.
+# BENCHMARKS (optional, default benchmarks): the directory that holds the task sets.
+set -euo pipefail
+
+: "${FETCHED:?}" "${RECORDING:?}" "${SET:?}" "${POOL:?}" "${OUT:?}"
+CODE=${CODE:-false}
+case "$POOL" in
+  5) config=configs/colab-pool.example.toml ;;
+  6) config=configs/colab-pool6.example.toml ;;
+  *) echo "POOL must be 5 or 6, got $POOL" >&2; exit 2 ;;
+esac
+config=${CONFIG:-$config}
+case "$CODE" in true|false) ;; *) echo "CODE must be true or false, got $CODE" >&2; exit 2 ;; esac
+
+folder() {  # a recording folder by name under a download directory, after unpacking its zips
+  local where=$1 name=$2
+  case "$name" in */*|.*|"") echo "a recording must be a folder name, got '$name'" >&2; exit 2 ;; esac
+  find "$where" -name '*.zip' -print0 | while IFS= read -r -d '' z; do unzip -q -o "$z" -d "$(dirname "$z")"; done
+  local found
+  found=$(find "$where" -type d -name "$name" -print -quit)
+  [ -n "$found" ] || { echo "no folder named $name in $where" >&2; exit 2; }
+  echo "$found"
+}
+pool_matches() {  # a -pool6 recording needs POOL = 6, and only it
+  case "$1" in *-pool6) [ "$POOL" = 6 ] ;; *) [ "$POOL" = 5 ] ;; esac || {
+    echo "$1 does not match POOL=$POOL (a folder ending in -pool6 needs POOL=6)" >&2; exit 2; }
+}
+
+bench=${BENCHMARKS:-benchmarks}
+tasks="$bench/$SET.jsonl"
+[ -f "$tasks" ] || { echo "no task set $tasks" >&2; exit 2; }
+pool_matches "$RECORDING"
+rec=$(folder "$FETCHED" "$RECORDING")
+
+warm=()
+if [ -n "${WARM_UP_SET:-}${WARM_UP_RECORDING:-}" ]; then
+  [ -n "${WARM_UP_SET:-}" ] && [ -n "${WARM_UP_RECORDING:-}" ] || {
+    echo "WARM_UP_SET and WARM_UP_RECORDING go together" >&2; exit 2; }
+  [ -f "$bench/$WARM_UP_SET.jsonl" ] || { echo "no task set $bench/$WARM_UP_SET.jsonl" >&2; exit 2; }
+  pool_matches "$WARM_UP_RECORDING"
+  w=$(folder "${WARM_UP_FETCHED:-$FETCHED}" "$WARM_UP_RECORDING")
+  echo "warming up on $w ($WARM_UP_SET)"
+  warm=(--warm-up-tasks "$bench/$WARM_UP_SET.jsonl" --warm-up-replay "$w")
+fi
+
+mkdir -p "$OUT"
+if [ "$CODE" = true ]; then
+  # The same config with code execution on: the models' behaviour is unchanged, so the recording replays.
+  grep -q '^allow_code_execution = false$' "$config" || { echo "$config does not say allow_code_execution = false" >&2; exit 2; }
+  run_config="$OUT/code-config.toml"
+  sed 's/^allow_code_execution = false$/allow_code_execution = true\ncode_sandbox = "bubblewrap"/' "$config" > "$run_config"
+  dgi check-sandbox
+  echo "replaying $rec with $config, code execution on, in the sandbox"
+else
+  run_config=$config
+  echo "replaying $rec with $config"
+fi
+git log --oneline -1 2>/dev/null || true
+
+dgi eval --config "$run_config" --tasks "$tasks" --replay "$rec" --out "$OUT/eval"
+dgi reviews --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/reviews"
+# The gating comparison (ADR 0002) is about accepting answers without a check; the code replay leaves it out, as before.
+[ "$CODE" = true ] || dgi gating --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/gating"
+if [ -n "${CONFIGURATIONS:-}" ]; then
+  dgi experiment --config "$run_config" --tasks "$tasks" --replay "$rec" --seeds "${SEEDS:-20}" \
+    --configurations "$CONFIGURATIONS" --out "$OUT/experiment" "${warm[@]}"
+fi
+
+for report in "$OUT/experiment/experiment.md" "$OUT/eval/report.md" "$OUT/reviews/reviews.md" "$OUT/gating/gating.md"; do
+  [ -f "$report" ] || continue
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; else cat "$report"; fi
+done
