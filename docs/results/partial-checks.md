@@ -64,7 +64,7 @@ Each track is read on its own, in this order:
 ## How to run it
 
 1. **Record**, on a Kaggle GPU: the [recording cell](../kaggle/real-pool-experiment.md#the-cell) with `SET = "hard-60"`, `POOL = 5`, `CODE_TASKS = True` and `CHECK_WEIGHTS = True`. hard-60 has 60 tasks, so the default `RECORD_MINUTES` is far more than enough. The reports the cell prints leave out the code tasks; they are not the results of this page. The output is `dgi-hard60.zip`.
-2. **Check**, on GitHub Actions: **Actions → Replay code tasks in the sandbox → Run workflow**, with:
+2. **Check**, on GitHub Actions: **Actions → Replay code tasks in the sandbox → Run workflow** (since renamed **Replay a recording**, with `code_execution` on), with:
 
    ```
    kaggle_notebook  <owner>/<the recording notebook>

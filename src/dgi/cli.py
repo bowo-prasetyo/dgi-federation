@@ -334,7 +334,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="stop cleanly before the next call after this many minutes (exit code 3); a rerun resumes")
     p.add_argument("--code-tasks", action="store_true",
                    help="also record the models' answers to code tasks when the config does not run code: nothing "
-                        "is executed here, and they are checked later where the sandbox works (replay-code workflow)")
+                        "is executed here, and they are checked later where the sandbox works (the 'Replay a recording' "
+                        "workflow)")
     p.set_defaults(func=_cmd_record)
 
     p = sub.add_parser("reviews", help="score every review in a recording against the objective check")

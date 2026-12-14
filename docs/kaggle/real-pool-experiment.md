@@ -235,20 +235,36 @@ WARM_UP_SET, WARM_UP_RECORDING = "math-confirm", "pool-cache-mathconfirm-reviews
 
 and attach both outputs: `dgi-mathconfirm2.zip`'s notebook and `dgi-mathconfirm-reviews.zip`'s (`notebookd3593730b2`).
 
+## Replaying on GitHub Actions
+
+The same replay runs on GitHub Actions, with no Kaggle notebook to set up: the repository's **Actions** tab, workflow **Replay a recording**, **Run workflow**. It downloads the recording from the Kaggle notebook's output and writes the evaluation, the review scores, the gating comparison and, if `configurations` is set, the experiment. The reports are in the run's summary and in its artifact `replay-<recording>`.
+
+| Input | What it is |
+|---|---|
+| `kaggle_notebook` | the notebook whose output holds the recording, as `owner/slug` (from its URL). Needs the repository secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`, from an API token made under Kaggle **Settings → API**. |
+| `recording_url` | or an `https` link to the output zip, for example a release asset |
+| `recording`, `set`, `pool` | as `RECORDING`, `SET` and `POOL` in the cell above |
+| `configurations` | as `CONFIGURATIONS` above; empty runs no experiment |
+| `code_execution` | on for code tasks recorded with `--code-tasks` ([Code tasks](#code-tasks)); off otherwise |
+| `warm_up_notebook`, `warm_up` | records carried over: the notebook holding the warm-up recording (empty: the same notebook), and `set:folder`, for example `math-confirm:pool-cache-mathconfirm-reviews` |
+| `ref` | the code to replay with |
+
+The secrets are read only by the download step, never by a step that runs model code. The same script runs on any Linux machine: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay.sh`, with `CONFIGURATIONS`, `CODE=true`, `WARM_UP_SET` and `WARM_UP_RECORDING` as needed.
+
 ## Code tasks
 
 Kaggle cannot run the sandbox that model-written code runs in: `dgi check-sandbox` there says `No permissions to create new namespace`, because Kaggle's container does not allow the user namespaces bubblewrap needs. So code tasks are split across two machines:
 
 1. **Record on Kaggle**, with `CODE_TASKS = True` in the [recording cell](#the-cell) and a task set that has code tasks (for example `SET = "hard-60"`). The models write their answers to the code tasks and nothing runs them: the config keeps `allow_code_execution = false`, and recording never runs code anyway. The reports the cell prints at the end leave the code tasks out, because Kaggle does not check them.
-2. **Check on GitHub Actions**, where the sandbox works: the repository's **Actions** tab, workflow **Replay code tasks in the sandbox**, **Run workflow**. Give the recording's folder (for example `pool-cache-hard60`), the task set and the pool, and where to get it:
+2. **Check on GitHub Actions**, where the sandbox works: the workflow **Replay a recording** ([above](#replaying-on-github-actions)) with **`code_execution` on**. Give the recording's folder (for example `pool-cache-hard60`), the task set and the pool, and where to get it:
    - **`kaggle_notebook`**: the notebook as `owner/slug` (from its URL). This needs two repository secrets, `KAGGLE_USERNAME` and `KAGGLE_KEY`, from an API token made under Kaggle **Settings → API**. They are read only by the download step, never by the step that runs model code.
    - **`recording_url`**: or an `https` link to the output zip, for example a release asset.
 
-   It replays the recording with code execution on, in the sandbox, and runs the evaluation and the review scores (and the experiment, if `configurations` is set). The reports are in the run's summary and in its artifact `replay-code-<recording>`.
+   It replays the recording with code execution on, in the sandbox, and runs the evaluation and the review scores (and the experiment, if `configurations` is set). The reports are in the run's summary and in its artifact `replay-<recording>`.
 
 The run on hard-60's code and partial-check tracks, and what it measures, is fixed in [partial-checks.md](../results/partial-checks.md).
 
-The same script runs on any Linux machine where `dgi check-sandbox` says `ok`: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay-code.sh`.
+With code execution on, the script runs only where `dgi check-sandbox` says `ok`: `CODE=true FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay.sh`.
 
 ## The six-model pool
 

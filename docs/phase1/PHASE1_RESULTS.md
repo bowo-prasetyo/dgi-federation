@@ -71,7 +71,7 @@ These are described, not confirmed:
 | **Spec v0.4** | Done, approved 2026-12-14: ADR 0001's and ADR 0002's wording, the new status *Agreed*, complete and partial checks, task-scoped role assignment (new §6.5) and the Phase 1 results. | [spec v0.4](../architecture/DGI_Architecture_System_Design_Specification_v0.4.md), design §9 item 4 |
 | **Pair complementarity.** Can the draw prefer pairs like A's without a fixed assignment? | Open | ADR 0001 §14.8.6 item 1 |
 | **Hidden calibration tasks**, and proving they were unseen | Open | ADR 0001 §10 item 2, §14.8.6 item 2 |
-| **Full lineage declarations**, to measure F's own independence cost | Declarations done (2026-12-14): every node of the pool configs declares its lineage from its model card, so all pairs can be established as independent (10 of 10, 15 of 15). Measuring F's own independence cost is open: a replay of math-confirm2 with records carried over, on a CPU. | ADR 0001 §14.8.6 item 3 |
+| **Full lineage declarations**, to measure F's own independence cost | Declarations done (2026-12-14): every node of the pool configs declares its lineage from its model card, so all pairs can be established as independent (10 of 10, 15 of 15). F's own independence cost on this pool is zero by construction, since every pair is now independent; a replay of math-confirm2 with records carried over checks that and describes what changes ([fixed before the run](../results/f-independence-cost.md)). | ADR 0001 §14.8.6 item 3 |
 | **Withdrawals** in eligibility and pairing records | Open | ADR 0001 §10 item 4, §14.8.6 item 4 |
 | **Attested operator independence** | Open. Probably beyond Phase 1. | ADR 0001 §7, §10 item 1 |
 

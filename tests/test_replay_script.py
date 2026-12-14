@@ -1,0 +1,78 @@
+"""The replay script that the "Replay a recording" workflow runs (.github/scripts/replay.sh)."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dgi.config import load_config
+from dgi.replay import record
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / ".github" / "scripts" / "replay.sh"
+MOCK = ROOT / "configs" / "pool-mock.toml"  # mock models: recorded and replayed without a GPU
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("dgi") is None,
+                                reason="needs bash and the dgi command")
+
+
+def _set(dir_: Path, name: str, lines: list[str]) -> None:
+    (dir_ / f"{name}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def recordings(tmp_path_factory):
+    from dgi.tasks import load_tasks
+
+    tmp = tmp_path_factory.mktemp("replay")
+    bench = tmp / "benchmarks"
+    bench.mkdir()
+    lines = [line for line in (ROOT / "benchmarks" / "math-60.jsonl").read_text().splitlines()
+             if line.strip() and not line.startswith("//")]
+    _set(bench, "measured", lines[:2])
+    _set(bench, "warm", lines[2:4])
+    cfg = load_config(MOCK)
+    for name, folder in (("measured", "pool-cache-measured"), ("warm", "pool-cache-warm")):
+        record(cfg, load_tasks(bench / f"{name}.jsonl"), tmp / "fetched" / folder)
+    return tmp
+
+
+def _run(tmp: Path, out: str, **env) -> subprocess.CompletedProcess:
+    base = {"FETCHED": str(tmp / "fetched"), "RECORDING": "pool-cache-measured", "SET": "measured", "POOL": "5",
+            "OUT": str(tmp / out), "BENCHMARKS": str(tmp / "benchmarks"), "SEEDS": "2", "CONFIG": str(MOCK)}
+    return subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, capture_output=True, text=True,
+                          env={**os.environ, **base, **env}, check=False)
+
+
+def test_a_maths_replay_writes_every_report_without_the_sandbox(recordings):
+    r = _run(recordings, "plain", CONFIGURATIONS="D,F")
+    assert r.returncode == 0, r.stderr
+    out = recordings / "plain"
+    for report in ("eval/report.md", "reviews/reviews.md", "gating/gating.md", "experiment/experiment.md"):
+        assert (out / report).exists(), report
+    assert not (out / "code-config.toml").exists()  # code execution stays off
+    assert "warming up" not in r.stdout
+
+
+def test_records_carried_over_replay_the_warm_up_first(recordings):
+    r = _run(recordings, "warm", CONFIGURATIONS="F", WARM_UP_SET="warm", WARM_UP_RECORDING="pool-cache-warm")
+    assert r.returncode == 0, r.stderr
+    assert "warming up on" in r.stdout and "pool-cache-warm" in r.stdout
+    experiment = json.loads((recordings / "warm" / "experiment" / "experiment.json").read_text())
+    assert experiment  # the measured tasks only; the warm-up is not counted
+    assert (recordings / "warm" / "experiment" / "experiment.md").exists()
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"WARM_UP_SET": "warm"}, "go together"),
+    ({"POOL": "6"}, "does not match POOL=6"),
+    ({"RECORDING": "../elsewhere"}, "must be a folder name"),
+    ({"CODE": "yes"}, "CODE must be true or false"),
+    ({"SET": "no-such-set"}, "no task set"),
+])
+def test_bad_inputs_stop_before_any_replay(recordings, env, message):
+    r = _run(recordings, "bad", **env)
+    assert r.returncode != 0 and message in r.stderr
