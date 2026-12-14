@@ -25,8 +25,8 @@ from typing import Any
 from .artifacts import ArtifactStore
 from .keys import KeyPair
 from .node import FederationNode, LogicalClock
-from .provenance import (ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions, derive_runtime,
-                         provenance_differences, software_hash)
+from .provenance import (SYNTHETIC_DATA_VALUES, ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions,
+                         derive_runtime, provenance_differences, software_hash)
 from .providers import ModelProvider, build_provider
 from .registry import LocalRegistry, build_activation, build_provenance_update, build_registration
 from .selection import FIXED_ROLE_ALIASES, ROLES, TASK_KINDS, SelectionConfig
@@ -114,6 +114,25 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
                               for k, v in table.items()})
 
 
+def _check_lineage(node_id: str, m: ModelProvenance) -> None:
+    """A lineage declaration must say what it rests on (spec §4.4).
+
+    ``declared`` needs the base model named (``known_ancestors``): the rule in the pool configs is that the
+    model card names the base model and its maker. Training on other models' outputs is recorded with
+    ``synthetic_data``; named teachers go in ``synthetic_teachers`` and count as ancestry.
+    """
+    if m.lineage_status not in ("declared", "partial", "unknown"):
+        raise ValueError(f"node {node_id}: lineage_status must be declared, partial or unknown")
+    if m.lineage_status == "declared" and not m.known_ancestors:
+        raise ValueError(f"node {node_id}: lineage_status \"declared\" needs known_ancestors (the base model)")
+    if m.synthetic_data is not None and m.synthetic_data not in SYNTHETIC_DATA_VALUES:
+        raise ValueError(f"node {node_id}: synthetic_data must be one of {', '.join(SYNTHETIC_DATA_VALUES)}")
+    named = m.synthetic_data == "teachers_named"
+    if named != bool(m.synthetic_teachers):
+        raise ValueError(f"node {node_id}: synthetic_teachers is required exactly when synthetic_data is "
+                         "\"teachers_named\"")
+
+
 def load_config(path: Path) -> FederationConfig:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     nodes = []
@@ -132,12 +151,15 @@ def load_config(path: Path) -> FederationConfig:
                 model_id=m["model_id"], family=m["family"], provider=m["provider"], version=m.get("version", "unspecified"),
                 architecture=m.get("architecture", "unknown"), known_ancestors=tuple(m.get("known_ancestors", [])),
                 lineage_status=m.get("lineage_status", "unknown"), weights_hash=m.get("weights_hash"),
+                lineage_source=m.get("lineage_source"), synthetic_data=m.get("synthetic_data"),
+                synthetic_teachers=tuple(m["synthetic_teachers"]) if "synthetic_teachers" in m else None,
             ),
             runtime=RuntimeProvenance(runtime_id=r.get("runtime_id", "dgi-reference-node"), version="derived",
                                       image_digest=r.get("image_digest"), sandbox=r.get("sandbox", "none")),
             infrastructure=tuple(n.get("infrastructure", [])),
             capabilities=tuple(n.get("capabilities", TASK_KINDS)),
         )
+        _check_lineage(spec.node_id, spec.model)
         bad = [c for c in spec.capabilities if c not in TASK_KINDS] or \
             (["(none)"] if not spec.capabilities else []) or \
             (["(duplicates)"] if len(set(spec.capabilities)) != len(spec.capabilities) else [])

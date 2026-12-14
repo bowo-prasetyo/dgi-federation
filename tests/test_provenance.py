@@ -247,3 +247,27 @@ def test_cli_refuses_changed_provenance_until_accepted(tmp_path, capsys):
     assert main(args + ["--accept-provenance-change"]) == 0
     assert main(["verify-ledger", "--state-dir", str(state), "--network-id", "dgi-local-mock"]) == 0
 
+
+
+def test_lineage_declarations_are_checked_when_the_config_loads(tmp_path):
+    import pytest
+
+    from dgi.config import load_config
+
+    base = GENESIS.read_text()
+    cases = [
+        (base.replace('known_ancestors = ["alpha-base"]', 'known_ancestors = []', 1), "needs known_ancestors"),
+        (base.replace('lineage_status = "declared"', 'lineage_status = "declared"\nsynthetic_data = "some"', 1),
+         "synthetic_data must be one of"),
+        (base.replace('lineage_status = "declared"', 'lineage_status = "declared"\nsynthetic_data = "teachers_named"', 1),
+         "synthetic_teachers is required"),
+    ]
+    for i, (text, message) in enumerate(cases):
+        path = tmp_path / f"c{i}.toml"
+        path.write_text(text)
+        with pytest.raises(ValueError, match=message):
+            load_config(path)
+    # Configs without the new fields keep their provenance ids.
+    ok = tmp_path / "ok.toml"
+    ok.write_text(base)
+    assert "lineage_source" not in load_config(ok).nodes[0].spec.model.to_dict()

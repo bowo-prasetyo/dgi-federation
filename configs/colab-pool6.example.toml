@@ -1,8 +1,9 @@
 # A six-model pool: the five models of colab-pool.example.toml (unchanged,
 # same node ids and settings) and OLMo 2 7B as node-f. Made for the benchmark of
-# tasks that really have no objective check (ADR 0002 §4, §7 item 3): only 6 of
-# the five-model pool's 10 pairs can be established as independent, because
-# phi4-mini's lineage is partial; node-f adds 4 more of its 5 new pairs.
+# tasks that really have no objective check (ADR 0002 §4, §7 item 3). It was
+# made when only 6 of the five-model pool's 10 pairs could be established as
+# independent, because phi4-mini's lineage was declared partial. With every
+# lineage declared (below, since 2026-12-14), all 15 pairs are.
 #
 # Use it for new recordings only. Recordings made with the five-model pool
 # (math-60, math-confirm, math-confirm2, ...) have no answers from node-f and
@@ -43,21 +44,27 @@
 # stops if Ollama now serves other weights under the same tag. If a tag was
 # re-published on purpose, record into a new cache and update the ID here.
 #
-# Lineage: "declared" means the base model and its maker are stated in the
-# public model card; the four base models here were trained separately by
-# different organisations. That is a declaration taken from model cards, not
-# something DGI verified. Phi-4-mini is left "partial": it was trained largely
-# on synthetic data produced by other models, so its lineage is not fully
-# known, and it is never counted as independent of anything.
+# Lineage (spec §4.4, ADR 0001 §14.8.6 item 3): "declared" means the model card
+# names the base model and its maker; known_ancestors holds the base model and
+# lineage_source the card it was read from. That is a declaration taken from
+# model cards, not something DGI verified. The base models here were trained
+# separately by different organisations.
 #
-# OLMo 2 7B (node-f) is "declared": its model card (allenai/OLMo-2-1124-7B-Instruct)
-# names the base model, allenai/OLMo-2-1124-7B, and its maker, Ai2, and the base
-# model was pretrained by Ai2 on its own Dolma data. Its fine-tuning mix
-# (allenai/tulu-3-sft-olmo-2-mixture) "includes output data generated from third
-# party models", and the card points to the Gemma Terms of Use for them; no share
-# is given. It is not trained largely on other models' outputs, the line that
-# makes phi4-mini "partial", so it is declared, like the four instruct models
-# above, whose fine-tuning data is not published at all. Read 2026-12-10.
+# synthetic_data records what the card says about training on other models'
+# outputs. Four cards (Llama 3.1, Phi-4-mini, Granite 3.3, OLMo 2) say the
+# training data includes synthetic data or other models' outputs without naming
+# the model that produced it ("teachers_unnamed"); two (Qwen2.5, Gemma 3) do not
+# mention it ("none_stated"). Unnamed teachers are reported as a diversity
+# warning, not a block on independence: they cannot be compared, and blocking
+# on them would leave almost no independent pair. Named teachers
+# (synthetic_teachers) count as ancestry. Until 2026-12-14 phi4-mini alone was
+# "partial" on this ground; it is "declared" now, like the others, so every pair
+# of these nodes can be established as independent. Results recorded before
+# that date were made under the old declaration (see their commit).
+#
+# OLMo 2 7B (node-f): its card names the base model, allenai/OLMo-2-1124-7B,
+# and its maker, Ai2, which pretrained it on its own Dolma data. Its fine-tuning
+# mix "includes output data generated from third party models", unnamed.
 #
 # The `role` fields are used only by configuration A (fixed roles).
 
@@ -112,6 +119,8 @@ family = "qwen"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["Qwen2.5-7B"]
+lineage_source = "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct (model card, read 2026-12-14)"
+synthetic_data = "none_stated"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -134,6 +143,8 @@ family = "llama"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["Llama-3.1-8B"]
+lineage_source = "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -156,6 +167,8 @@ family = "gemma"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["gemma-3-4b-pt"]
+lineage_source = "https://huggingface.co/google/gemma-3-4b-it (model card, read 2026-12-14)"
+synthetic_data = "none_stated"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -175,8 +188,10 @@ model_id = "phi4-mini"
 weights_hash = "ollama:78fad5d182a7"
 family = "phi"
 provider = "self-hosted"
-lineage_status = "partial"
+lineage_status = "declared"
 known_ancestors = ["Phi-4-mini"]
+lineage_source = "https://huggingface.co/microsoft/Phi-4-mini-instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -198,6 +213,8 @@ family = "granite"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["granite-3.3-2b-base"]
+lineage_source = "https://huggingface.co/ibm-granite/granite-3.3-2b-instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -219,6 +236,8 @@ family = "olmo"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["OLMo-2-1124-7B"]
+lineage_source = "https://huggingface.co/allenai/OLMo-2-1124-7B-Instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"

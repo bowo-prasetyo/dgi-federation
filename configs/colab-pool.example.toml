@@ -34,12 +34,23 @@
 # stops if Ollama now serves other weights under the same tag. If a tag was
 # re-published on purpose, record into a new cache and update the ID here.
 #
-# Lineage: "declared" means the base model and its maker are stated in the
-# public model card; the four base models here were trained separately by
-# different organisations. That is a declaration taken from model cards, not
-# something DGI verified. Phi-4-mini is left "partial": it was trained largely
-# on synthetic data produced by other models, so its lineage is not fully
-# known, and it is never counted as independent of anything.
+# Lineage (spec §4.4, ADR 0001 §14.8.6 item 3): "declared" means the model card
+# names the base model and its maker; known_ancestors holds the base model and
+# lineage_source the card it was read from. That is a declaration taken from
+# model cards, not something DGI verified. The base models here were trained
+# separately by different organisations.
+#
+# synthetic_data records what the card says about training on other models'
+# outputs. Four cards (Llama 3.1, Phi-4-mini, Granite 3.3, OLMo 2) say the
+# training data includes synthetic data or other models' outputs without naming
+# the model that produced it ("teachers_unnamed"); two (Qwen2.5, Gemma 3) do not
+# mention it ("none_stated"). Unnamed teachers are reported as a diversity
+# warning, not a block on independence: they cannot be compared, and blocking
+# on them would leave almost no independent pair. Named teachers
+# (synthetic_teachers) count as ancestry. Until 2026-12-14 phi4-mini alone was
+# "partial" on this ground; it is "declared" now, like the others, so every pair
+# of these nodes can be established as independent. Results recorded before
+# that date were made under the old declaration (see their commit).
 #
 # The `role` fields are used only by configuration A (fixed roles).
 
@@ -94,6 +105,8 @@ family = "qwen"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["Qwen2.5-7B"]
+lineage_source = "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct (model card, read 2026-12-14)"
+synthetic_data = "none_stated"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -116,6 +129,8 @@ family = "llama"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["Llama-3.1-8B"]
+lineage_source = "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -138,6 +153,8 @@ family = "gemma"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["gemma-3-4b-pt"]
+lineage_source = "https://huggingface.co/google/gemma-3-4b-it (model card, read 2026-12-14)"
+synthetic_data = "none_stated"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -157,8 +174,10 @@ model_id = "phi4-mini"
 weights_hash = "ollama:78fad5d182a7"
 family = "phi"
 provider = "self-hosted"
-lineage_status = "partial"
+lineage_status = "declared"
 known_ancestors = ["Phi-4-mini"]
+lineage_source = "https://huggingface.co/microsoft/Phi-4-mini-instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
@@ -180,6 +199,8 @@ family = "granite"
 provider = "self-hosted"
 lineage_status = "declared"
 known_ancestors = ["granite-3.3-2b-base"]
+lineage_source = "https://huggingface.co/ibm-granite/granite-3.3-2b-instruct (model card, read 2026-12-14)"
+synthetic_data = "teachers_unnamed"
 [nodes.provider]
 type = "openai_compatible"
 base_url = "http://localhost:11434/v1"

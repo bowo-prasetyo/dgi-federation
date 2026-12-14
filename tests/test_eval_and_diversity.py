@@ -123,3 +123,38 @@ def test_wrong_answers_accepted_are_compared_task_by_task():
         assert c["only_first_correct"] - c["only_second_correct"] == fed_wrong - other_wrong
     assert report["paired_wrong_accepted"]["single"]["only_second_correct"] > 0
     assert "Only federation accepted a wrong answer" in to_markdown(report)
+
+
+def test_a_named_synthetic_data_teacher_counts_as_ancestry():
+    from types import SimpleNamespace
+
+    from dgi.diversity import independence, pair_relationships
+
+    def rec(node, op, model_id, family, **model):
+        return SimpleNamespace(node_id=node, operator_id=op, runtime_provenance_id="r", infrastructure=[],
+                               model={"model_id": model_id, "family": family, "provider": "p",
+                                      "lineage_status": "declared", "known_ancestors": [f"{family}-base"], **model})
+
+    teacher = rec("t", "op-1", "big-alpha", "alpha")
+    student = rec("s", "op-2", "small-beta", "beta", synthetic_data="teachers_named", synthetic_teachers=["alpha"])
+    other = rec("o", "op-3", "gamma-7b", "gamma", synthetic_data="teachers_unnamed")
+    gate = independence(pair_relationships(teacher, student))
+    assert not gate["established"] and gate["reasons"] == ["shared synthetic-data teacher: alpha"]
+    # Two students of the same named teacher are not independent either.
+    twin = rec("w", "op-4", "small-delta", "delta", synthetic_data="teachers_named", synthetic_teachers=["alpha"])
+    assert independence(pair_relationships(student, twin))["reasons"] == ["shared synthetic-data teacher: alpha"]
+    # Unnamed teachers are disclosed in the pair, not counted against it.
+    pair = pair_relationships(student, other)
+    assert pair["synthetic_teachers_unnamed"] == ["o"] and independence(pair)["established"]
+
+
+def test_configs_without_synthetic_data_keep_their_pair_records():
+    from types import SimpleNamespace
+
+    from dgi.diversity import pair_relationships
+
+    r = lambda n, f: SimpleNamespace(node_id=n, operator_id=n, runtime_provenance_id="r", infrastructure=[],
+                                     model={"model_id": f, "family": f, "provider": "p", "lineage_status": "declared"})
+    assert set(pair_relationships(r("a", "x"), r("b", "y"))) == {
+        "a", "b", "same_operator", "same_model_family", "same_provider", "same_runtime", "shared_known_ancestors",
+        "lineage_unknown", "shared_infrastructure"}

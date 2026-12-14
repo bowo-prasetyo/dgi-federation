@@ -36,6 +36,9 @@ from typing import Any, Literal
 from .canonical import hash_value
 
 LineageStatus = Literal["declared", "partial", "unknown"]
+# What the lineage source says about training on other models' outputs (spec §4.3, §4.4).
+SyntheticData = Literal["none_stated", "teachers_named", "teachers_unnamed"]
+SYNTHETIC_DATA_VALUES = ("none_stated", "teachers_named", "teachers_unnamed")
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,13 @@ class ModelProvenance:
     known_ancestors: tuple[str, ...] = ()
     lineage_status: LineageStatus = "unknown"
     weights_hash: str | None = None
+    # Where the lineage declaration comes from (a model card or report URL, with the date it was read).
+    lineage_source: str | None = None
+    # Whether that source says the model was trained on other models' outputs, and which ones it names.
+    # None means not recorded. Named teachers count as ancestry for independence (dgi.diversity);
+    # unnamed ones are disclosed as a warning.
+    synthetic_data: SyntheticData | None = None
+    synthetic_teachers: tuple[str, ...] | None = None
     # Derived from the provider actually in use (see with_behaviour):
     system_prompt_hash: str | None = None       # system prompts + prompt templates
     prompt_template_version: str | None = None  # readable label for the above
@@ -58,6 +68,8 @@ class ModelProvenance:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["known_ancestors"] = list(self.known_ancestors)
+        if self.synthetic_teachers is not None:
+            d["synthetic_teachers"] = list(self.synthetic_teachers)
         return {k: v for k, v in d.items() if v is not None}
 
     def with_behaviour(self, description: dict[str, Any]) -> "ModelProvenance":
