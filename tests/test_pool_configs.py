@@ -32,12 +32,31 @@ def _established(cfg):
     return {tuple(sorted(p)) for p, v in pair_independence(cfg).items() if v["established"]}
 
 
-def test_olmo_adds_four_independent_pairs():
+def test_every_pair_is_independent_once_every_lineage_is_declared():
+    # Since 2026-12-14 every node's lineage is declared (ADR 0001 §14.8.6 item 3): all 10 and all 15 pairs.
     five, six = _established(FIVE), _established(SIX)
-    assert len(five) == 6 and five < six
-    assert six - five == {("node-a", "node-f"), ("node-b", "node-f"), ("node-c", "node-f"), ("node-e", "node-f")}
-    reasons = pair_independence(SIX)[("node-d", "node-f")]["reasons"]
-    assert reasons == ["lineage not fully declared"]  # phi4-mini, as with every other node
+    assert len(five) == 10 and len(six) == 15 and five < six
+
+
+def test_every_pool_node_declares_its_lineage_with_a_source():
+    for n in SIX.nodes:
+        m = n.spec.model
+        assert m.lineage_status == "declared" and m.known_ancestors, n.spec.node_id
+        assert m.lineage_source.startswith("https://huggingface.co/") and "read 2026-12-14" in m.lineage_source
+        assert m.synthetic_data in ("none_stated", "teachers_unnamed") and m.synthetic_teachers is None
+    unnamed = {n.spec.model.model_id for n in SIX.nodes if n.spec.model.synthetic_data == "teachers_unnamed"}
+    assert unnamed == {"llama3.1:8b", "phi4-mini", "granite3.3:2b", "olmo2:7b"}
+
+
+def test_unnamed_teachers_are_disclosed_but_do_not_block():
+    from types import SimpleNamespace
+
+    from dgi.diversity import describe
+
+    recs = [SimpleNamespace(node_id=n.spec.node_id, operator_id=n.spec.operator_id, model=n.spec.model.to_dict(),
+                            runtime_provenance_id="r", infrastructure=list(n.spec.infrastructure)) for n in FIVE.nodes]
+    warnings = describe(recs)["warnings"]
+    assert sum("does not name" in w for w in warnings) == 3  # llama, phi4-mini, granite
 
 
 def test_the_six_model_pool_records_and_replays(tmp_path):
@@ -66,4 +85,4 @@ def test_the_six_model_pool_records_and_replays(tmp_path):
     record(SIX, tasks, tmp_path / "cache", providers={n.spec.node_id: Fixed(n.spec.model.model_id) for n in SIX.nodes})
     g = gating_comparison(SIX, tasks, tmp_path / "cache", resamples=50)
     assert g["all_triples"]["triples"] == len(tasks) * 6 * 5 * 4 and g["missing_reviews"] == 0
-    assert g["independent_pairs"]["triples"] == len(tasks) * 2 * 10 * 4
+    assert g["independent_pairs"]["triples"] == len(tasks) * 2 * 15 * 4  # all 15 pairs, both orders

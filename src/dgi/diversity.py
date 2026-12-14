@@ -15,9 +15,25 @@ if TYPE_CHECKING:
     from .registry import NodeRecord
 
 
+def _teacher_links(a: NodeRecord, b: NodeRecord) -> list[str]:
+    """Named synthetic-data teachers of ``a`` that are ``b`` or something ``b`` descends from or was taught by."""
+    teachers = set(a.model.get("synthetic_teachers", []))
+    b_side = (set(b.model.get("known_ancestors", [])) | set(b.model.get("synthetic_teachers", []))
+              | {b.model["model_id"], b.model.get("family", "")})
+    return sorted(teachers & b_side)
+
+
 def pair_relationships(a: "NodeRecord", b: "NodeRecord") -> dict[str, Any]:
     ancestors_a = set(a.model.get("known_ancestors", [])) | {a.model["model_id"]}
     ancestors_b = set(b.model.get("known_ancestors", [])) | {b.model["model_id"]}
+    extra: dict[str, Any] = {}
+    # Recorded only when a config declares synthetic data, so records from configs without it are unchanged.
+    shared_teachers = sorted(set(_teacher_links(a, b)) | set(_teacher_links(b, a)))
+    if shared_teachers:
+        extra["shared_synthetic_teachers"] = shared_teachers
+    unnamed = [r.node_id for r in (a, b) if r.model.get("synthetic_data") == "teachers_unnamed"]
+    if unnamed:
+        extra["synthetic_teachers_unnamed"] = unnamed
     return {
         "a": a.node_id,
         "b": b.node_id,
@@ -29,6 +45,7 @@ def pair_relationships(a: "NodeRecord", b: "NodeRecord") -> dict[str, Any]:
         "lineage_unknown": a.model.get("lineage_status") != "declared"
                            or b.model.get("lineage_status") != "declared",
         "shared_infrastructure": sorted(set(a.infrastructure) & set(b.infrastructure)),
+        **extra,
     }
 
 
@@ -42,7 +59,13 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
     * the same operator (one party controls both answers),
     * the same model family,
     * shared known ancestry (base model, fine-tune or distillation),
-    * undeclared lineage on either side: unknown is never assumed independent (spec §4.4).
+    * undeclared lineage on either side: unknown is never assumed independent (spec §4.4),
+    * a named synthetic-data teacher of one that is the other, or shares its ancestry: distillation is
+      ancestry.
+
+    Synthetic data from teachers the source does not name is disclosed as a warning but does not block
+    it: the pool configs' rule is that a model card naming the base model and its maker is a declared
+    lineage, and nearly every card mentions synthetic data without naming its source.
 
     Shared hosting or a shared provider are recorded in the diversity metadata
     but do not block it: they are common-failure risks for availability, not
@@ -57,6 +80,8 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
         reasons.append("shared ancestry: " + ", ".join(pair["shared_known_ancestors"]))
     if pair["lineage_unknown"]:
         reasons.append("lineage not fully declared")
+    if pair.get("shared_synthetic_teachers"):
+        reasons.append("shared synthetic-data teacher: " + ", ".join(pair["shared_synthetic_teachers"]))
     return {"a": pair["a"], "b": pair["b"], "established": not reasons, "reasons": reasons}
 
 
@@ -72,4 +97,11 @@ def describe(records: Iterable["NodeRecord"]) -> dict[str, Any]:
                                         + (["infrastructure"] if p["shared_infrastructure"] else [])))
         if p["lineage_unknown"]:
             warnings.append(f"{p['a']}/{p['b']}: lineage not fully declared; independence unknown")
+        if p.get("shared_synthetic_teachers"):
+            warnings.append(f"{p['a']}/{p['b']}: trained on outputs of the same model: "
+                            + ", ".join(p["shared_synthetic_teachers"]))
+    for r in recs:
+        if r.model.get("synthetic_data") == "teachers_unnamed":
+            warnings.append(f"{r.node_id}: trained partly on other models' outputs, which its lineage source "
+                            "does not name; a shared teacher with another node cannot be ruled out")
     return {"pairs": pairs, "warnings": warnings}
