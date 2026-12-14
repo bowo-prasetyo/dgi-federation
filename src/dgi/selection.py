@@ -264,9 +264,12 @@ def paired_record(entry: dict[str, Any], task_kind: str) -> tuple[int, int]:
     (:mod:`dgi.records`, ``pairing``). Both answers solve the same task, so task
     difficulty cancels out: a run of hard tasks lowers every node's share of right
     answers, but not its record against the node it was paired with.
+
+    A withdrawal by the node's own operator from a solving role counts as a lost pair
+    (ADR 0001 §15): withdrawing from a task the node expects to lose gains it nothing.
     """
     rec = entry.get("pairing_records", {}).get(task_kind, {})
-    return rec.get("won", 0), rec.get("lost", 0)
+    return rec.get("won", 0), rec.get("lost", 0) + rec.get("withdrawn", 0)
 
 
 def sign_test_p(won: int, lost: int) -> Fraction:

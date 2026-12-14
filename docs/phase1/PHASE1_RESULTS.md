@@ -72,7 +72,7 @@ These are described, not confirmed:
 | **Pair complementarity.** Can the draw prefer pairs like A's without a fixed assignment? | Open | ADR 0001 §14.8.6 item 1 |
 | **Hidden calibration tasks**, and proving they were unseen | Open | ADR 0001 §10 item 2, §14.8.6 item 2 |
 | **Full lineage declarations**, to measure F's own independence cost | Done (2026-12-14). Every node declares its lineage from its model card, so all pairs can be established as independent. The replay of math-confirm2 with records carried over confirmed F's own independence cost on this pool is zero: 201 of 201 pairs independent in every seed of every configuration. Reproduced under F rose from 25.8 to 52.4 per seed; accuracy 54.6% (was 56.5%), behind checked best-of-3 in 8 seeds (was 4) ([results](../results/f-independence-cost.md#results)). | ADR 0001 §14.8.6 item 3 |
-| **Withdrawals** in eligibility and pairing records | Open | ADR 0001 §10 item 4, §14.8.6 item 4 |
+| **Withdrawals** in eligibility and pairing records | Decided for solving roles ([ADR 0001 §15](../decisions/0001-task-scoped-role-assignment.md#15-amendment-2-withdrawals-in-the-paired-record)): an operator's own withdrawal counts as a lost pair in F's record, so withdrawing from a task never beats answering it. Open: a node can still go silent, and the requester's claim of unavailability cannot be verified, so it does not count. Not measured: no run has an operator's withdrawal. | ADR 0001 §10 item 4, §14.8.6 item 4, §15 |
 | **Attested operator independence** | Open. Probably beyond Phase 1. | ADR 0001 §7, §10 item 1 |
 
 The randomness beacon, consensus, gateways and the other items of [design §7](PHASE1_DESIGN.md#7-deliberately-out-of-scope-for-phase-1) belong to later phases.
