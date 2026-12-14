@@ -7,7 +7,7 @@ The questions are unchanged:
 1. **Does the federation let fewer wrong answers through a partial check than a single model's checked best-of-3?**
 2. **Should `refuted` stop accepting the derivation's answer when the check is partial?**
 
-**Status: fixed, and the exploratory run done.** Fixed before any recording, with the owner's approval, and not changed since. Result: node-a was right on 51 of 100, so the set is within the pool, and the confirmation has 134 tasks by the sizing rule ([Results](#results)). The confirmation set is generated and committed; it is not recorded yet.
+**Status: done.** Fixed before any recording, with the owner's approval, and not changed since. The exploratory set was within the pool (51 of 100), and the 134-task confirmation answered both questions ([Results](#confirmation-partial-easier-confirm)): **question 1 is not confirmed** (the federation let fewer wrong answers through, 1 task against 6, but p = 0.125), and **`refuted` stays as it is** (19 of 20 right, 95%).
 
 ## What changes, and what does not
 
@@ -91,3 +91,33 @@ Both questions are asked. The confirmation set is `benchmarks/partial-easier-con
 - **By kind,** node-a's first answer right: common multiple 12 of 13, k·n divisible by m 10 of 12, three integer roots 7 of 13, double root 6 of 13, (x² − p²)(x − c) 6 of 12, two remainders 4 of 13, (x² − p²)(x² + c) 3 of 12, n² divisible by m 3 of 12. Every kind was solved at least sometimes.
 - **A second model rescued more than a second sample:** on the tasks the hypothesis node got wrong, the derivation node was right on 16 of 66 (24.2%), node-a's second sample on 3 of 49 (6.1%).
 - **Reviewers:** discrimination +38.2 points over all reviews, +33.1 with the self-contradiction rule.
+
+### Confirmation (`partial-easier-confirm`)
+
+**Recording:** Kaggle notebook `notebook502abb7864`, T4, at commit `d7c1d7e`, 3,618 of 3,618 calls, with the weights checked. One run; no task replaced.
+
+**Question 1: not confirmed.**
+
+| Condition, fixed in advance | Result | Met |
+|---|---|---|
+| The federation accepted a wrong answer on fewer tasks than checked best-of-3 | only the federation on 1 task, only checked best-of-3 on 6 | yes |
+| Exact two-sided sign test on those tasks, p < 0.05 | p = 0.125 | **no** |
+| The federation right on at least 80% as many tasks as checked best-of-3 | 60 against 73: 82% | yes |
+
+The direction is the one the question asks about, but 7 discordant tasks are too few for the test: even 6 to 1 is not below 0.05. The sizing rule aimed at about 12 and got 7, because the checks were fooled less often here than on the exploratory set (checked best-of-3 accepted 10 wrong answers on 134 tasks, against 10 on 100). By the rule there is one run and no further set, so the question stays open in Phase 1.
+
+**Question 2: the rule stays.** 20 answers were accepted through `refuted`, at least the 10 required, and 19 of them were right: **95%**, above the 80% floor. When the hypothesis fails a partial check and the derivation's answer passes, accepting the derivation's answer is not where wrong answers came from on these tasks. The 71% on the exploratory set (15 of 21) did not hold up.
+
+### Description of the confirmation (not part of the test)
+
+| Arm | Right | Wrong but accepted | Abstained |
+|---|---|---|---|
+| single (node-a's first answer) | 66 | 68 | 0 |
+| checked best-of-3 | 73 | 10 | 51 |
+| federation | 60 | 5 | 69 |
+
+- **The federation is the more cautious of the two:** it accepted half as many wrong answers (precision 92.3% against 87.9%) and abstained on 18 more tasks. It was right on fewer tasks: only the federation right on 12, only checked best-of-3 on 25 (p = 0.047). That comparison was not fixed as a question here, so it is description, not a finding.
+- **Accepted by status:** `refuted` 20, 19 right; `supported` 24, 22 right; `reproduced` 21, 19 right. Of the federation's 5 wrong acceptances, 3 were "n² divisible by m", where m itself passes the check.
+- **Where checked best-of-3 was fooled:** "n² divisible by m" 7 of its 10 wrong acceptances, k·n divisible by m 2, two remainders 1. On the four root-finding kinds it accepted no wrong answer.
+- **A second model rescued more than a second sample:** on the tasks the hypothesis node got wrong, the derivation node was right on 21 of 92 (22.8%), node-a's second sample on 4 of 68 (5.9%).
+- **Reviewers:** discrimination +40.9 points over all reviews, +37.8 with the self-contradiction rule.
