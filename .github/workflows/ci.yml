@@ -48,8 +48,8 @@ jobs:
           sed 's/^allow_code_execution = true$/allow_code_execution = false/' configs/pool-mock.toml > .split/off.toml
           dgi record --config .split/off.toml --tasks benchmarks/phase1-smoke.jsonl --cache .split/fetched/pool-cache-smoke --code-tasks > /dev/null 2>&1
           (cd .split/fetched && zip -qr dgi-smoke.zip pool-cache-smoke && rm -rf pool-cache-smoke)
-          FETCHED=.split/fetched RECORDING=pool-cache-smoke SET=phase1-smoke POOL=5 CONFIG=.split/off.toml OUT=.split/out \
-            bash .github/scripts/replay-code.sh > /dev/null
+          CODE=true FETCHED=.split/fetched RECORDING=pool-cache-smoke SET=phase1-smoke POOL=5 CONFIG=.split/off.toml \
+            OUT=.split/out bash .github/scripts/replay.sh > /dev/null
           grep -q '"skipped_tasks": \[\]' .split/out/eval/report.json
       - name: Persisted ledger round trip
         run: |
