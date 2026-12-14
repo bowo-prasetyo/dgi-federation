@@ -6,7 +6,7 @@ Phase 1 asks one question ([design §1](PHASE1_DESIGN.md#1-purpose)):
 
 This page summarises the answer so far, what it rests on, and what is still open. The detailed records, each with its rule set before the run, are in [`docs/results`](../results/). Numbers here are copied from those pages. Where they differ, the results pages are right.
 
-Written 2026-12-10, after configuration F was adopted ([ADR 0001 §14.8](../decisions/0001-task-scoped-role-assignment.md#148-adoption)). Updated 2026-12-12 with the tests on tasks that really have no check.
+Written 2026-12-10, after configuration F was adopted ([ADR 0001 §14.8](../decisions/0001-task-scoped-role-assignment.md#148-adoption)). Updated 2026-12-12 with the tests on tasks that really have no check, and 2026-12-14 with the test on partial checks.
 
 ## Short answer
 
@@ -23,7 +23,11 @@ On short factual questions that really have no check, with a sixth model added (
 - **Confirmed on easy questions:** agreement between independent nodes, with the review's veto, was right 99.6% of the time, and both comparisons with the review held ([details](../results/nocheck-agreement.md#confirmation-nocheck-confirm)). The questions were easy for the pool: 92.9% of hypotheses were right before any rule.
 - **Confirmed on hard questions, with a lower bar met:** on questions of only the kinds the pool got wrong (65.4% of hypotheses wrong), both comparisons held and the 80% floor was met, at 85.5%. About one `agreed` answer in seven was wrong, and the rule accepted 18.9% of hypotheses ([details](../results/nocheck-targeted.md#results)). A set written to be harder in general did not meet its difficulty condition and counts as description only ([details](../results/nocheck-hard.md#results)).
 
-Nothing here has been tested on code or on checks that are only partial, beyond these pools, or with operators who are really independent.
+On maths tasks whose check is only partial (it confirms a condition, not that the answer is the smallest, or that each listed root is a root, not that none is missing), under a rule fixed before the recording:
+
+- **Not confirmed:** the federation let fewer wrong answers through than checked best-of-3, 1 task against 6, but p = 0.125. **Kept:** accepting the derivation's answer when the hypothesis fails the check was right 19 times in 20 ([details](../results/partial-easier.md#confirmation-partial-easier-confirm)).
+
+Nothing here has been tested on code with hidden edge cases, beyond these pools, or with operators who are really independent.
 
 ## What it rests on
 
@@ -64,7 +68,7 @@ These are described, not confirmed:
 | **How strict `agreed` should be where models are often wrong.** On hard questions about one agreed answer in seven was wrong. A higher floor or a third independent solver would each be a new decision. | Open. The test did not call for a change. | [nocheck-targeted](../results/nocheck-targeted.md#what-it-means) |
 | **Other kinds of task.** Code, and checks that are only partial. | Run once, exploratory, on hard-60 ([results](../results/partial-checks.md#results)). Nothing to confirm yet: the partial-check maths was beyond the pool (node-a right on 0 of 20), and on code the visible tests let through only 1 wrong answer in 20 tasks. A test needs easier partial-check tasks, or code tasks with harder hidden edge cases. The test on easier partial-check tasks is fixed in [partial-easy.md](../results/partial-easy.md). Its exploratory set was also beyond the pool, by one answer (node-a right on 24 of 100, limit 25). The one easier set allowed, [partial-easier.md](../results/partial-easier.md), was within the pool (51 of 100) and was confirmed on 134 tasks. Fewer wrong answers through a partial check than checked best-of-3: **not confirmed** (1 task against 6, p = 0.125), and open in Phase 1. `refuted` with a partial check: **the rule stays** (19 of 20 accepted answers right). | design §9 items 2, 3 |
 | **Code checker sandbox** | Done: bubblewrap by default, with no network, a read-only system and only its working directory writable. It shares the host kernel, so it does not stop kernel exploits. Kaggle cannot run it, so code is checked on GitHub Actions instead. | design §5, §9 item 2 |
-| **Spec v0.4** | ADR 0001 proposes wording; nothing is written into the spec yet. | design §9 item 2 |
+| **Spec v0.4** | Drafted: ADR 0001's and ADR 0002's wording, the new status *Agreed*, complete and partial checks, task-scoped role assignment (new §6.5) and the Phase 1 results. Awaiting the owner's approval. | [spec v0.4](../architecture/DGI_Architecture_System_Design_Specification_v0.4.md), design §9 item 4 |
 | **Pair complementarity.** Can the draw prefer pairs like A's without a fixed assignment? | Open | ADR 0001 §14.8.6 item 1 |
 | **Hidden calibration tasks**, and proving they were unseen | Open | ADR 0001 §10 item 2, §14.8.6 item 2 |
 | **Full lineage declarations**, to measure F's own independence cost | Open. The six-model pool works around it for agreement (10 of 15 pairs independent, against 6 of 10), but phi4-mini's lineage is still partial. | ADR 0001 §14.8.6 item 3 |

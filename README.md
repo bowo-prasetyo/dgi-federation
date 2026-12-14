@@ -2,7 +2,7 @@
 
 Distributed General Intelligence Federation: an open protocol for independent AI nodes that collaborate under a shared constitution, with no sovereign authority.
 
-- Architecture spec: [`docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md`](docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md)
+- Architecture spec: [`docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md`](docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md) (draft, with the Phase 1 decisions; [v0.3](docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md) for history)
 - Phase 1 design: [`docs/phase1/PHASE1_DESIGN.md`](docs/phase1/PHASE1_DESIGN.md)
 
 ## Status: Phase 1 (three-node intelligence prototype)

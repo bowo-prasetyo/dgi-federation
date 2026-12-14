@@ -6,7 +6,8 @@
 **Status:** Proposed Foundation --- Revised Architecture\
 **Project:** Distributed General Intelligence Federation (DGI)\
 **Supersedes:** Architecture & System Design Specification v0.2\
-**Architecture principle:** No Sovereign Authority
+**Architecture principle:** No Sovereign Authority\
+**Superseded by:** [v0.4](DGI_Architecture_System_Design_Specification_v0.4.md), which adds the Phase 1 decisions. Kept for history; section numbers are the same.
 
 ------------------------------------------------------------------------
 
