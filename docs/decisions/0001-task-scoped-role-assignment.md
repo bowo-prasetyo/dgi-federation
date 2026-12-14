@@ -264,7 +264,7 @@ Compatibility: today's three-node configs keep working as a pool of three with `
 - More ledger operations and coordination per workflow, and more variation between runs.
 - In Phase 1 the randomness is a stand-in and independence is declared only. Both limits are stated in every record that depends on them.
 
-**Proposed spec v0.4 wording** (new §6.5, "Task-scoped role assignment"):
+**Proposed spec v0.4 wording** (new §6.5, "Task-scoped role assignment"). Written into [spec v0.4](../architecture/DGI_Architecture_System_Design_Specification_v0.4.md#65-task-scoped-role-assignment), approved 2026-12-14, together with §14.8:
 
 > Workflow roles (hypothesis, independent derivation, adversarial review) are task-scoped responsibilities, not identities. For each workflow the protocol selects eligible operators by a deterministic draw from randomness unavailable when the workflow was registered, applying published independence and eligibility constraints, and issues task-scoped capabilities to the selected nodes. No participant may choose or decline its way into a role. Synthesis is a deterministic, reproducible computation that any member may perform. When constraints cannot be met, the protocol records that fact and never silently weakens them.
 

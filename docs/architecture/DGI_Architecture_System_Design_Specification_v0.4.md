@@ -2,8 +2,8 @@
 
 ## Foundational Architecture & System Design Specification
 
-**Version:** 0.4 (draft)\
-**Status:** Proposed Foundation --- Revised with Phase 1 Results\
+**Version:** 0.4\
+**Status:** Proposed Foundation --- Revised with Phase 1 Results. Approved by the project owner on 2026-12-14.\
 **Project:** Distributed General Intelligence Federation (DGI)\
 **Supersedes:** Architecture & System Design Specification v0.3\
 **Architecture principle:** No Sovereign Authority
