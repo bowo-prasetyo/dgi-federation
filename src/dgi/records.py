@@ -7,9 +7,9 @@ never combined into one number (spec §4.6).
 A review is *calibrated* when the hypothesis it reviewed got a definitive
 objective result: it failed a check (a failed check is definitive, even a
 partial one), or it passed a **complete** check. Only then is the right verdict
-known. In Phase 1 every such task acts as a calibration task; reviewers are not
-told which tasks those are, but the hidden calibration set the ADR describes
-(§6.2) is not built yet.
+known. Every such task acts as a calibration task. On tasks without a check, a
+hidden calibration set with sealed answers (ADR 0001 §17, §18) settles the same
+after its reveal: :func:`apply_sealed_score`.
 """
 
 from __future__ import annotations
@@ -98,7 +98,38 @@ def apply_synthesis(records: dict[str, Any], *, task_kind: str, holders: dict[st
     for role in ("hypothesis", "derivation"):
         _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS,
               contribution_updates(checks[role], role in errors))
-    hyp, der = definitive(checks["hypothesis"]), definitive(checks["derivation"])
+    _apply_pair(records, task_kind, holders, definitive(checks["hypothesis"]), definitive(checks["derivation"]))
+
+
+# Added to a node's contribution record for its kind of task only once a sealed answer
+# scored it, so records (and pool hashes) of ledgers without sealed sets are unchanged.
+SEALED_CONTRIBUTION_FIELDS = ("sealed_right", "sealed_wrong")
+
+
+def apply_sealed_score(records: dict[str, Any], *, task_kind: str, holders: dict[str, str], verdict: str,
+                       hyp: bool | None, der: bool | None) -> None:
+    """Count a workflow on a task without a check, scored against its sealed answer (ADR 0001 §18).
+
+    Its synthesis already counted the review and both contributions, with no definitive
+    result. This adds only what a definitive result adds: the review's calibration, each
+    answer right or wrong, and the pairing and co-failure records, exactly as a complete
+    check would have.
+    """
+    if hyp is not None:
+        _bump(records.setdefault("review", {}), (holders["review"], task_kind), REVIEW_FIELDS,
+              review_updates({"outcome": "passed" if hyp else "failed", "complete": True}, verdict)[1:])
+    for role, right in (("hypothesis", hyp), ("derivation", der)):
+        if right is not None:
+            _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS, [])
+            counters = records["contribution"][holders[role]][role][task_kind]
+            for f in SEALED_CONTRIBUTION_FIELDS:
+                counters.setdefault(f, 0)
+            counters["sealed_right" if right else "sealed_wrong"] += 1
+    _apply_pair(records, task_kind, holders, hyp, der)
+
+
+def _apply_pair(records: dict[str, Any], task_kind: str, holders: dict[str, str], hyp: bool | None,
+                der: bool | None) -> None:
     if hyp is not None and der is not None:
         for me, mine, theirs in (("hypothesis", hyp, der), ("derivation", der, hyp)):
             updates = ["pairs"] + (["won"] if mine and not theirs else ["lost"] if theirs and not mine else [])

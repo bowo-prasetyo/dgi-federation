@@ -518,7 +518,7 @@ Fixed before any run, in [complementary-pairs.md](../results/complementary-pairs
 
 ## 17. Amendment 4: hidden calibration sets, committed before they run
 
-- **Status:** Proposed (2026-12-15); accepted when the owner merges it. Answers §10 item 2 and §14.8.6 item 2 for who supplies calibration tasks and how a federation shows they were unseen. Scoring tasks that have no check (§17.4) is left open.
+- **Status:** Accepted (2026-12-15), merged by the owner. Answers §10 item 2 and §14.8.6 item 2 for who supplies calibration tasks and how a federation shows they were unseen. Scoring tasks that have no check (§17.4) is proposed in §18.
 
 ### 17.1 Context
 
@@ -543,7 +543,31 @@ Phase 1 commands: `dgi calibration commit` (writes the salt and the supplier's k
 - **Not shown:** that the supplier did not leak the tasks outside the ledger, or that the tasks were not public elsewhere (a generator with a secret seed makes that unlikely, not impossible). Several independent suppliers limit what one leak can do, since a node does not know which tasks are whose.
 - **It does not change how records are counted.** On kinds of task with an objective check, every workflow already counts (§13 item 4); the set adds the proof that calibration ones were unseen, and the label.
 
-### 17.4 Open: tasks without a check
+### 17.4 Tasks without a check (now §18)
 
-The main use of a hidden set, in §6.2, is to calibrate where there is no objective check: tasks whose answers only the supplier knows, sealed until the reveal. The commitment can already cover sealed answers (they would go into the hashed content). Scoring nodes against them needs each node's answer in the ledger; synthesis records keep only the accepted answer and whether the derivation agreed. That is the next step, and it is not built.
+The main use of a hidden set, in §6.2, is to calibrate where there is no objective check: tasks whose answers only the supplier knows, sealed until the reveal. The commitment can already cover sealed answers (they would go into the hashed content). Scoring nodes against them needs each node's answer in the ledger; synthesis records keep only the accepted answer and whether the derivation agreed. That is the next step: §18.
 
+## 18. Amendment 5: sealed answers, for tasks without a check
+
+- **Status:** Proposed (2026-12-15). Answers §17.4. Built; nothing has been recorded with it yet.
+
+### 18.1 Context
+
+Where a task has no objective check, nothing in Phase 1 settles whether an answer was right, so the records that eligibility rests on (reviews calibrated, answers right or wrong, pairs won or lost) do not grow at all on those kinds of task. The factual tasks of the no-check tests were scored only by the evaluation harness, against reference answers the ledger never saw. §6.2 named the answer: hidden calibration tasks whose answers only their supplier knows. §17 made the hiding verifiable; this amendment adds the answers.
+
+### 18.2 Decision
+
+1. **Seal the answers with the set.** A supplier can commit to the full tasks, reference answers included, not only to their hashes. The commitment then covers each task's checks and accepted answers. The commit operation is unchanged; only what is hashed into it grows. Sets without sealed answers keep the §17 commitment exactly.
+2. **Unseal at the reveal.** The reveal then carries every task in full (`sealed_tasks`). The registry accepts it only if each task is the one with that task hash (what nodes saw) and the whole matches the commitment, so a supplier cannot change an answer after seeing how nodes answered.
+3. **Score after the reveal, from the nodes' own answers.** Anyone holding the nodes' answers records `scoreCalibration` for a workflow of the set whose task has no check. It carries the hypothesis and the derivation answers exactly as stored. The registry checks each against the content hash its node signed in the workflow's checkpoint, so the submitter cannot change what is scored, then scores it against the sealed reference with the same typed comparison the evaluation uses (`answer_type`, [PHASE1_DESIGN §5](../phase1/PHASE1_DESIGN.md#5-objective-verification-adapters)). An answer is right if it matches an accepted answer, wrong if it is told apart from all of them, and not scored otherwise. A missing answer (the provider failed) is not scored: it says nothing about what the model knows.
+4. **Count it as a complete check would have.** The synthesis already counted the review and both contributions, with no definitive result. The score adds only what a definitive result adds: the review becomes calibrated (a correct or false rejection, a missed error, a correct acceptance, or unclear), each scored answer counts as right or wrong (`sealed_right`, `sealed_wrong` in the contribution record, which contributor eligibility counts with complete checks), and the pair and co-failure records grow when both answers were scored. Each workflow is scored once. The synthesis record and its status are unchanged: the status was decided when the workflow ran.
+5. **Only tasks without a check.** A task with a check was scored by its synthesis; scoring it again is refused.
+
+Phase 1 commands: `dgi calibration commit --sealed`, `dgi run`, `dgi calibration reveal`, then `dgi calibration score` (reads the artifact store in the state directory; needs no secret). `dgi verify-ledger` reports how many workflows were scored.
+
+### 18.3 What it shows, and what it does not
+
+- **Shown by the ledger alone:** the answers were fixed before any task ran, the nodes' answers scored are the ones they signed, and every count follows from the ledger.
+- **Not shown:** that the reference answers are right. A supplier who seals a wrong answer harms every node that answered rightly. Several suppliers, and records kept per kind of task, limit what one can do, but a supplier's answers are trusted, not checked. The same holds for leaks outside the ledger (§17.3).
+- **Answers held off the ledger.** Scoring needs the answers themselves, which live in the artifact store; the ledger holds only their hashes. If no one keeps them, a workflow cannot be scored. The score itself puts them in the ledger.
+- **Timing.** The records grow at the score, after the reveal, not when the tasks ran, so a set calibrates the workflows registered after it.
