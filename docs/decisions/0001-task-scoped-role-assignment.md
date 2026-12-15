@@ -454,7 +454,7 @@ A new federation, or a new kind of task, starts with empty records. F then works
 
 #### 14.8.6 Open questions
 
-1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Proposed in §16** as configuration G, to be tested before it is adopted.
+1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Tried in §16** as configuration G, which avoids pairs whose errors coincide; it made no difference on the replay and is not adopted. Preferring pairs that rescue each other without a ranking is still open.
 2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen.
 3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself. **Declarations done (2026-12-14):** every node of the pool configs now declares its lineage from its model card (`lineage_source`), so all 10 pairs of the five-model pool can be established as independent. The rule: *declared* means the card names the base model and its maker. Training on other models' outputs is recorded in `synthetic_data`; a named teacher (`synthetic_teachers`) counts as ancestry, and an unnamed one is a diversity warning only. Phi-4-mini had been *partial* because its card mentions synthetic data without naming its source, but the Llama 3.1, Granite 3.3 and OLMo 2 cards say the same, and only the Qwen2.5 and Gemma 3 cards do not mention it, so the old line was not applied consistently. With every pair of the pool independent, F's own independence cost on it is zero by construction. A replay of math-confirm2 with records carried over confirmed it: 201 of 201 pairs independent in every seed of every configuration, and F's reproduced count rose from 25.8 to 52.4 per seed ([results](../results/f-independence-cost.md#results)). The independence cost accepted in §14.8.2 item 3 came from phi4-mini's old label, not from F.
 4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2. **Decided in §15:** an operator's own withdrawal from a solving role does.
@@ -488,7 +488,7 @@ A selected node can leave a workflow in two ways, both recorded in the ledger (�
 
 ## 16. Amendment 3: pairs whose errors are correlated (configuration G)
 
-- **Status:** Proposed (2026-12-15) as an experiment configuration. It is not the default and is not adopted: §16.4 fixes the test it must pass first. Answers the design half of §14.6 item 1 and §14.8.6 item 1.
+- **Status:** **Not adopted** (2026-12-15). Its exploratory replay did not meet the first condition fixed for it: G was more accurate than F in 4 seeds and less in 7 ([results](../results/complementary-pairs.md#results)), so no confirmation was recorded. G stays an experiment configuration. §16.1–§16.4 record its design.
 
 ### 16.1 Context
 
