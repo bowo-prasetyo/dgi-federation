@@ -124,6 +124,28 @@ def pair_ceiling(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, l
         out["h_excluded"] = {h: sorted(set(partners[h]) - set(allowed[h])) for h in nodes}
         out["learn_tasks"] = len(learn_tasks)
     rows["hindsight_best"] = per_h(lambda h: best(here, h))
+    # Complementarity by kind of task within the set (the category): does choosing h's partner per
+    # category beat choosing it once? Learned on the other recording (out of sample) and in hindsight.
+    cat = {t.task_id: t.category or t.kind for t in tasks}
+    cats = sorted(set(cat.values()))
+
+    def by_category(counts_for) -> float:
+        total = 0.0
+        for h in nodes:
+            for c in cats:
+                d = max(partners[h], key=lambda x: (counts_for(c)[(h, x)][1], x))
+                total += sum(1 for tid, row in right.items() if cat[tid] == c and (row[h] or row[d]))
+        return total / (len(nodes) * n) if n else 0.0
+
+    here_by_cat = {c: rescue_counts({k: v for k, v in right.items() if cat[k] == c}, pairs) for c in cats}
+    rows["hindsight_category_best"] = by_category(lambda c: here_by_cat[c])
+    if learn_tasks is not None and learn_cache is not None:
+        lcat = {t.task_id: t.category or t.kind for t in learn_tasks}
+        lright = right_answers(cfg, learn_tasks, learn_cache)
+        learned_by_cat = {c: rescue_counts({k: v for k, v in lright.items() if lcat[k] == c}, pairs) for c in cats}
+        rows["learned_category_best"] = by_category(lambda c: learned_by_cat[c])
+        out["categories"] = {c: [sum(1 for v in cat.values() if v == c), sum(1 for v in lcat.values() if v == c)]
+                             for c in cats}
     bp = max(pairs, key=lambda p: (success[p], p))
     rows["best_pair"] = success[bp] / n if n else 0.0
     out["best_pair"] = list(bp)
@@ -148,6 +170,8 @@ LABELS = {
     "h_rule": "H's rule: derivation uniform among partners not shown to rescue worse (learned)",
     "learned_best": "Derivation is the hypothesis node's best rescuer (learned; ranks partners)",
     "hindsight_best": "Derivation is the hypothesis node's best rescuer on these tasks (hindsight)",
+    "learned_category_best": "Derivation is the hypothesis node's best rescuer per category (learned; ranks partners)",
+    "hindsight_category_best": "Derivation is the hypothesis node's best rescuer per category on these tasks (hindsight)",
     "best_pair": "The best single ordered pair on these tasks (hindsight)",
     "oracle": "Any node right (no pair choice can do better)",
 }
