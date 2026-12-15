@@ -2,7 +2,7 @@
 
 [ADR 0001 §18](../decisions/0001-task-scoped-role-assignment.md#18-amendment-5-sealed-answers-for-tasks-without-a-check) lets a hidden calibration set seal its reference answers. After the reveal, the nodes are scored on tasks without a check against those answers, and the result goes into their records. It is built and tested on the mock pool only. This page fixes, before the run, how it is tried on the real six-model recordings of the no-check tests, and what result lets §18 be accepted.
 
-**Status: run once, both runs missed condition 4, fixed; to be repeated.** Written 2026-12-15, before either replay. The test is unchanged; the first runs found a fault in the code ([Results](#results)).
+**Status: done. Both repeated runs met all four conditions, so §18 is ready for the owner to accept.** Written 2026-12-15, before either replay, and not changed since. The first runs found a fault in the code, which was fixed and the runs repeated, as the rule requires ([Results](#results)).
 
 ## What runs
 
@@ -69,6 +69,30 @@ Both runs were made on GitHub Actions from main at `00f0713` (runs 5 and 6 of **
 
 Conditions 1–3 held in both runs: every one of the 400 workflows was scored, and all 795 scored answers agreed with the harness. Per the rule above, nothing else from these runs is read. Both runs are repeated with the fix.
 
-### Repeated runs
+### Repeated runs (2026-12-15): all four conditions met
 
-Not run yet.
+Both runs were made on GitHub Actions from main at `40f4fce`, with the fix (runs 7 and 8 of **Replay a recording**, `sealed_answers` on).
+
+| Run | 1. Ledger replays | 2. Every finished workflow scored | 3. No disagreement with the harness | 4. Records match | Answers scored | Agreeing | Not scored |
+|---|---|---|---|---|---|---|---|
+| 7, nocheck-confirm | met | met (200 of 200) | met | met | 398 | 398 | 1 with no answer (settled by the synthesis), 1 undecided |
+| 8, nocheck-targeted | met | met (200 of 200) | met | met | 397 | 397 | 3 with no answer (settled by the synthesis) |
+
+**§18 is ready for the owner to accept.** On both recordings, the sealed scores equal the evaluation harness's scores of the same signed answers, and the records hold exactly what the syntheses and the scores add.
+
+#### Description (not a test)
+
+Each task ran once, under one draw (configuration F), so these are small counts from one assignment. They are not a measure of the models.
+
+Before the sealed scores, a task without a check calibrated no review: 1 in run 7 and 2 in run 8, all from missing answers. After them:
+
+| Node | Model | Run 7, easy: right / wrong (sealed) | Run 7: reviews calibrated | Run 8, hard: right / wrong (sealed) | Run 8: reviews calibrated | Run 8: wrong hypotheses caught / missed |
+|---|---|---|---|---|---|---|
+| node-a | qwen2.5:7b | 71 / 0 | 29 | 31 / 41 | 31 | 10 / 9 |
+| node-b | llama3.1:8b | 58 / 3 | 36 | 30 / 22 | 41 | 19 / 7 |
+| node-c | gemma3:4b | 75 / 5 | 37 | 24 / 41 | 28 | 10 / 9 |
+| node-d | phi4-mini | 44 / 5 | 37 | 24 / 48 | 28 | 5 / 16 |
+| node-e | granite3.3:2b | 48 / 12 | 37 | 9 / 60 | 40 | 11 / 11 |
+| node-f | olmo2:7b | 70 / 7 | 24 | 16 / 51 | 32 | 7 / 13 |
+
+On the easy set almost every answer is right, so the records separate the nodes little. On the hard set they separate them as the evaluation reports did ([nocheck-targeted](nocheck-targeted.md)): qwen2.5:7b and llama3.1:8b strongest, granite3.3:2b weakest as a solver. That is what calibration on tasks without a check is for: eligibility on such a kind of task now has records to rest on.
