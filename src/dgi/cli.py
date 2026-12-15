@@ -308,11 +308,11 @@ def main(argv: list[str] | None = None) -> int:
     _replay_flag(p)
     p.set_defaults(func=_cmd_eval)
 
-    p = sub.add_parser("experiment", help="compare role-assignment configurations A-F over many seeds (ADR 0001)")
+    p = sub.add_parser("experiment", help="compare role-assignment configurations A-G over many seeds (ADR 0001)")
     p.add_argument("--config", required=True, help="a pool config, e.g. configs/pool-mock.toml")
     p.add_argument("--tasks", required=True)
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
-    p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F")
+    p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F,G (G is not in the default)")
     p.add_argument("--out", help="directory for experiment.json and experiment.md")
     p.add_argument("--warm-up-tasks", metavar="PATH",
                    help="tasks every run works through first, unmeasured, so records start from them (ADR 0001 §14.7.6)")

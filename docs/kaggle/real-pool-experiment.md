@@ -175,7 +175,7 @@ SET = "math-confirm"
 RECORDING = "pool-cache-mathconfirm-reviews"  # the folder in the attached output
 POOL = 5  # 6 for a recording made with POOL = 6 (its folder name ends in -pool6)
 BRANCH = "main"  # the code to replay with
-CONFIGURATIONS = "A,B,C,D,E,F"  # "" to skip the experiment and only score the reviews
+CONFIGURATIONS = "A,B,C,D,E,F"  # add G to test configuration G; "" to skip the experiment and only score the reviews
 WARM_UP_SET, WARM_UP_RECORDING = "", ""  # e.g. "math-confirm", "pool-cache-mathconfirm-reviews": see below
 W = "/kaggle/working"
 CONFIG = "configs/colab-pool6.example.toml" if POOL == 6 else "configs/colab-pool.example.toml"
