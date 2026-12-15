@@ -2,7 +2,7 @@
 
 [ADR 0001 §19](../decisions/0001-task-scoped-role-assignment.md#19-amendment-6-derivation-partners-that-rescue-configuration-h) proposes configuration H. H is F plus a preference in the draw against a derivation partner whose records show it rescues the drawn hypothesis node worse than that node's other partners do: a one-sided exact test at 5%, after at least 5 of the hypothesis node's failures alongside it. This page fixes, before any run of H, how it is tested and how the result is read.
 
-**Status: fixed, not run.** Written 2026-12-15, after the ceiling analysis (ADR 0001 §19.3) and before any run of H.
+**Status: stage 1 met both conditions; stage 2 fixed, not recorded.** Written 2026-12-15, after the ceiling analysis (ADR 0001 §19.3) and before any run of H, and not changed since except to name stage 2's set before it is recorded, as stage 2 requires ([Results](#results)).
 
 ## What the ceiling analysis expects
 
@@ -31,6 +31,9 @@ Reported as description (not tested):
 
 On a **new** set of maths tasks from the same generator with a new seed, recorded once on Kaggle, with the math-confirm records carried over as in stage 1. The set's name and seed are written into this page before it is recorded. Fixed now:
 
+- **The set: `benchmarks/math-confirm3.jsonl`**, 159 tasks (53 easy, 53 medium, 53 hard), seed **20261215**: `python benchmarks/generate_math.py --seed 20261215 --scale 4/3 --exclude` each of math-120, math-60, math-60b, hard-60, math-confirm, math-confirm2 and phase1-smoke, `--id-prefix h --wider --extra`. It shares no prompt and no task id with any other set, and `tests/test_math_benchmark.py` checks that the generator reproduces it. It is smaller than math-confirm2 (201) because, with math-confirm2 excluded, the generator runs out of medium *limit* tasks at a larger scale. 159 is the largest it can make.
+- **The run:** A, F and H, 20 seeds, warm-up math-confirm reviews-only, as in stage 1.
+
 - **H is kept** if both hold:
   - (a) H's accuracy is above F's, seed by seed, in at least 15 of 20 seeds, **and**
   - (b) H is behind checked best-of-3 in at most 10 of its 20 seeds.
@@ -56,6 +59,43 @@ On GitHub Actions: **Actions → Replay a recording → Run workflow**, with
 
 Leave the other inputs at their defaults. It takes about an hour and a half on a CPU: run 1, with six configurations, took 87 minutes.
 
+## How to run stage 2
+
+1. **Record on Kaggle**, with the [recording cell](../kaggle/real-pool-experiment.md#the-cell) in a new notebook. Set `SET = "math-confirm3"` and `POOL = 5`, and keep the other settings as for math-confirm2, with the weights checked. About 4,300 calls, roughly 3.5 hours on a T4. The output is `pool-cache-mathconfirm3`.
+2. **Replay on GitHub Actions** (**Replay a recording**) with `kaggle_notebook` set to that notebook, `recording` `pool-cache-mathconfirm3`, `set` `math-confirm3`, `pool` `5`, `configurations` `A,F,H`, and the same warm-up inputs as stage 1.
+
 ## Results
 
-Not run yet.
+### Stage 1 (2026-12-15)
+
+**Run:** GitHub Actions, *Replay a recording* run #15, from main at `9341e4a`, 27 minutes on a CPU, no model calls. Measured: math-confirm2 (`notebook9f164174c8`). Warm-up: math-confirm reviews-only (`notebookd3593730b2`). Configurations A, F and H, 20 seeds, the same beacon values.
+
+| Condition, fixed before the run | Result | Met |
+|---|---|---|
+| H's accuracy above F's in more seeds than below | above in 7, below in 1, equal in 12 | **yes** |
+| H's mean accuracy above F's | 55.02% against 54.63% | **yes** |
+
+**H is worth confirming.** Stage 2 runs on math-confirm3, as fixed above.
+
+#### Description (not a test)
+
+| | A | F | H |
+|---|---|---|---|
+| Accuracy, mean (range) | 59.2% | 54.63% (47.8–59.2) | 55.02% (48.3–59.2) |
+| Wrong but accepted | 0 | 0 | 0 |
+| Workflows where the pair test set aside a partner of the hypothesis node, per seed | - | 0 | 41.2 (0–123) |
+| Rescue rate | 0.109 | 0.237 | 0.243 |
+| Error correlation (phi) | 0.389 | 0.406 | 0.402 |
+| Reproduced per seed | 51 | 52.4 | 52.65 |
+| Excluded solvers re-admitted, per seed | 0 | 91.65 | 98.65 |
+| Seeds ahead / behind / tied against checked best-of-3 | one run: ahead (10 against 1) | 11 / 8 / 1 | 13 / 7 / 0 |
+| qwen2.5:7b as hypothesis / derivation, per seed | 201 / 0 | 60.65 / 57.85 | 61.75 / 61.45 |
+
+- **The gain is small, as the ceiling analysis expected, and in the expected direction.** +0.39 points is less than one task per seed. H and F tied in 12 of 20 seeds. A two-sided sign test on 7 against 1 gives p = 0.07. Stage 1 only screens: it ran on the tasks H was designed knowing.
+- **Unlike G, the preference acted.** It set aside a partner of the drawn hypothesis node in 41 workflows per seed on average. That moved a few derivation roles toward qwen2.5:7b, the strongest rescuer (61.5 against 57.9 per seed), and raised the rescue rate slightly.
+- **A's gap stays.** A is at 59.2%, still above every seed's mean. Its advantage is mostly its fixed hypothesis node (§19.3).
+- **A risk for stage 2, stated before it runs.** Stage 2 keeps H only if it beats F in at least 15 of 20 seeds, the criterion F met against D. Here H tied F in 12. If ties are as common on math-confirm3, H cannot reach 15 even without losing a seed. The criterion is not changed: there is no retuning between stages.
+
+### Stage 2
+
+Not recorded yet.

@@ -233,3 +233,32 @@ def test_the_second_confirmation_set_repeats_no_prompt():
         assert check(t, t.reference["answer"], allow_code_execution=False).outcome == "passed", t.task_id
         for d in t.mock["distractors"]:
             assert check(t, d, allow_code_execution=False).outcome == "failed", (t.task_id, d)
+
+
+def test_generator_reproduces_the_third_confirmation_set():
+    """math-confirm3, for configuration H's stage 2 (docs/results/rescue-pairs.md), from its header's options."""
+    import subprocess
+    import sys
+
+    path = ROOT / "benchmarks" / "math-confirm3.jsonl"
+    args = ["--seed", "20261215", "--scale", "4/3"]
+    for name in ("math-120", "math-60", "math-60b", "hard-60", "math-confirm", "math-confirm2", "phase1-smoke"):
+        args += ["--exclude", f"benchmarks/{name}.jsonl"]
+    out = subprocess.run([sys.executable, str(ROOT / "benchmarks" / "generate_math.py"), *args,
+                          "--id-prefix", "h", "--wider", "--extra"], capture_output=True, text=True, check=True, cwd=ROOT)
+    assert out.stdout == path.read_text(encoding="utf-8")
+
+
+def test_the_third_confirmation_set_repeats_no_prompt():
+    new = load_tasks(ROOT / "benchmarks" / "math-confirm3.jsonl")
+    assert len(new) == 159 and len({t.prompt for t in new}) == 159
+    for level in ("easy", "medium", "hard"):
+        assert sum(t.difficulty == level for t in new) == 53
+    for other in sorted((ROOT / "benchmarks").glob("*.jsonl")):
+        if other.name != "math-confirm3.jsonl":
+            assert not {t.prompt for t in new} & {t.prompt for t in load_tasks(other)}, other.name
+            assert not {t.task_id for t in new} & {t.task_id for t in load_tasks(other)}, other.name
+    for t in new:
+        assert check(t, t.reference["answer"], allow_code_execution=False).outcome == "passed", t.task_id
+        for d in t.mock["distractors"]:
+            assert check(t, d, allow_code_execution=False).outcome == "failed", (t.task_id, d)
