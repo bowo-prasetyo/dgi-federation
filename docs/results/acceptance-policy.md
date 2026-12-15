@@ -2,7 +2,7 @@
 
 [ADR 0003](../decisions/0003-status-and-acceptance.md) separates the status (the evidence) from acceptance (the requester's policy). It is built and tested on the mock pool. This page fixes, before the runs, how it is checked on real recordings. ADR 0003 is ready for the owner to accept if the checks hold.
 
-**Status: done. All four runs met all five checks, so ADR 0003 is ready for the owner to accept.** Written 2026-12-15, before any of the runs, and not changed since ([Results](#results)).
+**Status: done. All four runs met all five checks, and the owner accepted ADR 0003 on this result (2026-12-15).** Written 2026-12-15, before any of the runs, and not changed since ([Results](#results)).
 
 ## What runs
 
