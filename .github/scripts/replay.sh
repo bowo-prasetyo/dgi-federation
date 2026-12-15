@@ -13,10 +13,14 @@
 #   downloaded (default: FETCHED).
 # CONFIG (optional): the config the recording was made with, instead of the one POOL names.
 # BENCHMARKS (optional, default benchmarks): the directory that holds the task sets.
+# SEALED (optional, default false): true also runs the recording as a hidden calibration set with sealed answers
+#   (commit, run, reveal, score) and checks the scores (ADR 0001 §18; the test in docs/results/sealed-answers.md).
+#   The run fails if the check does.
 set -euo pipefail
 
 : "${FETCHED:?}" "${RECORDING:?}" "${SET:?}" "${POOL:?}" "${OUT:?}"
 CODE=${CODE:-false}
+SEALED=${SEALED:-false}
 case "$POOL" in
   5) config=configs/colab-pool.example.toml ;;
   6) config=configs/colab-pool6.example.toml ;;
@@ -24,6 +28,7 @@ case "$POOL" in
 esac
 config=${CONFIG:-$config}
 case "$CODE" in true|false) ;; *) echo "CODE must be true or false, got $CODE" >&2; exit 2 ;; esac
+case "$SEALED" in true|false) ;; *) echo "SEALED must be true or false, got $SEALED" >&2; exit 2 ;; esac
 
 folder() {  # a recording folder by name under a download directory, after unpacking its zips
   local where=$1 name=$2
@@ -79,7 +84,26 @@ if [ -n "${CONFIGURATIONS:-}" ]; then
     --configurations "$CONFIGURATIONS" --out "$OUT/experiment" "${warm[@]}"
 fi
 
-for report in "$OUT/experiment/experiment.md" "$OUT/eval/report.md" "$OUT/reviews/reviews.md" "$OUT/gating/gating.md"; do
+sealed_status=0
+if [ "$SEALED" = true ]; then
+  # The whole recording as one hidden calibration set: committed with its answers sealed before any of it runs,
+  # run through the workflow (one ledger, every task once), revealed, scored, then checked (ADR 0001 §18).
+  network=$(python -c 'import sys, pathlib; from dgi.config import load_config; print(load_config(pathlib.Path(sys.argv[1])).network_id)' "$run_config")
+  state="$OUT/sealed/state" secret="$(mktemp -d)/calibration.json"  # the secret and its key stay off the uploaded reports
+  dgi calibration commit --state-dir "$state" --network-id "$network" --secret "$secret" --tasks "$tasks" \
+    --set-id "$SET" --supplier-id supplier-1 --sealed
+  dgi run --config "$run_config" --tasks "$tasks" --replay "$rec" --state-dir "$state" > "$OUT/sealed/run.jsonl"
+  dgi calibration score --state-dir "$state" --network-id "$network"  # before the reveal: nothing to score
+  dgi calibration reveal --state-dir "$state" --network-id "$network" --secret "$secret"
+  dgi calibration score --state-dir "$state" --network-id "$network"
+  dgi verify-ledger --state-dir "$state" --network-id "$network"
+  dgi calibration audit --state-dir "$state" --network-id "$network" --tasks "$tasks" --set-id "$SET" \
+    --out "$OUT/sealed" > /dev/null || sealed_status=$?
+fi
+
+for report in "$OUT/sealed/sealed.md" "$OUT/experiment/experiment.md" "$OUT/eval/report.md" "$OUT/reviews/reviews.md" \
+    "$OUT/gating/gating.md"; do
   [ -f "$report" ] || continue
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; else cat "$report"; fi
 done
+exit "$sealed_status"

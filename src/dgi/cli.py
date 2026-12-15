@@ -215,7 +215,7 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     try:
         reg = LocalRegistry(args.network_id, path)
-        if args.action != "score" and not args.secret:
+        if args.action in ("commit", "reveal") and not args.secret:
             print(f"error: {args.action} needs --secret", file=sys.stderr)
             return 2
         secret_path = Path(args.secret or ".")
@@ -243,6 +243,23 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
             revealed = reg.state.calibration_sets[secret["set_id"]]["revealed"]
             print(f"revealed calibration set {secret['set_id']}: {len(revealed['workflows'])} workflows labelled, "
                   f"height {reg.height}" + (", answers unsealed" if "sealed_tasks" in secret else ""))
+        elif args.action == "audit":  # the test in docs/results/sealed-answers.md
+            from .artifacts import ArtifactStore
+
+            if not (args.tasks and args.set_id):
+                print("error: audit needs --tasks and --set-id", file=sys.stderr)
+                return 2
+            result = calibration.audit(reg, ArtifactStore(Path(args.state_dir) / "artifacts"),
+                                       load_tasks(Path(args.tasks)), args.set_id)
+            md = calibration.audit_markdown(result)
+            if args.out:
+                out = Path(args.out)
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "sealed.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+                                                 encoding="utf-8")
+                (out / "sealed.md").write_text(md, encoding="utf-8")
+            print(md)
+            return 0 if result["passed"] else 1
         else:  # score: needs only the ledger and the artifact store, not the secret
             from .artifacts import ArtifactStore
 
@@ -437,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("calibration", help="commit a hidden calibration set before it runs, reveal it after "
                                            "(ADR 0001 §17), and score sealed answers (§18)")
-    p.add_argument("action", choices=("commit", "reveal", "score"))
+    p.add_argument("action", choices=("commit", "reveal", "score", "audit"))
     p.add_argument("--state-dir", required=True)
     p.add_argument("--network-id", required=True)
     p.add_argument("--secret", help="commit, reveal: where the set's secret is written (commit) or read "
@@ -445,8 +462,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sealed", action="store_true",
                    help="commit: seal the tasks' reference answers too, so tasks without a check can be scored "
                         "after the reveal (ADR 0001 §18)")
-    p.add_argument("--tasks", help="commit: the calibration tasks, as a task file")
-    p.add_argument("--set-id", help="commit: an identifier for the set")
+    p.add_argument("--tasks", help="commit: the calibration tasks, as a task file; audit: the same file")
+    p.add_argument("--set-id", help="commit: an identifier for the set; audit: the set to check")
+    p.add_argument("--out", help="audit: write sealed.json and sealed.md here")
     p.add_argument("--supplier-id", help="commit: an identifier for the supplier")
     p.set_defaults(func=_cmd_calibration)
 

@@ -134,3 +134,139 @@ def save_secret(secret: dict[str, Any], key: KeyPair, path: Path) -> None:
 
 def load_secret(path: Path) -> tuple[dict[str, Any], KeyPair]:
     return json.loads(path.read_text(encoding="utf-8")), KeyPair.load(path.with_suffix(path.suffix + ".key"))
+
+
+def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str, Any]:
+    """Check a sealed set's scores against the evaluation harness's scoring of the same answers.
+
+    The test fixed in docs/results/sealed-answers.md. For every workflow of the set it
+    reads the two solvers' answers from the artifact store, scores them with the harness
+    (:class:`dgi.eval.metrics.Scorer`, which never sees the ledger), and compares. It also
+    recounts the records the scores must have added. The conditions:
+
+    1. the ledger replays (``verify_log``);
+    2. every workflow of the set that has a synthesis is scored;
+    3. no scored answer disagrees with the harness;
+    4. the records hold exactly what the scores add.
+    """
+    from .eval.metrics import Scorer
+    from .records import REVIEW_FIELDS
+
+    registry.verify_log()
+    by_id = {t.task_id: t for t in tasks}
+    scorer = Scorer(allow_code_execution=False)
+    cset = registry.state.calibration_sets[set_id]
+    totals = {"workflows": 0, "no_synthesis": 0, "scored": 0, "unscored": 0, "answers_scored": 0,
+              "agree": 0, "disagree": 0, "unscored_no_answer": 0, "unscored_undecided": 0}
+    disagreements: list[dict[str, Any]] = []
+    expected: dict[str, dict[str, int]] = {}  # node -> sealed_right / sealed_wrong / calibrated / pairs
+    reviews: dict[str, dict[str, int]] = {}
+
+    def bump(node: str, field: str, table: dict[str, dict[str, int]] = expected) -> None:
+        table.setdefault(node, {}).setdefault(field, 0)
+        table[node][field] += 1
+
+    for wid in cset["revealed"]["workflows"]:
+        wf = registry.workflow(wid)
+        totals["workflows"] += 1
+        if not wf.syntheses:
+            totals["no_synthesis"] += 1
+            continue
+        if wf.sealed_score is None:
+            totals["unscored"] += 1
+            continue
+        totals["scored"] += 1
+        task = by_id[wf.body["task_id"]]
+        inputs = wf.syntheses[0]["inputs"]
+        holders = {r: registry.state.checkpoints[inputs[r]["checkpoint_id"]]["participants"][0]["node_id"]
+                   for r in ("hypothesis", "derivation", "review")}
+        for role in ("hypothesis", "derivation"):
+            answer = json.loads(store.get(inputs[role]["content_hash"])).get("answer")
+            sealed, harness = wf.sealed_score[role], scorer.is_correct(task, answer)
+            if sealed is None:
+                totals["unscored_no_answer" if answer is None else "unscored_undecided"] += 1
+                continue
+            totals["answers_scored"] += 1
+            bump(holders[role], "sealed_right" if sealed else "sealed_wrong")
+            if sealed == harness:
+                totals["agree"] += 1
+            else:
+                totals["disagree"] += 1
+                disagreements.append({"workflow_id": wid, "task_id": task.task_id, "role": role, "answer": answer,
+                                      "sealed": sealed, "harness": harness})
+        if wf.sealed_score["hypothesis"] is not None:
+            bump(holders["review"], "calibrated")
+            verdict = wf.syntheses[0]["record"]["review"]["verdict"]
+            right = wf.sealed_score["hypothesis"]
+            field = ("unclear_on_right" if right else "unclear_on_wrong") if verdict == "unclear" else \
+                ("false_rejections" if verdict == "reject" else "correct_accepts") if right else \
+                ("correct_rejections" if verdict == "reject" else "missed_errors")
+            bump(holders["review"], field, reviews)
+        if None not in (wf.sealed_score["hypothesis"], wf.sealed_score["derivation"]):
+            bump(holders["hypothesis"], "pairs")
+            bump(holders["derivation"], "pairs")
+
+    recorded: dict[str, dict[str, int]] = {}
+    rec = registry.state.records
+    for node, by_role in rec.get("contribution", {}).items():
+        for counters in by_role.values():
+            for kind_counters in counters.values():
+                for f in ("sealed_right", "sealed_wrong"):
+                    if kind_counters.get(f):
+                        recorded.setdefault(node, {}).setdefault(f, 0)
+                        recorded[node][f] += kind_counters[f]
+    for node, kinds in rec.get("review", {}).items():
+        for counters in kinds.values():
+            if counters["calibrated"]:
+                recorded.setdefault(node, {}).setdefault("calibrated", 0)
+                recorded[node]["calibrated"] += counters["calibrated"]
+    for node, kinds in rec.get("pairing", {}).items():
+        for counters in kinds.values():
+            if counters["pairs"]:
+                recorded.setdefault(node, {}).setdefault("pairs", 0)
+                recorded[node]["pairs"] += counters["pairs"]
+    recorded_reviews: dict[str, dict[str, int]] = {}
+    for node, kinds in rec.get("review", {}).items():
+        for counters in kinds.values():
+            for f in REVIEW_FIELDS[2:]:  # the outcomes of a calibrated review
+                if counters[f]:
+                    recorded_reviews.setdefault(node, {}).setdefault(f, 0)
+                    recorded_reviews[node][f] += counters[f]
+    conditions = {
+        "ledger_replays": True,  # verify_log above raises otherwise
+        "every_finished_workflow_scored": totals["unscored"] == 0 and totals["scored"] > 0,
+        "agrees_with_harness": totals["disagree"] == 0 and totals["answers_scored"] > 0,
+        "records_match_scores": recorded == expected and recorded_reviews == reviews,
+    }
+    return {"set_id": set_id, "totals": totals, "conditions": conditions, "passed": all(conditions.values()),
+            "per_node": {n: {**expected.get(n, {}), **reviews.get(n, {})} for n in sorted(set(expected) | set(reviews))},
+            "disagreements": disagreements[:50]}
+
+
+def audit_markdown(result: dict[str, Any]) -> str:
+    t, c = result["totals"], result["conditions"]
+    lines = [f"# Sealed answers: set {result['set_id']} (ADR 0001 §18)", "",
+             f"**{'PASSED' if result['passed'] else 'FAILED'}** — the test fixed in docs/results/sealed-answers.md.", "",
+             "| Condition | Met |", "|---|---|"]
+    names = {"ledger_replays": "1. The ledger replays (`verify_log`)",
+             "every_finished_workflow_scored": "2. Every workflow of the set with a synthesis is scored",
+             "agrees_with_harness": "3. No scored answer disagrees with the evaluation harness",
+             "records_match_scores": "4. The records hold exactly what the scores add"}
+    lines += [f"| {names[k]} | {'yes' if v else '**no**'} |" for k, v in c.items()]
+    summary = (f"Workflows in the set: {t['workflows']} ({t['scored']} scored, {t['unscored']} not scored, "
+               f"{t['no_synthesis']} without a synthesis). Answers scored: {t['answers_scored']}, agreeing with the "
+               f"harness: {t['agree']}, disagreeing: {t['disagree']}. Not scored: {t['unscored_no_answer']} with no "
+               f"answer, {t['unscored_undecided']} that could not be told right or wrong.")
+    header = ("| Node | Right | Wrong | Reviews calibrated | Correct rejections | Missed errors | Correct accepts | "
+              "False rejections | Unclear (right / wrong) | Pairs |")
+    lines += ["", summary, "", header, "|---|---|---|---|---|---|---|---|---|---|"]
+    for node, v in result["per_node"].items():
+        lines.append(f"| {node} | {v.get('sealed_right', 0)} | {v.get('sealed_wrong', 0)} | {v.get('calibrated', 0)} | "
+                     f"{v.get('correct_rejections', 0)} | {v.get('missed_errors', 0)} | {v.get('correct_accepts', 0)} | "
+                     f"{v.get('false_rejections', 0)} | {v.get('unclear_on_right', 0)} / {v.get('unclear_on_wrong', 0)} | "
+                     f"{v.get('pairs', 0)} |")
+    if result["disagreements"]:
+        lines += ["", "Disagreements (first 50):", ""]
+        lines += [f"- {d['workflow_id']} ({d['task_id']}, {d['role']}): {d['answer']!r}, sealed {d['sealed']}, "
+                  f"harness {d['harness']}" for d in result["disagreements"]]
+    return "\n".join(lines) + "\n"
