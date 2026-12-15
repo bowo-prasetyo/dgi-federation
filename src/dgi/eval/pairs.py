@@ -85,7 +85,7 @@ def h_allowed(counts: dict[tuple[str, str], list[int]], h: str, partners: list[s
 
 
 def pair_ceiling(cfg: FederationConfig, tasks: list[Task], cache_dir: Path, *, learn_tasks: list[Task] | None = None,
-                 learn_cache: Path | None = None, min_failures: int = 10, max_p_permille: int = 50) -> dict[str, Any]:
+                 learn_cache: Path | None = None, min_failures: int = 5, max_p_permille: int = 50) -> dict[str, Any]:
     nodes = [n.spec.node_id for n in cfg.nodes]
     operator = {n.spec.node_id: n.spec.operator_id for n in cfg.nodes}
     pairs = [(h, d) for h, d in permutations(nodes, 2) if operator[h] != operator[d]]

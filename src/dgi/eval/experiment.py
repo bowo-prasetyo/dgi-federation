@@ -41,7 +41,7 @@ from .harness import baseline_arms
 from .metrics import Scorer, error_correlation, paired_comparison
 
 CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible", "E": "eligible_contributors",
-                  "F": "paired_contributors", "G": "complementary_pairs"}
+                  "F": "paired_contributors", "G": "complementary_pairs", "H": "rescue_pairs"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
             "contributor_readmitted", "reproduced", "agreed", "agreed_wrong",
@@ -239,7 +239,7 @@ def _against(runs: list[dict[str, Any]], baseline: list[bool | None]) -> dict[st
     }
 
 
-PAIRS = (("B", "C"), ("C", "D"), ("D", "E"), ("D", "F"), ("E", "F"), ("F", "G"))
+PAIRS = (("B", "C"), ("C", "D"), ("D", "E"), ("D", "F"), ("E", "F"), ("F", "G"), ("F", "H"))
 HIGHER_IS_BETTER = {"accuracy": True, "wrong_accepted": False, "reproduced": True, "rescue_rate": True,
                     "reviewer_recall": True, "reviewer_false_rejections": False, "independent_pairs": True}
 
