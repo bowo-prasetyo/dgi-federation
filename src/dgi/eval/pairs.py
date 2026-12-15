@@ -178,11 +178,11 @@ LABELS = {
 
 
 def render_pair_ceiling(c: dict[str, Any]) -> str:
-    lines = ["# Pair ceiling (ADR 0001 §19)", "",
-             f"{c['tasks']} tasks, {len(c['nodes'])} nodes, {c['pairs']} ordered pairs under different operators. "
+    intro = (f"{c['tasks']} tasks, {len(c['nodes'])} nodes, {c['pairs']} ordered pairs under different operators. "
              "A pair is right on a task when its hypothesis or its derivation is right (a complete check accepts the "
              "derivation when the hypothesis fails). The hypothesis node is uniform except in the fixed and best "
-             "pairs."]
+             "pairs.")
+    lines = ["# Pair ceiling (ADR 0001 §19)", "", intro]
     if "learn_tasks" in c:
         lines.append(f"Learned on {c['learn_tasks']} other tasks (every node on every task: more evidence than a "
                      f"federation's records would hold). H's test: at least {c['rules']['min_failures']} failures of "
@@ -199,8 +199,9 @@ def render_pair_ceiling(c: dict[str, Any]) -> str:
     if "h_excluded" in c:
         ex = [f"{h}: {', '.join(v)}" for h, v in c["h_excluded"].items() if v]
         lines += ["", "Partners H's rule excludes, per hypothesis node: " + ("; ".join(ex) if ex else "none") + "."]
-    lines += ["", "Rescue: when the hypothesis node was wrong, how often the derivation node was right "
-              "(these tasks; learned in brackets).", "",
+    rescue = ("Rescue: when the hypothesis node was wrong, how often the derivation node was right "
+              "(these tasks; learned in brackets).")
+    lines += ["", rescue, "",
               "| Hypothesis → derivation | Hypothesis wrong | Derivation right | Rate |", "|---|---|---|---|"]
     for k, r in c["rescue"].items():
         rate = f"{100 * r['d_right'] / r['h_wrong']:.0f}%" if r["h_wrong"] else "-"
