@@ -2,7 +2,7 @@
 
 [ADR 0001 §19](../decisions/0001-task-scoped-role-assignment.md#19-amendment-6-derivation-partners-that-rescue-configuration-h) proposes configuration H. H is F plus a preference in the draw against a derivation partner whose records show it rescues the drawn hypothesis node worse than that node's other partners do: a one-sided exact test at 5%, after at least 5 of the hypothesis node's failures alongside it. This page fixes, before any run of H, how it is tested and how the result is read.
 
-**Status: stage 1 met both conditions; stage 2 fixed, not recorded.** Written 2026-12-15, after the ceiling analysis (ADR 0001 §19.3) and before any run of H, and not changed since except to name stage 2's set before it is recorded, as stage 2 requires ([Results](#results)).
+**Status: not kept.** Stage 1 met both its conditions; stage 2, the confirmation, met neither. Written 2026-12-15, after the ceiling analysis (ADR 0001 §19.3) and before any run of H, and not changed since except to name stage 2's set before it is recorded, as stage 2 requires ([Results](#results)).
 
 ## What the ceiling analysis expects
 
@@ -96,6 +96,33 @@ Leave the other inputs at their defaults. It takes about an hour and a half on a
 - **A's gap stays.** A is at 59.2%, still above every seed's mean. Its advantage is mostly its fixed hypothesis node (§19.3).
 - **A risk for stage 2, stated before it runs.** Stage 2 keeps H only if it beats F in at least 15 of 20 seeds, the criterion F met against D. Here H tied F in 12. If ties are as common on math-confirm3, H cannot reach 15 even without losing a seed. The criterion is not changed: there is no retuning between stages.
 
-### Stage 2
+### Stage 2 (2026-12-15)
 
-Not recorded yet.
+**Run:** GitHub Actions, *Replay a recording* run #16, from main at `3af47e7`, 28 minutes on a CPU, no model calls. Measured: math-confirm3 (`notebook6c8599e024`, recorded at `3af47e7`, 4,293 calls, complete). Warm-up: math-confirm reviews-only (`notebookd3593730b2`). Configurations A, F and H, 20 seeds, the same beacon values.
+
+| Condition, fixed before the run | Result | Met |
+|---|---|---|
+| (a) H's accuracy above F's in at least 15 of 20 seeds | above in 4, below in 0, equal in 16 | **no** |
+| (b) H behind checked best-of-3 in at most 10 of 20 seeds | behind in 16, ahead in 3, tied in 1 | **no** |
+
+**H is not kept.** As fixed above, there is no retuning, and F stays the default. The `rescue_pairs` mode stays in the code as an option that is not recommended.
+
+#### Description (not a test)
+
+| | A | F | H |
+|---|---|---|---|
+| Accuracy, mean (range) | 58.5% | 53.33% (45.9–59.7) | 53.62% (46.5–59.7) |
+| Wrong but accepted | 0 | 0 | 0 |
+| Workflows where the pair test set aside a partner of the hypothesis node, per seed | - | 0 | 24.45 (0–91) |
+| Rescue rate | 0.070 | 0.228 | 0.230 |
+| Error correlation (phi) | 0.434 | 0.391 | 0.391 |
+| Reproduced per seed | 41 | 38.8 | 39.15 |
+| Excluded solvers re-admitted, per seed | 0 | 71.15 | 73.05 |
+| Seeds ahead / behind / tied against checked best-of-3 (56.6%) | one run: ahead (5 against 2) | 3 / 16 / 1 | 3 / 16 / 1 |
+| qwen2.5:7b as hypothesis / derivation, per seed | 159 / 0 | 49.2 / 43.45 | 49.5 / 45.6 |
+
+- **Stage 1's direction held, its size did not matter.** H was never less accurate than F, but it was more accurate in only 4 seeds, and +0.29 points is less than half a task per seed. The tie risk stated after stage 1 is what happened: with 16 ties, (a) could not be met.
+- **The preference acted less than in stage 1.** It set aside a partner of the drawn hypothesis node in 24 workflows per seed (41 in stage 1), and moved about two derivation roles per seed toward qwen2.5:7b. The rescue rate barely moved.
+- **This is what the ceiling analysis expected.** On this pool rescue mostly tracks a partner's strength, which F already uses (§19.3). A preference for rescuers has little left to add.
+- **Condition (b) fails for F too.** F is behind checked best-of-3 in 16 of 20 seeds here, against 8 of 20 on math-confirm2. On math-confirm3 the federation as a whole is behind the single-model baseline with a check; H does not change that.
+- **The warm-up matters.** The Kaggle notebook's own experiment, without records carried over, gave F 48.7% on the same recording; with the math-confirm records it is 53.3%. Both stages used the warm-up, as fixed.
