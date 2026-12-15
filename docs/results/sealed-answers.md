@@ -2,7 +2,7 @@
 
 [ADR 0001 §18](../decisions/0001-task-scoped-role-assignment.md#18-amendment-5-sealed-answers-for-tasks-without-a-check) lets a hidden calibration set seal its reference answers. After the reveal, the nodes are scored on tasks without a check against those answers, and the result goes into their records. It is built and tested on the mock pool only. This page fixes, before the run, how it is tried on the real six-model recordings of the no-check tests, and what result lets §18 be accepted.
 
-**Status: fixed, not run.** Written 2026-12-15, before either replay.
+**Status: run once, both runs missed condition 4, fixed; to be repeated.** Written 2026-12-15, before either replay. The test is unchanged; the first runs found a fault in the code ([Results](#results)).
 
 ## What runs
 
@@ -28,7 +28,7 @@ Each recording is run as **one hidden calibration set**, through the replay work
 | 1. The ledger replays | `dgi verify-ledger` and the audit's `verify_log` succeed |
 | 2. Every finished workflow is scored | every workflow of the set with a synthesis has a sealed score; workflows without enough participants are listed, not scored |
 | 3. No scored answer disagrees with the harness | for every answer §18 scored, its right or wrong equals the harness's |
-| 4. The records hold exactly what the scores add | per node: answers right and wrong, reviews calibrated and their outcomes, and pairs, recounted from the scores, equal what the ledger's records hold |
+| 4. The records hold exactly what the scores add | per node: answers right and wrong, reviews calibrated and their outcomes, and pairs, recounted from the scores, equal what the ledger's records hold. (Since the fix below, the audit rebuilds the whole review, contribution, pairing and co-failure records from the syntheses and the scores and compares them with the ledger's; the condition is the same, checked more completely.) |
 
 The audit also counts answers §18 left unscored: no answer (a provider error), or an answer the typed comparison could not tell right or wrong. The harness counts both as wrong, so they are not compared. They are reported, not tested.
 
@@ -53,5 +53,22 @@ Actions tab, workflow **Replay a recording**, **Run workflow**, with `sealed_ans
 The run fails if the audit fails. The audit is at the top of the run's summary and in the artifact, `sealed/sealed.md` and `sealed/sealed.json`.
 
 ## Results
+
+### First runs (2026-12-15): condition 4 missed, a fault in the code
+
+Both runs were made on GitHub Actions from main at `00f0713` (runs 5 and 6 of **Replay a recording**). Two earlier runs that day (3 and 4) had `sealed_answers` off and both used the first recording. They ran no part of this test and are not counted.
+
+| Run | Conditions 1–3 | Condition 4 | Answers scored | Agreeing with the harness | Not scored |
+|---|---|---|---|---|---|
+| 1, nocheck-confirm | met | **missed** | 398 | 398 | 1 with no answer, 1 undecided |
+| 2, nocheck-targeted | met | **missed** | 397 | 397 | 3 with no answer |
+
+**Cause.** A missing answer (the provider failed) fails its check even on a task without a check (`dgi.verification.check`: "no answer produced"). A failed check is definitive (`dgi.records.definitive`), so the synthesis had already counted those workflows: where the hypothesis was missing, the reviewer's review was calibrated (node-d in run 1; node-d and node-e in run 2, behind the `refuted` workflows). §18 instead treated a missing answer as unscored. The audit expected the syntheses to add nothing definitive, so the review records differed. The same disagreement had a second effect that the audit did not see: in those workflows the pair (a missing hypothesis, a scored derivation) was counted by neither, although a complete check would have counted it.
+
+**Fix.** The sealed score now settles only what the synthesis left unsettled, and counts the pair from both together (ADR 0001 §18.2 item 4, corrected). The audit now rebuilds the whole review, contribution, pairing and co-failure records from the syntheses and the scores, and compares them, whole, with the ledger's, so a difference anywhere in them shows. A test reproduces the case with a node whose provider always fails (`tests/test_sealed_answers.py`, `test_a_missing_answer_is_settled_by_the_synthesis_and_its_pair_still_counts`); it fails on the code these runs used and passes with the fix.
+
+Conditions 1–3 held in both runs: every one of the 400 workflows was scored, and all 795 scored answers agreed with the harness. Per the rule above, nothing else from these runs is read. Both runs are repeated with the fix.
+
+### Repeated runs
 
 Not run yet.

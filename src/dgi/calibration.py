@@ -141,32 +141,54 @@ def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str
 
     The test fixed in docs/results/sealed-answers.md. For every workflow of the set it
     reads the two solvers' answers from the artifact store, scores them with the harness
-    (:class:`dgi.eval.metrics.Scorer`, which never sees the ledger), and compares. It also
-    recounts the records the scores must have added. The conditions:
+    (:class:`dgi.eval.metrics.Scorer`, which never sees the ledger), and compares. It then
+    rebuilds the review, contribution, pairing and co-failure records from the ledger's
+    syntheses and the sealed scores, and compares them, whole, with the registry's. The
+    conditions:
 
     1. the ledger replays (``verify_log``);
     2. every workflow of the set that has a synthesis is scored;
     3. no scored answer disagrees with the harness;
-    4. the records hold exactly what the scores add.
+    4. the records hold exactly what the syntheses and the scores add.
     """
+    from . import records as rec_mod
     from .eval.metrics import Scorer
-    from .records import REVIEW_FIELDS
 
     registry.verify_log()
     by_id = {t.task_id: t for t in tasks}
     scorer = Scorer(allow_code_execution=False)
     cset = registry.state.calibration_sets[set_id]
+    in_set = set(cset["revealed"]["workflows"])
     totals = {"workflows": 0, "no_synthesis": 0, "scored": 0, "unscored": 0, "answers_scored": 0,
-              "agree": 0, "disagree": 0, "unscored_no_answer": 0, "unscored_undecided": 0}
+              "agree": 0, "disagree": 0, "unscored_no_answer": 0, "unscored_undecided": 0,
+              "settled_by_synthesis": 0}
     disagreements: list[dict[str, Any]] = []
-    expected: dict[str, dict[str, int]] = {}  # node -> sealed_right / sealed_wrong / calibrated / pairs
-    reviews: dict[str, dict[str, int]] = {}
+    expected: dict[str, Any] = {}
 
-    def bump(node: str, field: str, table: dict[str, dict[str, int]] = expected) -> None:
-        table.setdefault(node, {}).setdefault(field, 0)
-        table[node][field] += 1
+    def holders_of(wf: Any) -> dict[str, str]:
+        inputs = wf.syntheses[0]["inputs"]
+        return {r: registry.state.checkpoints[inputs[r]["checkpoint_id"]]["participants"][0]["node_id"]
+                for r in ("hypothesis", "derivation", "review")}
 
-    for wid in cset["revealed"]["workflows"]:
+    def bump(table: str, keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:
+        node = expected.setdefault(table, {})
+        for k in keys[:-1]:
+            node = node.setdefault(k, {})
+        counters = node.setdefault(keys[-1], {f: 0 for f in fields})
+        for u in updates:
+            if u in rec_mod.SEALED_CONTRIBUTION_FIELDS:  # added together, once a sealed answer scores the node
+                for f in rec_mod.SEALED_CONTRIBUTION_FIELDS:
+                    counters.setdefault(f, 0)
+            counters[u] = counters.get(u, 0) + 1
+
+    # In ledger order: what every synthesis counted (the established Phase 1 rule).
+    for wf in sorted(registry.state.workflows.values(), key=lambda w: w.height):
+        if wf.syntheses:
+            rec_mod.apply_synthesis(expected, task_kind=wf.requirements["task_kind"], holders=holders_of(wf),
+                                    record=wf.syntheses[0]["record"])
+
+    # Then what the sealed scores add, recounted here from the rule in ADR 0001 §18.
+    for wid in sorted(in_set):
         wf = registry.workflow(wid)
         totals["workflows"] += 1
         if not wf.syntheses:
@@ -176,70 +198,71 @@ def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str
             totals["unscored"] += 1
             continue
         totals["scored"] += 1
-        task = by_id[wf.body["task_id"]]
-        inputs = wf.syntheses[0]["inputs"]
-        holders = {r: registry.state.checkpoints[inputs[r]["checkpoint_id"]]["participants"][0]["node_id"]
-                   for r in ("hypothesis", "derivation", "review")}
+        task, holders, kind = by_id[wf.body["task_id"]], holders_of(wf), wf.requirements["task_kind"]
+        first = wf.syntheses[0]
+        checks = {c["subject"]: c for c in first["record"]["objective_checks"]}
+        settled = {r: rec_mod.definitive(checks[r]) for r in ("hypothesis", "derivation")}
         for role in ("hypothesis", "derivation"):
-            answer = json.loads(store.get(inputs[role]["content_hash"])).get("answer")
+            answer = json.loads(store.get(first["inputs"][role]["content_hash"])).get("answer")
             sealed, harness = wf.sealed_score[role], scorer.is_correct(task, answer)
+            if settled[role] is not None:
+                totals["settled_by_synthesis"] += 1
             if sealed is None:
                 totals["unscored_no_answer" if answer is None else "unscored_undecided"] += 1
                 continue
             totals["answers_scored"] += 1
-            bump(holders[role], "sealed_right" if sealed else "sealed_wrong")
             if sealed == harness:
                 totals["agree"] += 1
             else:
                 totals["disagree"] += 1
                 disagreements.append({"workflow_id": wid, "task_id": task.task_id, "role": role, "answer": answer,
                                       "sealed": sealed, "harness": harness})
-        if wf.sealed_score["hypothesis"] is not None:
-            bump(holders["review"], "calibrated")
-            verdict = wf.syntheses[0]["record"]["review"]["verdict"]
-            right = wf.sealed_score["hypothesis"]
-            field = ("unclear_on_right" if right else "unclear_on_wrong") if verdict == "unclear" else \
-                ("false_rejections" if verdict == "reject" else "correct_accepts") if right else \
-                ("correct_rejections" if verdict == "reject" else "missed_errors")
-            bump(holders["review"], field, reviews)
-        if None not in (wf.sealed_score["hypothesis"], wf.sealed_score["derivation"]):
-            bump(holders["hypothesis"], "pairs")
-            bump(holders["derivation"], "pairs")
+            if settled[role] is None:
+                bump("contribution", (holders[role], role, kind), rec_mod.CONTRIBUTION_FIELDS,
+                     ["sealed_right" if sealed else "sealed_wrong"])
+        right = {r: settled[r] if settled[r] is not None else wf.sealed_score[r] for r in ("hypothesis", "derivation")}
+        if settled["hypothesis"] is None and right["hypothesis"] is not None:
+            verdict = first["record"]["review"]["verdict"]
+            outcome = ("unclear_on_right" if right["hypothesis"] else "unclear_on_wrong") if verdict == "unclear" \
+                else ("false_rejections" if verdict == "reject" else "correct_accepts") if right["hypothesis"] \
+                else ("correct_rejections" if verdict == "reject" else "missed_errors")
+            bump("review", (holders["review"], kind), rec_mod.REVIEW_FIELDS, ["calibrated", outcome])
+        h, d = right["hypothesis"], right["derivation"]
+        if h is not None and d is not None and None in settled.values():
+            for me, mine, theirs in (("hypothesis", h, d), ("derivation", d, h)):
+                bump("pairing", (holders[me], kind), rec_mod.PAIRING_FIELDS,
+                     ["pairs"] + (["won"] if mine and not theirs else ["lost"] if theirs and not mine else []))
+            for me, other, mine, theirs in ((holders["hypothesis"], holders["derivation"], h, d),
+                                            (holders["derivation"], holders["hypothesis"], d, h)):
+                bump("co_failure", (me, other, kind), rec_mod.CO_FAILURE_FIELDS,
+                     ["pairs"] + (["self_wrong"] if not mine else []) + (["other_wrong"] if not theirs else [])
+                     + (["both_wrong"] if not mine and not theirs else []))
 
-    recorded: dict[str, dict[str, int]] = {}
-    rec = registry.state.records
-    for node, by_role in rec.get("contribution", {}).items():
-        for counters in by_role.values():
-            for kind_counters in counters.values():
+    tables = ("review", "contribution", "pairing", "co_failure")
+    actual = registry.state.records
+    mismatched = [t for t in tables if json.loads(json.dumps(actual.get(t, {}))) != expected.get(t, {})]
+    per_node: dict[str, dict[str, int]] = {}
+    for node, by_role in expected.get("contribution", {}).items():
+        for by_kind in by_role.values():
+            for c in by_kind.values():
                 for f in ("sealed_right", "sealed_wrong"):
-                    if kind_counters.get(f):
-                        recorded.setdefault(node, {}).setdefault(f, 0)
-                        recorded[node][f] += kind_counters[f]
-    for node, kinds in rec.get("review", {}).items():
-        for counters in kinds.values():
-            if counters["calibrated"]:
-                recorded.setdefault(node, {}).setdefault("calibrated", 0)
-                recorded[node]["calibrated"] += counters["calibrated"]
-    for node, kinds in rec.get("pairing", {}).items():
-        for counters in kinds.values():
-            if counters["pairs"]:
-                recorded.setdefault(node, {}).setdefault("pairs", 0)
-                recorded[node]["pairs"] += counters["pairs"]
-    recorded_reviews: dict[str, dict[str, int]] = {}
-    for node, kinds in rec.get("review", {}).items():
-        for counters in kinds.values():
-            for f in REVIEW_FIELDS[2:]:  # the outcomes of a calibrated review
-                if counters[f]:
-                    recorded_reviews.setdefault(node, {}).setdefault(f, 0)
-                    recorded_reviews[node][f] += counters[f]
+                    per_node.setdefault(node, {}).setdefault(f, 0)
+                    per_node[node][f] += c.get(f, 0)
+    for node, by_kind in expected.get("review", {}).items():
+        for c in by_kind.values():
+            for f in rec_mod.REVIEW_FIELDS[1:]:
+                per_node.setdefault(node, {}).setdefault(f, 0)
+                per_node[node][f] += c[f]
+    for node, by_kind in expected.get("pairing", {}).items():
+        per_node.setdefault(node, {})["pairs"] = sum(c["pairs"] for c in by_kind.values())
     conditions = {
         "ledger_replays": True,  # verify_log above raises otherwise
         "every_finished_workflow_scored": totals["unscored"] == 0 and totals["scored"] > 0,
         "agrees_with_harness": totals["disagree"] == 0 and totals["answers_scored"] > 0,
-        "records_match_scores": recorded == expected and recorded_reviews == reviews,
+        "records_match_scores": not mismatched,
     }
     return {"set_id": set_id, "totals": totals, "conditions": conditions, "passed": all(conditions.values()),
-            "per_node": {n: {**expected.get(n, {}), **reviews.get(n, {})} for n in sorted(set(expected) | set(reviews))},
+            "mismatched_tables": mismatched, "per_node": dict(sorted(per_node.items())),
             "disagreements": disagreements[:50]}
 
 
@@ -251,13 +274,16 @@ def audit_markdown(result: dict[str, Any]) -> str:
     names = {"ledger_replays": "1. The ledger replays (`verify_log`)",
              "every_finished_workflow_scored": "2. Every workflow of the set with a synthesis is scored",
              "agrees_with_harness": "3. No scored answer disagrees with the evaluation harness",
-             "records_match_scores": "4. The records hold exactly what the scores add"}
+             "records_match_scores": "4. The records hold exactly what the syntheses and the scores add"}
     lines += [f"| {names[k]} | {'yes' if v else '**no**'} |" for k, v in c.items()]
     summary = (f"Workflows in the set: {t['workflows']} ({t['scored']} scored, {t['unscored']} not scored, "
                f"{t['no_synthesis']} without a synthesis). Answers scored: {t['answers_scored']}, agreeing with the "
                f"harness: {t['agree']}, disagreeing: {t['disagree']}. Not scored: {t['unscored_no_answer']} with no "
-               f"answer, {t['unscored_undecided']} that could not be told right or wrong.")
-    header = ("| Node | Right | Wrong | Reviews calibrated | Correct rejections | Missed errors | Correct accepts | "
+               f"answer, {t['unscored_undecided']} that could not be told right or wrong. Answers the synthesis "
+               f"had already settled (a missing answer fails): {t['settled_by_synthesis']}."
+               + (f" Records that differ: {', '.join(result['mismatched_tables'])}." if result["mismatched_tables"]
+                  else ""))
+    header = ("| Node | Right (sealed) | Wrong (sealed) | Reviews calibrated | Correct rejections | Missed errors | Correct accepts | "
               "False rejections | Unclear (right / wrong) | Pairs |")
     lines += ["", summary, "", header, "|---|---|---|---|---|---|---|---|---|---|"]
     for node, v in result["per_node"].items():
