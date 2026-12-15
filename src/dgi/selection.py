@@ -255,8 +255,8 @@ def contributor_eligible(entry: dict[str, Any], requirements: dict[str, Any]) ->
     right = wrong = 0
     for role in ("hypothesis", "derivation"):
         rec = records.get(role, {}).get(requirements["task_kind"], {})
-        right += rec.get("passed_complete_check", 0)
-        wrong += rec.get("failed_check", 0)
+        right += rec.get("passed_complete_check", 0) + rec.get("sealed_right", 0)  # sealed: ADR 0001 §18
+        wrong += rec.get("failed_check", 0) + rec.get("sealed_wrong", 0)
     if right + wrong < rules["min_contributions"]:
         return requirements["independence"] != "strict"
     return right * 1000 >= rules["min_right_permille"] * (right + wrong)

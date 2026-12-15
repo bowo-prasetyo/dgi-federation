@@ -38,9 +38,10 @@ from pathlib import Path
 from typing import Any
 
 from . import calibration, records, schemas, selection
-from .canonical import hash_value
+from .canonical import content_hash, hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
+from .tasks import Task
 
 GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
@@ -95,6 +96,7 @@ class WorkflowState:
     grant_status: dict[str, str] = field(default_factory=dict)  # grant_id -> active | used | revoked
     syntheses: list[dict[str, Any]] = field(default_factory=list)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
+    sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -353,6 +355,9 @@ class LocalRegistry:
     def reveal_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("revealCalibration", payload)
 
+    def score_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("scoreCalibration", payload)
+
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded
         once (same content, same op_id): returns None and changes nothing."""
@@ -412,6 +417,7 @@ class LocalRegistry:
             "recordSynthesis": self._validate_synthesis,
             "commitCalibration": self._validate_calibration_commit,
             "revealCalibration": self._validate_calibration_reveal,
+            "scoreCalibration": self._validate_calibration_score,
         }.get(operation)
         if handler is None:
             raise RegistryError(f"unsupported operation {operation!r}")
@@ -754,7 +760,8 @@ class LocalRegistry:
     def _validate_calibration_reveal(self, payload: dict[str, Any]):
         body = payload.get("body")
         keys = {"network_id", "set_id", "supplier_id", "salt", "task_hashes"}
-        if set(payload) != {"body", "signature"} or not isinstance(body, dict) or set(body) != keys:
+        if set(payload) != {"body", "signature"} or not isinstance(body, dict) or \
+                set(body) not in (keys, keys | {"sealed_tasks"}):
             raise RegistryError("malformed calibration reveal")
         if body["network_id"] != self.network_id:
             raise RegistryError("calibration reveal for a different network")
@@ -771,8 +778,19 @@ class LocalRegistry:
         hashes = body["task_hashes"]
         if not isinstance(hashes, list) or hashes != sorted(set(hashes)) or not isinstance(body["salt"], str):
             raise RegistryError("task_hashes must be a sorted list without repeats, and salt a string")
+        sealed = body.get("sealed_tasks")
+        if sealed is not None:  # sealed answers (ADR 0001 §18): every task, in full, under its hash
+            if not isinstance(sealed, dict) or sorted(sealed) != hashes:
+                raise RegistryError("sealed_tasks must hold every task of the set, under its task hash")
+            for h, t in sealed.items():
+                try:
+                    task = Task.from_dict(t) if isinstance(t, dict) and set(t) == _SEALED_TASK_KEYS else None
+                except (ValueError, KeyError, TypeError) as e:
+                    raise RegistryError(f"sealed task {h} is not a valid task: {e}") from e
+                if task is None or calibration.task_hash(task) != h:
+                    raise RegistryError(f"sealed task {h} is not the task with that hash")
         if len(hashes) != cset["count"] or \
-                calibration.commitment(body["set_id"], body["salt"], hashes) != cset["commitment"]:
+                calibration.commitment(body["set_id"], body["salt"], hashes, sealed) != cset["commitment"]:
             raise RegistryError("the revealed set does not match its commitment")
         by_hash: dict[str, list[WorkflowState]] = {}
         for wf in self.state.workflows.values():
@@ -793,9 +811,59 @@ class LocalRegistry:
 
         def commit() -> None:
             cset["revealed"] = {"height": self.state.height + 1, "workflows": workflows}
+            if sealed is not None:
+                cset["sealed_tasks"] = sealed
             for wfs in by_hash.values():
                 for wf in wfs:
                     wf.calibration_set = body["set_id"]
+        return commit
+
+    def _validate_calibration_score(self, payload: dict[str, Any]):
+        """Score a workflow on a task without a check against its sealed answer (ADR 0001 §18).
+
+        Anyone may submit it: each answer is checked against the content hash its node
+        signed in the workflow's checkpoint, so the submitter cannot change what is scored.
+        """
+        if set(payload) != {"network_id", "workflow_id", "contents"} or not isinstance(payload["contents"], dict):
+            raise RegistryError("malformed calibration score")
+        if payload["network_id"] != self.network_id:
+            raise RegistryError("calibration score for a different network")
+        wf = self.workflow(str(payload["workflow_id"]))
+        cset = self.state.calibration_sets.get(wf.calibration_set or "")
+        sealed = (cset or {}).get("sealed_tasks")
+        if not sealed:
+            raise RegistryError(f"workflow {wf.workflow_id} is not in a revealed calibration set with sealed answers")
+        task = Task.from_dict(sealed[wf.body["task_hash"]])
+        if task.verifier.get("type") != "none":
+            raise RegistryError(f"task {task.task_id} has an objective check: its synthesis already scored it")
+        if not wf.syntheses:
+            raise RegistryError(f"workflow {wf.workflow_id} has no synthesis to score")
+        if wf.sealed_score is not None:
+            raise RegistryError(f"workflow {wf.workflow_id} is already scored")
+        contents = payload["contents"]
+        if set(contents) != {"hypothesis", "derivation"}:
+            raise RegistryError("a calibration score carries the hypothesis and the derivation answers")
+        first = wf.syntheses[0]
+        holders, score = {}, {}
+        for role in selection.ROLES:
+            cp = self.state.checkpoints[first["inputs"][role]["checkpoint_id"]]
+            holders[role] = cp["participants"][0]["node_id"]
+        for role in ("hypothesis", "derivation"):
+            text = contents[role]
+            if not isinstance(text, str) or \
+                    content_hash(text.encode("utf-8")) != first["inputs"][role]["content_hash"]:
+                raise RegistryError(f"the {role} answer is not the one its node signed in the ledger")
+            try:
+                answer = json.loads(text).get("answer")
+            except (ValueError, AttributeError) as e:
+                raise RegistryError(f"the {role} answer is not a JSON object") from e
+            score[role] = calibration.score_answer(task, answer)
+        verdict = first["record"]["review"]["verdict"]
+
+        def commit() -> None:
+            wf.sealed_score = score
+            records.apply_sealed_score(self.state.records, task_kind=wf.requirements["task_kind"], holders=holders,
+                                       verdict=verdict, hyp=score["hypothesis"], der=score["derivation"])
         return commit
 
     def _validate_beacon(self, payload: dict[str, Any]):
@@ -961,6 +1029,7 @@ class LocalRegistry:
         return commit
 
 
+_SEALED_TASK_KEYS = {"task_id", "kind", "prompt", "answer_format", "verifier", "reference"}
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 

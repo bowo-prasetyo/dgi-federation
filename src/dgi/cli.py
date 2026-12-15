@@ -208,14 +208,17 @@ def _cmd_reparse(args: argparse.Namespace) -> int:
 
 
 def _cmd_calibration(args: argparse.Namespace) -> int:
-    """Commit a hidden calibration set before it runs, or reveal it after (ADR 0001 §17)."""
+    """Commit a hidden calibration set before it runs, reveal it after (ADR 0001 §17), score it (§18)."""
     from . import calibration
     from .keys import KeyPair
 
     path = Path(args.state_dir) / "registry.jsonl"
     try:
         reg = LocalRegistry(args.network_id, path)
-        secret_path = Path(args.secret)
+        if args.action != "score" and not args.secret:
+            print(f"error: {args.action} needs --secret", file=sys.stderr)
+            return 2
+        secret_path = Path(args.secret or ".")
         if args.action == "commit":
             if not (args.tasks and args.set_id and args.supplier_id):
                 print("error: commit needs --tasks, --set-id and --supplier-id", file=sys.stderr)
@@ -224,22 +227,42 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
                 print(f"error: {secret_path} exists; a secret is never reused", file=sys.stderr)
                 return 2
             tasks = load_tasks(Path(args.tasks))
-            secret = calibration.seal(tasks, set_id=args.set_id, supplier_id=args.supplier_id)
+            secret = calibration.seal(tasks, set_id=args.set_id, supplier_id=args.supplier_id, sealed=args.sealed)
             key = KeyPair.generate()
             reg.commit_calibration(calibration.build_commit(
                 reg.network_id, set_id=secret["set_id"], supplier_id=secret["supplier_id"], key=key,
-                salt=secret["salt"], task_hashes=secret["task_hashes"]))
+                salt=secret["salt"], task_hashes=secret["task_hashes"], sealed_tasks=secret.get("sealed_tasks")))
             calibration.save_secret(secret, key, secret_path)
             print(f"committed calibration set {secret['set_id']} ({len(secret['task_hashes'])} tasks) at height "
                   f"{reg.height}. Keep {secret_path} and {secret_path}.key private until you reveal.")
-        else:
+        elif args.action == "reveal":
             secret, key = calibration.load_secret(secret_path)
             reg.reveal_calibration(calibration.build_reveal(
                 reg.network_id, set_id=secret["set_id"], supplier_id=secret["supplier_id"], key=key,
-                salt=secret["salt"], task_hashes=secret["task_hashes"]))
+                salt=secret["salt"], task_hashes=secret["task_hashes"], sealed_tasks=secret.get("sealed_tasks")))
             revealed = reg.state.calibration_sets[secret["set_id"]]["revealed"]
             print(f"revealed calibration set {secret['set_id']}: {len(revealed['workflows'])} workflows labelled, "
-                  f"height {reg.height}")
+                  f"height {reg.height}" + (", answers unsealed" if "sealed_tasks" in secret else ""))
+        else:  # score: needs only the ledger and the artifact store, not the secret
+            from .artifacts import ArtifactStore
+
+            store = ArtifactStore(Path(args.state_dir) / "artifacts")
+            scored = skipped = 0
+            for wf in list(reg.state.workflows.values()):
+                cset = reg.state.calibration_sets.get(wf.calibration_set or "", {})
+                sealed = cset.get("sealed_tasks") or {}
+                task = sealed.get(wf.body["task_hash"])
+                if task is None or task["verifier"].get("type") != "none" or not wf.syntheses \
+                        or wf.sealed_score is not None:
+                    continue
+                inputs = wf.syntheses[0]["inputs"]
+                if not all(store.has(inputs[r]["content_hash"]) for r in ("hypothesis", "derivation")):
+                    skipped += 1
+                    continue
+                reg.score_calibration(calibration.build_score(reg.network_id, wf.workflow_id, inputs, store))
+                scored += 1
+            print(f"scored {scored} workflows against sealed answers"
+                  + (f"; {skipped} skipped: their answers are not in {store.root}" if skipped else ""))
     except (RegistryError, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -264,6 +287,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         revealed = {k: v for k, v in sets.items() if v["revealed"]}
         print(f"calibration sets: {len(sets)} committed, {len(revealed)} revealed"
               + "".join(f"; {k}: {len(v['revealed']['workflows'])} workflows" for k, v in sorted(revealed.items())))
+        scored = sum(1 for wf in reg.state.workflows.values() if wf.sealed_score is not None)
+        if scored:
+            print(f"{scored} scored on sealed answers")
     return 0
 
 
@@ -409,13 +435,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("check-sandbox", help="check that model-written code can run in the bubblewrap sandbox here")
     p.set_defaults(func=_cmd_check_sandbox)
 
-    p = sub.add_parser("calibration", help="commit a hidden calibration set before it runs, or reveal it after "
-                                           "(ADR 0001 §17)")
-    p.add_argument("action", choices=("commit", "reveal"))
+    p = sub.add_parser("calibration", help="commit a hidden calibration set before it runs, reveal it after "
+                                           "(ADR 0001 §17), and score sealed answers (§18)")
+    p.add_argument("action", choices=("commit", "reveal", "score"))
     p.add_argument("--state-dir", required=True)
     p.add_argument("--network-id", required=True)
-    p.add_argument("--secret", required=True, help="where the set's secret is written (commit) or read (reveal); "
-                                                   "keep it, and its .key file, private until the reveal")
+    p.add_argument("--secret", help="commit, reveal: where the set's secret is written (commit) or read "
+                                    "(reveal); keep it, and its .key file, private until the reveal")
+    p.add_argument("--sealed", action="store_true",
+                   help="commit: seal the tasks' reference answers too, so tasks without a check can be scored "
+                        "after the reveal (ADR 0001 §18)")
     p.add_argument("--tasks", help="commit: the calibration tasks, as a task file")
     p.add_argument("--set-id", help="commit: an identifier for the set")
     p.add_argument("--supplier-id", help="commit: an identifier for the supplier")
