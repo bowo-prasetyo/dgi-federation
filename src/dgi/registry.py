@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import records, schemas, selection
+from . import calibration, records, schemas, selection
 from .canonical import hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
@@ -94,6 +94,7 @@ class WorkflowState:
     grants: dict[str, dict[str, Any]] = field(default_factory=dict)
     grant_status: dict[str, str] = field(default_factory=dict)  # grant_id -> active | used | revoked
     syntheses: list[dict[str, Any]] = field(default_factory=list)
+    calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -120,6 +121,8 @@ class RegistryState:
     issuer_sequence: int = 0  # grants issued by the selection protocol
     records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
     withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
+    calibration_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # set_id -> commit and reveal
+    suppliers: dict[str, str] = field(default_factory=dict)  # supplier_id -> public key
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +347,12 @@ class LocalRegistry:
     def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("recordWithdrawal", payload)
 
+    def commit_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("commitCalibration", payload)
+
+    def reveal_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("revealCalibration", payload)
+
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded
         once (same content, same op_id): returns None and changes nothing."""
@@ -401,6 +410,8 @@ class LocalRegistry:
             "roleAssignment": self._validate_role_assignment,
             "recordWithdrawal": self._validate_withdrawal,
             "recordSynthesis": self._validate_synthesis,
+            "commitCalibration": self._validate_calibration_commit,
+            "revealCalibration": self._validate_calibration_reveal,
         }.get(operation)
         if handler is None:
             raise RegistryError(f"unsupported operation {operation!r}")
@@ -707,6 +718,84 @@ class LocalRegistry:
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self.state.height + 1, body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
 
+        return commit
+
+    def _validate_calibration_commit(self, payload: dict[str, Any]):
+        body = payload.get("body")
+        keys = {"network_id", "set_id", "supplier_id", "supplier_public_key", "commitment", "count"}
+        if set(payload) != {"body", "signature"} or not isinstance(body, dict) or set(body) != keys:
+            raise RegistryError("malformed calibration commitment")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("calibration commitment for a different network")
+        sid, sup, skey = body["set_id"], body["supplier_id"], body["supplier_public_key"]
+        for name, value in (("set_id", sid), ("supplier_id", sup)):
+            if not isinstance(value, str) or not _IDENTIFIER.match(value):
+                raise RegistryError(f"{name} is not a valid identifier")
+        if sid in self.state.calibration_sets:
+            raise RegistryError(f"calibration set {sid} already exists")
+        if sup in self.state.nodes:
+            raise RegistryError("supplier_id must not be a node id")
+        if self.state.suppliers.get(sup, skey) != skey:
+            raise RegistryError(f"supplier {sup} is bound to a different key")
+        n = body["count"]
+        if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= calibration.MAX_SET_SIZE:
+            raise RegistryError(f"count must be an integer in 1..{calibration.MAX_SET_SIZE}")
+        if not isinstance(body["commitment"], str) or not body["commitment"].startswith("sha256:"):
+            raise RegistryError("commitment must be a sha256 hash")
+        if not verify(skey, self.network_id, "commitCalibration", body, payload["signature"]):
+            raise RegistryError("invalid calibration commitment signature")
+
+        def commit() -> None:
+            self.state.suppliers.setdefault(sup, skey)
+            self.state.calibration_sets[sid] = {"supplier_id": sup, "commitment": body["commitment"], "count": n,
+                                                "commit_height": self.state.height + 1, "revealed": None}
+        return commit
+
+    def _validate_calibration_reveal(self, payload: dict[str, Any]):
+        body = payload.get("body")
+        keys = {"network_id", "set_id", "supplier_id", "salt", "task_hashes"}
+        if set(payload) != {"body", "signature"} or not isinstance(body, dict) or set(body) != keys:
+            raise RegistryError("malformed calibration reveal")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("calibration reveal for a different network")
+        cset = self.state.calibration_sets.get(body["set_id"])
+        if cset is None:
+            raise RegistryError(f"no calibration commitment for set {body['set_id']}")
+        if cset["revealed"] is not None:
+            raise RegistryError(f"calibration set {body['set_id']} is already revealed")
+        if body["supplier_id"] != cset["supplier_id"]:
+            raise RegistryError("only the supplier that committed a set can reveal it")
+        if not verify(self.state.suppliers[cset["supplier_id"]], self.network_id, "revealCalibration", body,
+                      payload["signature"]):
+            raise RegistryError("invalid calibration reveal signature")
+        hashes = body["task_hashes"]
+        if not isinstance(hashes, list) or hashes != sorted(set(hashes)) or not isinstance(body["salt"], str):
+            raise RegistryError("task_hashes must be a sorted list without repeats, and salt a string")
+        if len(hashes) != cset["count"] or \
+                calibration.commitment(body["set_id"], body["salt"], hashes) != cset["commitment"]:
+            raise RegistryError("the revealed set does not match its commitment")
+        by_hash: dict[str, list[WorkflowState]] = {}
+        for wf in self.state.workflows.values():
+            if wf.body["task_hash"] in hashes:
+                by_hash.setdefault(wf.body["task_hash"], []).append(wf)
+        for h in hashes:
+            wfs = by_hash.get(h, [])
+            if not wfs:
+                raise RegistryError(f"task {h} of the set has not run: a set is revealed only after all its tasks")
+            early = [wf.workflow_id for wf in wfs if wf.height <= cset["commit_height"]]
+            if early:
+                raise RegistryError(f"task {h} was registered before the commitment (workflow {early[0]}): "
+                                    "the ledger cannot show it was unseen")
+            pending = [wf.workflow_id for wf in wfs if not wf.syntheses and wf.outcome != "insufficient"]
+            if pending:
+                raise RegistryError(f"workflow {pending[0]} of the set has not finished")
+        workflows = sorted(wf.workflow_id for wfs in by_hash.values() for wf in wfs)
+
+        def commit() -> None:
+            cset["revealed"] = {"height": self.state.height + 1, "workflows": workflows}
+            for wfs in by_hash.values():
+                for wf in wfs:
+                    wf.calibration_set = body["set_id"]
         return commit
 
     def _validate_beacon(self, payload: dict[str, Any]):
