@@ -574,7 +574,7 @@ Phase 1 commands: `dgi calibration commit --sealed`, `dgi run`, `dgi calibration
 
 ## 19. Amendment 6: derivation partners that rescue (configuration H)
 
-- **Status:** **Proposed** (2026-12-15). Built. Its test is fixed in [rescue-pairs.md](../results/rescue-pairs.md) and not run. The ceiling analysis below was run first, and it tempers what H can be expected to gain on this pool.
+- **Status:** **Proposed** (2026-12-15). Built. Stage 1 of its test (exploratory, math-confirm2) **met both conditions**: H above F in 7 seeds, below in 1, equal in 12, mean 55.02% against 54.63%. Stage 2, a confirmation on the new set math-confirm3, is fixed and not yet recorded ([rescue-pairs.md](../results/rescue-pairs.md#results)). The ceiling analysis below was run first, and the small gain is what it led us to expect.
 
 ### 19.1 Context
 

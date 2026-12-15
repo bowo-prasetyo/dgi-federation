@@ -145,6 +145,8 @@ A result found on math-60 is tested on the same answers that suggested it, so it
 
 `SET = "math-confirm2"` is a second set of 201 new tasks, sharing no prompt with any other set here, made for the [warm-start test of F](../results/contributor-eligibility.md#f-with-records-carried-over-warm-start). Record it with this cell exactly as math-confirm (about 4.5–5 hours on a T4); the output is named `dgi-mathconfirm2.zip`. Record it with the current code: the warm-up replays it together with the math-confirm reviews-only recording, and the two must share the same prompts.
 
+`SET = "math-confirm3"` is a third set of new tasks (159, the most the generator can still make), sharing no prompt with any other set, for the [confirmation of configuration H](../results/rescue-pairs.md#stage-2-confirmation-only-if-stage-1-says-so). Record it the same way (about 3.5 hours on a T4); the output is named `dgi-mathconfirm3.zip`.
+
 ## Re-recording only the reviews
 
 A change to the review prompt changes no answer, only the reviews. To measure it on exactly the answers an earlier run recorded, re-record only the reviews:
