@@ -236,7 +236,7 @@ Compatibility: today's three-node configs keep working as a pool of three with `
 ## 10. Open questions
 
 1. **Operator independence without a central identity authority** (§7): what evidence moves a pair from "declared" to "attested"? This is the hardest question here, and the spec already lists it as unresolved (§21: Sybil resistance, independence).
-2. **Calibration tasks:** who supplies them, how they stay indistinguishable from ordinary tasks, and how their answers stay secret in an open federation.
+2. **Calibration tasks:** who supplies them, how they stay indistinguishable from ordinary tasks, and how their answers stay secret in an open federation. **Supply and proof: §17;** scoring tasks without a check against sealed answers is still open.
 3. **Choosing k and the randomness source** for Phase 2, and their liveness trade-offs.
 4. **Withdrawal policy:** when repeated withdrawals should affect eligibility, under a rule set in advance. **Decided for solving roles in §15;** unavailability claims and review withdrawals stay open.
 5. **Cost:** assembling participants for every workflow adds coordination, latency and variation between runs. The experiment should measure these rather than assume them away.
@@ -436,7 +436,7 @@ A new federation, or a new kind of task, starts with empty records. F then works
 
 1. **Through the normal protocol.** Calibration tasks are registered, drawn, granted, answered, checked and synthesised like any other workflow, under the same configuration. The performance and pairing records they build are counted by the registry from the synthesis records (§6.1). They are in the ledger and replay like everything else. Nothing is copied in, and no record is marked as special. In Phase 1 this is `dgi run --state-dir DIR --tasks CALIBRATION` followed by live work on the same `DIR`. In replay, `dgi experiment --warm-up-tasks` does the same.
 2. **Objective checks.** Only tasks with a definitive objective check build pairing records, so a calibration set is made of such tasks, of the kinds the federation will take.
-3. **Unseen until run.** A published set could be memorised or looked up, and an operator who knew it could build a record its model has not earned. Calibration tasks are generated fresh, from a seed that is not announced, and published only after they have been run. Phase 1 has no hidden or separately managed task set (§6.2, §13 item 4), so this is not yet enforced, only stated.
+3. **Unseen until run.** A published set could be memorised or looked up, and an operator who knew it could build a record its model has not earned. Calibration tasks are generated fresh, from a seed that is not announced, and published only after they have been run. Phase 1 has no hidden or separately managed task set (§6.2, §13 item 4), so this is not yet enforced, only stated. **Now verifiable in the ledger (§17).**
 4. **Size.** The tested warm-up was 201 tasks for a pool of five nodes. A node is judged only after 10 decided pairs, which took roughly 25 of its own answers on math-confirm. A smaller set, or a larger pool per set, is untested.
 5. **Labelled.** The ledger shows calibration workflows as ordinary workflows. Reports and the network's own record name the calibration set used, so a reader can tell which records it built.
 
@@ -455,7 +455,7 @@ A new federation, or a new kind of task, starts with empty records. F then works
 #### 14.8.6 Open questions
 
 1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Tried in §16** as configuration G, which avoids pairs whose errors coincide; it made no difference on the replay and is not adopted. Preferring pairs that rescue each other without a ranking is still open.
-2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen.
+2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen. **Proposed in §17:** commit before running, reveal after.
 3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself. **Declarations done (2026-12-14):** every node of the pool configs now declares its lineage from its model card (`lineage_source`), so all 10 pairs of the five-model pool can be established as independent. The rule: *declared* means the card names the base model and its maker. Training on other models' outputs is recorded in `synthetic_data`; a named teacher (`synthetic_teachers`) counts as ancestry, and an unnamed one is a diversity warning only. Phi-4-mini had been *partial* because its card mentions synthetic data without naming its source, but the Llama 3.1, Granite 3.3 and OLMo 2 cards say the same, and only the Qwen2.5 and Gemma 3 cards do not mention it, so the old line was not applied consistently. With every pair of the pool independent, F's own independence cost on it is zero by construction. A replay of math-confirm2 with records carried over confirmed it: 201 of 201 pairs independent in every seed of every configuration, and F's reproduced count rose from 25.8 to 52.4 per seed ([results](../results/f-independence-cost.md#results)). The independence cost accepted in §14.8.2 item 3 came from phi4-mini's old label, not from F.
 4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2. **Decided in §15:** an operator's own withdrawal from a solving role does.
 
@@ -515,4 +515,35 @@ Configuration G (mode `complementary_pairs`) is F plus one **preference** for th
 ### 16.4 The test
 
 Fixed before any run, in [complementary-pairs.md](../results/complementary-pairs.md): an exploratory replay on recorded answers, then, only if it suggests G is worth it, a confirmation on new tasks under the criteria F met (§14.7.5), with G in place of F and F in place of D.
+
+## 17. Amendment 4: hidden calibration sets, committed before they run
+
+- **Status:** Proposed (2026-12-15); accepted when the owner merges it. Answers §10 item 2 and §14.8.6 item 2 for who supplies calibration tasks and how a federation shows they were unseen. Scoring tasks that have no check (§17.4) is left open.
+
+### 17.1 Context
+
+Calibration tasks build the records that eligibility rests on (§6.2, §14.8.3). They are only worth something if no node knew them before it answered: a node that knew a task's answer could build a record its model has not earned. §14.8.3 item 3 stated the condition (generated from a seed that is not announced, published only after they have run) but nothing enforced it, and no one could check it afterwards.
+
+### 17.2 Decision: commit, run, reveal
+
+1. **Any party can supply a set.** A *supplier* prepares tasks in private, for example from a benchmark generator with a seed it keeps to itself, and signs with its own key. It needs no role, and there can be many suppliers.
+2. **Commit first.** Before any of them runs, the supplier records a `commitCalibration` operation: a hash of the set's task hashes and a secret salt, the number of tasks, and its public key. The tasks themselves are not in it.
+3. **Run as ordinary work.** The tasks are registered as ordinary workflows, by any requester, mixed with live work. Nothing in the ledger marks them; a node sees an ordinary task.
+4. **Reveal after.** Once every task of the set has run, the supplier records `revealCalibration` with the salt and the task hashes, signed with the same key. The registry accepts it only if
+   - it matches the commitment;
+   - every task has at least one workflow, and every such workflow was **registered after the commitment**: no workflow on any of these tasks existed before it;
+   - every such workflow has **finished** (synthesised, or ended without enough participants), so the reveal cannot leak a task that is still to run.
+5. **Labelled.** The registry then labels those workflows with the set (`calibration_set`), so reports and `dgi verify-ledger` name the calibration set that built a node's records (§14.8.3 item 5).
+
+Phase 1 commands: `dgi calibration commit` (writes the salt and the supplier's key to a private file), `dgi run`, then `dgi calibration reveal`.
+
+### 17.3 What it shows, and what it does not
+
+- **Shown by the ledger alone, to anyone who replays it:** the set was fixed before any of its tasks ran, no task of it had run in this ledger before, and it was not revealed until all of it had run.
+- **Not shown:** that the supplier did not leak the tasks outside the ledger, or that the tasks were not public elsewhere (a generator with a secret seed makes that unlikely, not impossible). Several independent suppliers limit what one leak can do, since a node does not know which tasks are whose.
+- **It does not change how records are counted.** On kinds of task with an objective check, every workflow already counts (§13 item 4); the set adds the proof that calibration ones were unseen, and the label.
+
+### 17.4 Open: tasks without a check
+
+The main use of a hidden set, in §6.2, is to calibrate where there is no objective check: tasks whose answers only the supplier knows, sealed until the reveal. The commitment can already cover sealed answers (they would go into the hashed content). Scoring nodes against them needs each node's answer in the ledger; synthesis records keep only the accepted answer and whether the derivation agreed. That is the next step, and it is not built.
 

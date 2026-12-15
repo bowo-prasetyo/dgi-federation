@@ -207,6 +207,45 @@ def _cmd_reparse(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_calibration(args: argparse.Namespace) -> int:
+    """Commit a hidden calibration set before it runs, or reveal it after (ADR 0001 §17)."""
+    from . import calibration
+    from .keys import KeyPair
+
+    path = Path(args.state_dir) / "registry.jsonl"
+    try:
+        reg = LocalRegistry(args.network_id, path)
+        secret_path = Path(args.secret)
+        if args.action == "commit":
+            if not (args.tasks and args.set_id and args.supplier_id):
+                print("error: commit needs --tasks, --set-id and --supplier-id", file=sys.stderr)
+                return 2
+            if secret_path.exists():
+                print(f"error: {secret_path} exists; a secret is never reused", file=sys.stderr)
+                return 2
+            tasks = load_tasks(Path(args.tasks))
+            secret = calibration.seal(tasks, set_id=args.set_id, supplier_id=args.supplier_id)
+            key = KeyPair.generate()
+            reg.commit_calibration(calibration.build_commit(
+                reg.network_id, set_id=secret["set_id"], supplier_id=secret["supplier_id"], key=key,
+                salt=secret["salt"], task_hashes=secret["task_hashes"]))
+            calibration.save_secret(secret, key, secret_path)
+            print(f"committed calibration set {secret['set_id']} ({len(secret['task_hashes'])} tasks) at height "
+                  f"{reg.height}. Keep {secret_path} and {secret_path}.key private until you reveal.")
+        else:
+            secret, key = calibration.load_secret(secret_path)
+            reg.reveal_calibration(calibration.build_reveal(
+                reg.network_id, set_id=secret["set_id"], supplier_id=secret["supplier_id"], key=key,
+                salt=secret["salt"], task_hashes=secret["task_hashes"]))
+            revealed = reg.state.calibration_sets[secret["set_id"]]["revealed"]
+            print(f"revealed calibration set {secret['set_id']}: {len(revealed['workflows'])} workflows labelled, "
+                  f"height {reg.height}")
+    except (RegistryError, FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     if not path.exists():
@@ -220,6 +259,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         return 1
     print(f"OK: {reg.height} entries, {len(reg.state.nodes)} nodes, {len(reg.state.checkpoints)} checkpoints, "
           f"{len(reg.state.workflows)} registered workflows, head {reg.state.head_hash}")
+    sets = reg.state.calibration_sets
+    if sets:
+        revealed = {k: v for k, v in sets.items() if v["revealed"]}
+        print(f"calibration sets: {len(sets)} committed, {len(revealed)} revealed"
+              + "".join(f"; {k}: {len(v['revealed']['workflows'])} workflows" for k, v in sorted(revealed.items())))
     return 0
 
 
@@ -364,6 +408,18 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("check-sandbox", help="check that model-written code can run in the bubblewrap sandbox here")
     p.set_defaults(func=_cmd_check_sandbox)
+
+    p = sub.add_parser("calibration", help="commit a hidden calibration set before it runs, or reveal it after "
+                                           "(ADR 0001 §17)")
+    p.add_argument("action", choices=("commit", "reveal"))
+    p.add_argument("--state-dir", required=True)
+    p.add_argument("--network-id", required=True)
+    p.add_argument("--secret", required=True, help="where the set's secret is written (commit) or read (reveal); "
+                                                   "keep it, and its .key file, private until the reveal")
+    p.add_argument("--tasks", help="commit: the calibration tasks, as a task file")
+    p.add_argument("--set-id", help="commit: an identifier for the set")
+    p.add_argument("--supplier-id", help="commit: an identifier for the supplier")
+    p.set_defaults(func=_cmd_calibration)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)
