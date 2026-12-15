@@ -2,7 +2,7 @@
 
 [ADR 0001 §16](../decisions/0001-task-scoped-role-assignment.md#16-amendment-3-pairs-whose-errors-are-correlated-configuration-g) proposes configuration G: F, plus a preference in the draw against a hypothesis and derivation pair whose past answers failed together more often than chance (an exact one-sided test at 5%, after at least 20 shared workflows). This page fixes, before any run of G, how it is tested and what follows.
 
-**Status: fixed, not run yet.** It is not changed once a run exists.
+**Status: done. G is not pursued in Phase 1.** Fixed before any run and not changed since. Stage 1 did not meet its first condition: G's accuracy was above F's in 4 seeds and below in 7 ([Results](#results)). Stage 2 is not run.
 
 ## Stage 1: exploratory replay
 
@@ -42,4 +42,35 @@ On GitHub Actions: **Actions → Replay a recording → Run workflow**, with
 
 ## Results
 
-Not run yet.
+**Run:** GitHub Actions, *Replay a recording* run #2, at commit `4b59521`, 23 minutes on a CPU, no model calls. Measured: math-confirm2 (`notebook9f164174c8`); warm-up: math-confirm reviews-only (`notebookd3593730b2`). Configurations F and G, 20 seeds, the same beacon values.
+
+### The decision
+
+| Condition, fixed before the run | Result | Met |
+|---|---|---|
+| G's accuracy above F's in more seeds than below | above in 4, below in 7, equal in 9 | **no** |
+| G's mean accuracy above F's | 54.65% against 54.63% | yes, by 0.02 points |
+
+**G is not pursued in Phase 1.** The first condition fails, so stage 2 is not recorded. Other values for the test would be another configuration with its own test.
+
+### Description (not a test)
+
+| | F | G |
+|---|---|---|
+| Accuracy, mean (range) | 54.63% (47.8–59.2) | 54.65% (47.8–58.7) |
+| Wrong but accepted | 0 | 0 |
+| Reproduced per seed | 52.4 | 52.0 |
+| Rescue rate (derivation right when hypothesis wrong) | 0.237 | 0.238 |
+| Error correlation, hypothesis vs derivation (phi) | 0.406 | 0.400 |
+| Excluded solvers re-admitted | 91.7 | 117.3 |
+| Seeds ahead / behind / tied against checked best-of-3 | 11 / 8 / 1 | 10 / 8 / 2 |
+
+- **G changed almost nothing.** Accuracy, rescue rate and error correlation are the same to within noise, and the solving roles per node moved by at most a few per seed. The preference either rarely found a pair to set aside or set aside pairs that made no difference. The experiment report does not count how often the test fired (each role assignment records `correlated_pairs`, but the report does not total them), so which of the two it was is not shown.
+- **F's figures are identical to the previous run** ([F independence cost](f-independence-cost.md#results)), as they should be: the same code path, recordings and seeds.
+- **G re-admitted more excluded solvers** (117.3 against 91.7 per seed). Drawing different pairs changes which nodes win and lose against each other, so F's exclusions fall differently.
+- **No configuration accepted a wrong answer.**
+
+### What it means
+
+- **Avoiding correlated pairs does not recover A's gain on this pool.** A's advantage comes from one particular pair that rescues often, not from avoiding pairs that fail together. G was built to keep the draw unpredictable, and it cannot seek out a pair without ranking pairs, which ADR 0001 rules out.
+- **The question stays open in a narrower form.** Whether the draw can prefer rescuing pairs without a ranking, or whether a fixed pair's gain is simply the price of unpredictability, is left for a later phase.
