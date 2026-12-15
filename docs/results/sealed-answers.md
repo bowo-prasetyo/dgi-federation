@@ -2,7 +2,7 @@
 
 [ADR 0001 §18](../decisions/0001-task-scoped-role-assignment.md#18-amendment-5-sealed-answers-for-tasks-without-a-check) lets a hidden calibration set seal its reference answers. After the reveal, the nodes are scored on tasks without a check against those answers, and the result goes into their records. It is built and tested on the mock pool only. This page fixes, before the run, how it is tried on the real six-model recordings of the no-check tests, and what result lets §18 be accepted.
 
-**Status: done. Both repeated runs met all four conditions, so §18 is ready for the owner to accept.** Written 2026-12-15, before either replay, and not changed since. The first runs found a fault in the code, which was fixed and the runs repeated, as the rule requires ([Results](#results)).
+**Status: done. Both repeated runs met all four conditions, and the owner accepted §18 on this result (2026-12-15).** Written 2026-12-15, before either replay, and not changed since. The first runs found a fault in the code, which was fixed and the runs repeated, as the rule requires ([Results](#results)).
 
 ## What runs
 

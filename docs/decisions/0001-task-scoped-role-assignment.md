@@ -549,7 +549,7 @@ The main use of a hidden set, in §6.2, is to calibrate where there is no object
 
 ## 18. Amendment 5: sealed answers, for tasks without a check
 
-- **Status:** Proposed (2026-12-15), **tested and ready for the owner to accept**. Answers §17.4. On the real six-model recordings of both no-check sets, every finished workflow was scored, every scored answer agreed with the evaluation harness, and the records held exactly what the syntheses and the scores add ([results](../results/sealed-answers.md#repeated-runs-2026-12-15-all-four-conditions-met)). The first runs found a missing answer counted twice; §18.2 item 4 was corrected before the repeat.
+- **Status:** Accepted (2026-12-15), by the owner, after its test on the real recordings. Answers §17.4. On the real six-model recordings of both no-check sets, every finished workflow was scored, every scored answer agreed with the evaluation harness, and the records held exactly what the syntheses and the scores add ([results](../results/sealed-answers.md#repeated-runs-2026-12-15-all-four-conditions-met)). The first runs found a missing answer counted twice; §18.2 item 4 was corrected before the repeat.
 
 ### 18.1 Context
 
