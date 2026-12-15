@@ -654,7 +654,7 @@ class LocalRegistry:
             "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
             "contribution_records": json.loads(json.dumps(contributions.get(rec.node_id, {}))),
         } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if rec.status == "Active"]
-        if requirements["mode"] == "paired_contributors":
+        if requirements["mode"] in selection.PAIRED_MODES:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
             pairing = self.state.records.get("pairing", {})
@@ -667,6 +667,11 @@ class LocalRegistry:
                     if counts["withdrawn"]:
                         entry["pairing_records"].setdefault(kind, {"pairs": 0, "won": 0, "lost": 0})[
                             "withdrawn"] = counts["withdrawn"]
+        if requirements["mode"] == "complementary_pairs":
+            # Configuration G only (ADR 0001 §16): which pairs failed together.
+            co = self.state.records.get("co_failure", {})
+            for entry in pool:
+                entry["co_failure_records"] = json.loads(json.dumps(co.get(entry["node_id"], {})))
         return pool
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
@@ -874,7 +879,7 @@ def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
-               "contributor_eligibility", "paired_contributor_eligibility"}
+               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -899,9 +904,16 @@ def _check_requirements(req: Any) -> None:
                                or crules["min_right_permille"] > 1000):
         raise RegistryError("contributor_eligibility needs integers min_contributions, min_right_permille "
                             "(permille: 0..1000) and min_operators")
-    if (req["mode"] == "paired_contributors") != ("paired_contributor_eligibility" in req):
-        raise RegistryError("paired_contributor_eligibility is required for, and only for, "
-                            "mode 'paired_contributors'")
+    if (req["mode"] in selection.PAIRED_MODES) != ("paired_contributor_eligibility" in req):
+        raise RegistryError("paired_contributor_eligibility is required for, and only for, modes "
+                            + " and ".join(repr(m) for m in selection.PAIRED_MODES))
+    if (req["mode"] == "complementary_pairs") != ("pair_complementarity" in req):
+        raise RegistryError("pair_complementarity is required for, and only for, mode 'complementary_pairs'")
+    pc = req.get("pair_complementarity")
+    if pc is not None and (not isinstance(pc, dict) or set(pc) != {"min_pairs", "max_p_permille"}
+                           or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pc.values())
+                           or pc["max_p_permille"] > 1000):
+        raise RegistryError("pair_complementarity needs integers min_pairs and max_p_permille (permille: 0..1000)")
     prules = req.get("paired_contributor_eligibility")
     if prules is not None and (not isinstance(prules, dict)
                                or set(prules) != {"min_discordant", "max_p_permille", "min_operators"}

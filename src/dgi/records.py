@@ -28,6 +28,10 @@ PAIRING_FIELDS = ("pairs", "won", "lost")
 # (ADR 0001 §15). Each counts as a lost pair in F's paired record; a requester's claim
 # that a node was unavailable does not, because Phase 1 cannot verify it.
 WITHDRAWAL_FIELDS = ("withdrawn",)
+# Per ordered pair of nodes and kind of task, over the workflows where the two were the
+# hypothesis and derivation contributors and both answers got a definitive result: how
+# often each was wrong, and how often both were (ADR 0001 §16). Kept for both orders.
+CO_FAILURE_FIELDS = ("pairs", "self_wrong", "other_wrong", "both_wrong")
 SOLVING_ROLES = ("hypothesis", "derivation")
 
 
@@ -99,3 +103,8 @@ def apply_synthesis(records: dict[str, Any], *, task_kind: str, holders: dict[st
         for me, mine, theirs in (("hypothesis", hyp, der), ("derivation", der, hyp)):
             updates = ["pairs"] + (["won"] if mine and not theirs else ["lost"] if theirs and not mine else [])
             _bump(records.setdefault("pairing", {}), (holders[me], task_kind), PAIRING_FIELDS, updates)
+        for me, other, mine, theirs in ((holders["hypothesis"], holders["derivation"], hyp, der),
+                                        (holders["derivation"], holders["hypothesis"], der, hyp)):
+            updates = ["pairs"] + (["self_wrong"] if not mine else []) + (["other_wrong"] if not theirs else []) \
+                + (["both_wrong"] if not mine and not theirs else [])
+            _bump(records.setdefault("co_failure", {}), (me, other, task_kind), CO_FAILURE_FIELDS, updates)

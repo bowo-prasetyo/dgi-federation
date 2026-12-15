@@ -46,9 +46,13 @@ SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
 INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
-MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors")
-ELIGIBLE_MODES = ("eligible", "eligible_contributors", "paired_contributors")  # modes with reviewer eligibility
-CONTRIBUTOR_MODES = ("eligible_contributors", "paired_contributors")  # modes with contributor eligibility
+MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors",
+         "complementary_pairs")
+ELIGIBLE_MODES = ("eligible", "eligible_contributors", "paired_contributors",
+                  "complementary_pairs")  # modes with reviewer eligibility
+CONTRIBUTOR_MODES = ("eligible_contributors", "paired_contributors",
+                     "complementary_pairs")  # modes with contributor eligibility
+PAIRED_MODES = ("paired_contributors", "complementary_pairs")  # modes with F's paired contributor rule
 INDEPENDENCE_LEVELS = ("default", "strict")
 POLICIES = ("wait", "run_weaker", "cancel")
 TASK_KINDS = ("math", "code", "general")
@@ -66,6 +70,8 @@ C_ALL_OPERATORS = "all_operators_distinct"
 C_DER_INDEPENDENT = "derivation_independent_of_hypothesis"
 C_REVIEWER_ELIGIBLE = "reviewer_eligible"
 C_CONTRIBUTOR_ELIGIBLE = "contributor_eligible"
+# Configuration G (ADR 0001 §16): a preference, never a requirement.
+C_PAIR_UNCORRELATED = "derivation_errors_not_correlated_with_hypothesis"
 # Not a constraint on an assignment but on the pool: fewer than the minimum number of
 # operators have a node eligible to solve (ADR 0001 §14.2, item 3).
 C_CONTRIBUTOR_POOL = "contributor_pool"
@@ -89,6 +95,10 @@ class SelectionConfig:
       a node is judged against its co-solvers on the same tasks, excluded only when
       a sign test shows it is weaker, and re-admitted to keep the minimum pool.
       The default since ADR 0001 §14.8.
+    * ``complementary_pairs`` (G): F plus a preference against pairs whose errors are
+      correlated: the derivation contributor is drawn, where the pool allows, from nodes
+      whose past answers did not fail together with the hypothesis contributor's more
+      often than chance (ADR 0001 §16). An experiment configuration.
     """
 
     mode: str = "paired_contributors"  # the default since ADR 0001 §14.8
@@ -104,6 +114,8 @@ class SelectionConfig:
     contributor_min_operators: int = 3
     contributor_paired_min_discordant: int = 10
     contributor_paired_max_p_permille: int = 50
+    pair_min_pairs: int = 20
+    pair_max_p_permille: int = 50
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
 
     def __post_init__(self) -> None:
@@ -131,11 +143,14 @@ class SelectionConfig:
                 "min_contributions": self.contributor_min_contributions,
                 "min_right_permille": self.contributor_min_right_permille,
                 "min_operators": self.contributor_min_operators}
-        if self.mode == "paired_contributors":
+        if self.mode in PAIRED_MODES:
             req["paired_contributor_eligibility"] = {
                 "min_discordant": self.contributor_paired_min_discordant,
                 "max_p_permille": self.contributor_paired_max_p_permille,
                 "min_operators": self.contributor_min_operators}
+        if self.mode == "complementary_pairs":
+            req["pair_complementarity"] = {"min_pairs": self.pair_min_pairs,
+                                           "max_p_permille": self.pair_max_p_permille}
         return req
 
 
@@ -164,9 +179,12 @@ def preferences_for(requirements: dict[str, Any]) -> list[str]:
     §4.4), but the draw looks for one first, so that ``reproduced`` stays
     reachable whenever the pool allows it.
     """
+    prefs = []
     if requirements["mode"] in ("constrained",) + ELIGIBLE_MODES and requirements["independence"] == "default":
-        return [C_DER_INDEPENDENT]
-    return []
+        prefs.append(C_DER_INDEPENDENT)
+    if requirements["mode"] == "complementary_pairs":
+        prefs.append(C_PAIR_UNCORRELATED)  # dropped first if the pool cannot meet both
+    return prefs
 
 
 def rank_key(seed: str, workflow_id: str, role: str, key: str) -> str:
@@ -325,6 +343,44 @@ def paired_eligible(pool: list[dict[str, Any]], requirements: dict[str, Any]) ->
     return eligible, readmitted
 
 
+# Configuration G: pairs whose errors are correlated (ADR 0001 §16)
+
+def co_failure_record(a: dict[str, Any], b: dict[str, Any], task_kind: str) -> tuple[int, int, int, int]:
+    """(pairs, a wrong, b wrong, both wrong) over the workflows where ``a`` and ``b`` were the two
+    solvers and both answers got a definitive objective result (:mod:`dgi.records`, ``co_failure``)."""
+    rec = a.get("co_failure_records", {}).get(b["node_id"], {}).get(task_kind, {})
+    return rec.get("pairs", 0), rec.get("self_wrong", 0), rec.get("other_wrong", 0), rec.get("both_wrong", 0)
+
+
+def co_failure_p(pairs: int, a_wrong: int, b_wrong: int, both_wrong: int) -> Fraction:
+    """Exact one-sided test (Fisher's, on the 2x2 table of right and wrong answers) that the two
+    nodes fail together more often than their own error counts make chance: the probability of
+    ``both_wrong`` or more shared failures, given how often each was wrong. An exact fraction."""
+    total = comb(pairs, b_wrong)
+    if total == 0:
+        return Fraction(1)
+    top = min(a_wrong, b_wrong)
+    return Fraction(sum(comb(a_wrong, k) * comb(pairs - a_wrong, b_wrong - k)
+                        for k in range(both_wrong, top + 1)), total)
+
+
+def correlated(a: dict[str, Any], b: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    """Do the two nodes' past answers show errors that coincide beyond chance? A published test,
+    not a score: with at least ``min_pairs`` shared workflows, p <= ``max_p_permille``/1000."""
+    rules = requirements["pair_complementarity"]
+    pairs, a_wrong, b_wrong, both = co_failure_record(a, b, requirements["task_kind"])
+    if pairs < rules["min_pairs"]:
+        return False
+    return co_failure_p(pairs, a_wrong, b_wrong, both) * 1000 <= rules["max_p_permille"]
+
+
+def correlated_pairs(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> list[str]:
+    """Every pair of the pool the test shows to be correlated, as ``a|b``: recorded with the draw."""
+    ids = sorted(pool, key=lambda e: e["node_id"])
+    return [f"{a['node_id']}|{b['node_id']}" for i, a in enumerate(ids) for b in ids[i + 1:]
+            if correlated(a, b, requirements)]
+
+
 def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str],
                requirements: dict[str, Any]) -> list[str]:
     """Constraints a (possibly partial) assignment breaks, in the given order."""
@@ -349,8 +405,10 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
             bad = h is not None and d is not None and not independent(h, d)["established"]
         elif c == C_REVIEWER_ELIGIBLE:
             bad = r is not None and not reviewer_eligible(r, requirements)
+        elif c == C_PAIR_UNCORRELATED:
+            bad = h is not None and d is not None and correlated(h, d, requirements)
         elif c == C_CONTRIBUTOR_ELIGIBLE:
-            if requirements["mode"] == "paired_contributors":
+            if requirements["mode"] in PAIRED_MODES:
                 # Set by _annotate: paired eligibility depends on the whole pool.
                 bad = any(e is not None and not e["solver_eligible"] for e in (h, d))
             else:
@@ -409,9 +467,10 @@ def _search(pool, seed, workflow_id, ranks, constraints, requirements, fixed: di
 
 
 def _preferred_search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded):
+    """Try the preferences, dropping the last first: all of them, then all but the last, ..., then none."""
     prefs = preferences_for(requirements)
-    if prefs:
-        found = _search(pool, seed, workflow_id, ranks, constraints + prefs, requirements, fixed, excluded)
+    for k in range(len(prefs), 0, -1):
+        found = _search(pool, seed, workflow_id, ranks, constraints + prefs[:k], requirements, fixed, excluded)
         if found is not None:
             return found
     return _search(pool, seed, workflow_id, ranks, constraints, requirements, fixed, excluded)
@@ -441,6 +500,8 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     pool, readmitted = _annotate(pool, requirements)
     if readmitted is not None:
         result["readmitted"] = readmitted
+    if requirements["mode"] == "complementary_pairs":
+        result["correlated_pairs"] = correlated_pairs(pool, requirements)
     by_id = {e["node_id"]: e for e in pool}
 
     if requirements["mode"] == "fixed":
@@ -470,7 +531,7 @@ def _annotate(pool: list[dict[str, Any]],
 
     Returns the pool to search and the re-admitted node ids, or ``None`` for other modes.
     """
-    if requirements["mode"] != "paired_contributors":
+    if requirements["mode"] not in PAIRED_MODES:
         return pool, None
     eligible, readmitted = paired_eligible(pool, requirements)
     return [{**e, "solver_eligible": e["node_id"] in eligible} for e in pool], readmitted
@@ -487,7 +548,7 @@ def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
     """
     if C_CONTRIBUTOR_ELIGIBLE not in constraints:
         return constraints, []
-    if requirements["mode"] == "paired_contributors":
+    if requirements["mode"] in PAIRED_MODES:
         kind = requirements["task_kind"]
         ops = {e["operator_id"] for e in pool if kind in e["capabilities"] and e["solver_eligible"]}
         met = len(ops) >= requirements["paired_contributor_eligibility"]["min_operators"]

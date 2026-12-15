@@ -454,14 +454,14 @@ A new federation, or a new kind of task, starts with empty records. F then works
 
 #### 14.8.6 Open questions
 
-1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question.
+1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Proposed in §16** as configuration G, to be tested before it is adopted.
 2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen.
 3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself. **Declarations done (2026-12-14):** every node of the pool configs now declares its lineage from its model card (`lineage_source`), so all 10 pairs of the five-model pool can be established as independent. The rule: *declared* means the card names the base model and its maker. Training on other models' outputs is recorded in `synthetic_data`; a named teacher (`synthetic_teachers`) counts as ancestry, and an unnamed one is a diversity warning only. Phi-4-mini had been *partial* because its card mentions synthetic data without naming its source, but the Llama 3.1, Granite 3.3 and OLMo 2 cards say the same, and only the Qwen2.5 and Gemma 3 cards do not mention it, so the old line was not applied consistently. With every pair of the pool independent, F's own independence cost on it is zero by construction. A replay of math-confirm2 with records carried over confirmed it: 201 of 201 pairs independent in every seed of every configuration, and F's reproduced count rose from 25.8 to 52.4 per seed ([results](../results/f-independence-cost.md#results)). The independence cost accepted in §14.8.2 item 3 came from phi4-mini's old label, not from F.
 4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2. **Decided in §15:** an operator's own withdrawal from a solving role does.
 
 ## 15. Amendment 2: withdrawals in the paired record
 
-- **Status:** Proposed (2026-12-14); accepted when the owner merges it. Answers §10 item 4 for the solving roles, and §14.8.6 item 4.
+- **Status:** Accepted (2026-12-15), merged by the owner. Answers §10 item 4 for the solving roles, and §14.8.6 item 4.
 
 ### 15.1 Context
 
@@ -485,4 +485,34 @@ A selected node can leave a workflow in two ways, both recorded in the ledger (�
 - **It does not catch silence.** A node that simply does not answer is recorded as unavailable by the requester (§13 item 5), which does not count (item 2). So a node can still avoid a task by going silent instead of withdrawing. Closing that needs evidence of liveness that both sides sign, which Phase 1 does not have. The public count per operator shows it, but no rule acts on it.
 - **It does not affect modes other than F.** E's shares and D's reviewer rule are unchanged.
 - **It is not measured.** No Phase 1 run has a withdrawal by an operator: the real-pool runs are replays, where every recorded answer is served. The rule is tested on the protocol, not on behaviour.
+
+## 16. Amendment 3: pairs whose errors are correlated (configuration G)
+
+- **Status:** Proposed (2026-12-15) as an experiment configuration. It is not the default and is not adopted: §16.4 fixes the test it must pass first. Answers the design half of §14.6 item 1 and §14.8.6 item 1.
+
+### 16.1 Context
+
+The fixed assignment A stays ahead of F (59.2% against 54.6% on math-confirm2 with records carried over, [results](../results/f-independence-cost.md#results)). A's gain is not only a strong hypothesis node: gemma3:4b is right on a share of the tasks qwen2.5:7b gets wrong, so a wrong hypothesis is often met by a right derivation. A fixed assignment is not a candidate (§1, §3), and a ranking of pairs would create a privileged pair (§11). §14.3 left open whether the draw can prefer such pairs without either.
+
+### 16.2 Decision
+
+Configuration G (mode `complementary_pairs`) is F plus one **preference** for the derivation role:
+
+1. **Co-failure record.** For each ordered pair of nodes and kind of task, the registry counts, from the synthesis records, the workflows where the two were the hypothesis and derivation contributors and both answers got a definitive objective result: how many, how often each was wrong, and how often both were (`records["co_failure"]`).
+2. **Correlated only on evidence.** A pair is *correlated* when, with at least `min_pairs` such workflows, the one-sided exact test of the 2×2 table of right and wrong answers (Fisher's) gives p ≤ `max_p_permille`/1000: the two failed together more often than their own error counts make chance. A weak node is not penalised for being weak (F already handles that); only errors that coincide count.
+3. **A preference, never a requirement.** The draw first looks for a derivation contributor that is both independent of the hypothesis contributor and not correlated with it. If the pool has none, it drops the correlation preference first, then independence as before (§13 item 2). Dropping a preference is not a weakening: nothing is required, so no workflow is labelled weaker or held up.
+4. **Not a ranking.** Every uncorrelated pair has the same chance in the draw; no pair is chosen for being best. A pair is only ever set aside, on evidence, as one whose errors coincide.
+5. **Recorded.** G's role assignments list the pairs the test showed to be correlated at that point (`correlated_pairs`), so anyone can recompute the draw. Pools of other modes do not carry the co-failure records, so their ledgers are unchanged.
+
+**Values,** set before any run of G and not tuned to any result: `min_pairs = 20`, `max_p_permille = 50` (a one-sided 5% test), the same level as F's (§14.7.4).
+
+### 16.3 What it does not do
+
+- **It does not pick A's pair.** It sets aside pairs whose errors coincide; it does not seek pairs that rescue each other. Whether that recovers part of A's gain is what the test is for.
+- **It learns slowly.** A pair needs 20 shared workflows before it is judged, and a pool of five nodes has 10 pairs. Records carried over (§14.7.6) help; a new federation starts with none.
+- **It does not change F's eligibility rule,** its values, or the review.
+
+### 16.4 The test
+
+Fixed before any run, in [complementary-pairs.md](../results/complementary-pairs.md): an exploratory replay on recorded answers, then, only if it suggests G is worth it, a confirmation on new tasks under the criteria F met (§14.7.5), with G in place of F and F in place of D.
 
