@@ -29,7 +29,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import selection
+from .. import acceptance, selection
 from ..config import Federation
 from ..replay import uses_replay
 from ..providers import ModelProvider, ProviderError
@@ -110,7 +110,8 @@ def _fingerprint(fed: Federation) -> dict[str, Any]:
                       sel.reviewer_min_reviews, sel.reviewer_max_missed_permille,
                       sel.reviewer_max_false_rejection_permille, sel.contributor_min_contributions,
                       sel.contributor_min_right_permille, sel.contributor_min_operators,
-                      sel.contributor_paired_min_discordant, sel.contributor_paired_max_p_permille],
+                      sel.contributor_paired_min_discordant, sel.contributor_paired_max_p_permille]
+        + ([sel.acceptance] if sel.acceptance != "default" else []),  # left out by default: old progress resumes
         "baseline_node": fed.baseline().node_id,
         # Provenance ids cover prompts, inference settings, software and dependencies, so rows
         # produced under a different setup are never mixed into one report.
@@ -206,7 +207,20 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "both_wrong_same_answer": same_wrong,
         "sample0_correct": scorer.is_correct(task, samples[0]),
         "sample1_correct": scorer.is_correct(task, samples[1]),
+        # ADR 0003: the candidate the evidence named, whether the workflow's policy accepted it,
+        # and what each named policy would have accepted from the same record.
+        "acceptance": _acceptance_row(task, result.record, scorer) if result.ran else None,
     }
+
+
+def _acceptance_row(task: Task, record: dict[str, Any], scorer: Scorer) -> dict[str, Any]:
+    acc = record.get("acceptance") or {}
+    candidate = acc.get("candidate_answer", record.get("accepted_answer"))
+    return {"route": acc.get("route"), "accepted": acc.get("accepted", record.get("accepted_answer") is not None),
+            "candidate": candidate,
+            "candidate_correct": scorer.is_correct(task, candidate) if candidate is not None else None,
+            "accepted_under": {name: acceptance.would_accept(record, policy)
+                               for name, policy in acceptance.POLICIES.items()}}
 
 
 def _rescue(rows: list[dict[str, Any]], first: str, second: str) -> dict[str, Any]:
@@ -322,6 +336,23 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         c = accepted_by_status.setdefault(r["federation_status"], Counter(accepted=0, right=0, wrong=0, unscored=0))
         c["accepted"] += 1
         c[{True: "right", False: "wrong", None: "unscored"}[r["correct"]["federation"]]] += 1
+    # ADR 0003: candidates the evidence named that the workflow's policy did not accept, per status,
+    # and what each named policy would have accepted from the same records.
+    not_accepted_by_status: dict[str, Counter] = {}
+    by_policy = {name: Counter(accepted=0, right=0, wrong=0, unscored=0) for name in acceptance.POLICIES}
+    acc_rows = [r for r in rows if r.get("acceptance")]
+    for r in acc_rows:
+        a = r["acceptance"]
+        label = {True: "right", False: "wrong", None: "unscored"}[a["candidate_correct"]]
+        if a["candidate"] is not None and not a["accepted"]:
+            c = not_accepted_by_status.setdefault(r["federation_status"],
+                                                  Counter(not_accepted=0, right=0, wrong=0, unscored=0))
+            c["not_accepted"] += 1
+            c[label] += 1
+        for name, yes in a["accepted_under"].items():
+            if yes:
+                by_policy[name]["accepted"] += 1
+                by_policy[name][label] += 1
     reviewer = Counter()
     for r in rows:
         if r["hypothesis_correct"] is not None and r["review_verdict"] != "none":
@@ -377,6 +408,17 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         # Accepted answers per status: "agreed" answers rest on independent agreement, not on a check
         # (ADR 0002 Part B), so their accuracy is shown apart from the checked statuses.
         "federation_accepted_by_status": {k: dict(v) for k, v in sorted(accepted_by_status.items())},
+        "acceptance": {
+            "policy": acceptance.policy_of(fed.config.selection.requirements("general")),
+            "policy_name": fed.config.selection.acceptance,
+            "not_accepted_by_status": {k: dict(v) for k, v in sorted(not_accepted_by_status.items())},
+            "tasks_compared": len(acc_rows),
+            "by_policy": {k: dict(v) for k, v in by_policy.items()},
+            # The floor (ADR 0003): no task accepted under the workflow's policy that the default
+            # would not have accepted.
+            "above_default": sum(1 for r in acc_rows if r["acceptance"]["accepted"]
+                                 and not r["acceptance"]["accepted_under"]["default"]),
+        },
         "error_correlation": {
             "hypothesis_vs_derivation": error_correlation(fed_pairs),
             "single_model_sample0_vs_sample1": error_correlation(self_pairs),

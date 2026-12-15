@@ -13,6 +13,7 @@
 #   downloaded (default: FETCHED).
 # CONFIG (optional): the config the recording was made with, instead of the one POOL names.
 # BENCHMARKS (optional, default benchmarks): the directory that holds the task sets.
+# ACCEPTANCE (optional, default default): the acceptance policy the workflows register (ADR 0003), e.g. strict.
 # SEALED (optional, default false): true also runs the recording as a hidden calibration set with sealed answers
 #   (commit, run, reveal, score) and checks the scores (ADR 0001 §18; the test in docs/results/sealed-answers.md).
 #   The run fails if the check does.
@@ -21,6 +22,7 @@ set -euo pipefail
 : "${FETCHED:?}" "${RECORDING:?}" "${SET:?}" "${POOL:?}" "${OUT:?}"
 CODE=${CODE:-false}
 SEALED=${SEALED:-false}
+ACCEPTANCE=${ACCEPTANCE:-default}
 case "$POOL" in
   5) config=configs/colab-pool.example.toml ;;
   6) config=configs/colab-pool6.example.toml ;;
@@ -29,6 +31,7 @@ esac
 config=${CONFIG:-$config}
 case "$CODE" in true|false) ;; *) echo "CODE must be true or false, got $CODE" >&2; exit 2 ;; esac
 case "$SEALED" in true|false) ;; *) echo "SEALED must be true or false, got $SEALED" >&2; exit 2 ;; esac
+case "$ACCEPTANCE" in default|strict) ;; *) echo "ACCEPTANCE must be default or strict, got $ACCEPTANCE" >&2; exit 2 ;; esac
 
 folder() {  # a recording folder by name under a download directory, after unpacking its zips
   local where=$1 name=$2
@@ -75,7 +78,7 @@ else
 fi
 git log --oneline -1 2>/dev/null || true
 
-dgi eval --config "$run_config" --tasks "$tasks" --replay "$rec" --out "$OUT/eval"
+dgi eval --config "$run_config" --tasks "$tasks" --replay "$rec" --out "$OUT/eval" --acceptance "$ACCEPTANCE"
 dgi reviews --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/reviews"
 # The gating comparison (ADR 0002) is about accepting answers without a check; the code replay leaves it out, as before.
 [ "$CODE" = true ] || dgi gating --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/gating"
@@ -92,7 +95,8 @@ if [ "$SEALED" = true ]; then
   state="$OUT/sealed/state" secret="$(mktemp -d)/calibration.json"  # the secret and its key stay off the uploaded reports
   dgi calibration commit --state-dir "$state" --network-id "$network" --secret "$secret" --tasks "$tasks" \
     --set-id "$SET" --supplier-id supplier-1 --sealed
-  dgi run --config "$run_config" --tasks "$tasks" --replay "$rec" --state-dir "$state" > "$OUT/sealed/run.jsonl"
+  dgi run --config "$run_config" --tasks "$tasks" --replay "$rec" --state-dir "$state" --acceptance "$ACCEPTANCE" \
+    > "$OUT/sealed/run.jsonl"
   dgi calibration score --state-dir "$state" --network-id "$network"  # before the reveal: nothing to score
   dgi calibration reveal --state-dir "$state" --network-id "$network" --secret "$secret"
   dgi calibration score --state-dir "$state" --network-id "$network"

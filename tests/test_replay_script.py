@@ -78,6 +78,7 @@ def test_records_carried_over_replay_the_warm_up_first(recordings):
     ({"RECORDING": "../elsewhere"}, "must be a folder name"),
     ({"CODE": "yes"}, "CODE must be true or false"),
     ({"SEALED": "yes"}, "SEALED must be true or false"),
+    ({"ACCEPTANCE": "lenient"}, "ACCEPTANCE must be default or strict"),
     ({"SET": "no-such-set"}, "no task set"),
 ])
 def test_bad_inputs_stop_before_any_replay(recordings, env, message):
@@ -95,3 +96,12 @@ def test_a_sealed_replay_scores_the_set_and_checks_it(recordings):
     assert "scored 0 workflows" in r.stdout  # nothing before the reveal
     assert "**PASSED**" in r.stdout
     assert not list(out.rglob("calibration.json*"))  # the secret is not among the reports
+
+
+def test_a_strict_replay_registers_the_policy_and_reports_every_policy(recordings):
+    """ADR 0003: the same recording, with the strict acceptance policy (docs/results/acceptance-policy.md)."""
+    r = _run(recordings, "strict", RECORDING="pool-cache-nocheck", SET="nocheck", ACCEPTANCE="strict")
+    assert r.returncode == 0, r.stdout + r.stderr
+    report = json.loads((recordings / "strict" / "eval" / "report.json").read_text())
+    assert report["acceptance"]["policy_name"] == "strict" and report["acceptance"]["above_default"] == 0
+    assert "## Acceptance (ADR 0003)" in r.stdout

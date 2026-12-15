@@ -95,7 +95,8 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
                             "reviewer_max_missed_permille", "reviewer_max_false_rejection_permille",
                             "contributor_min_contributions", "contributor_min_right_permille",
                             "contributor_min_operators", "contributor_paired_min_discordant",
-                            "contributor_paired_max_p_permille", "pair_min_pairs", "pair_max_p_permille"}
+                            "contributor_paired_max_p_permille", "pair_min_pairs", "pair_max_p_permille",
+                            "acceptance"}
     if unknown:
         raise ValueError(f"unknown [selection] keys: {', '.join(sorted(unknown))}")
     by_role: dict[str, list[str]] = {}
@@ -110,7 +111,8 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
         raise ValueError(f"selection mode 'fixed' needs exactly one node per role {ROLES}; got "
                          + ", ".join(f"{r}={v}" for r, v in sorted(by_role.items())))
     return SelectionConfig(mode=mode, fixed_roles={r: v[0] for r, v in by_role.items()} if complete else {},
-                           **{k: (int(v) if k not in ("independence", "insufficient_policy", "beacon_seed") else str(v))
+                           **{k: (int(v) if k not in ("independence", "insufficient_policy", "beacon_seed", "acceptance")
+                                     else str(v))
                               for k, v in table.items()})
 
 

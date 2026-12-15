@@ -14,6 +14,28 @@
     "status": {"enum": ["proposed", "under_review", "supported", "reproduced", "agreed", "disputed", "refuted", "inconclusive"]},
     "accepted_answer": {"type": ["string", "null"]},
     "accepted_from": {"enum": ["hypothesis", "derivation", null]},
+    "acceptance": {
+      "description": "Whether the candidate answer is accepted under the workflow's acceptance policy (ADR 0003). Absent in records written before it, which follow the default policy.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "candidate_answer", "candidate_from", "route", "accepted", "reason"],
+      "properties": {
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["partial_check", "agreed"],
+          "properties": {
+            "partial_check": {"enum": ["always", "no_rejection", "reviewer_accepts", "never"]},
+            "agreed": {"enum": ["always", "no_rejection", "reviewer_accepts", "never"]}
+          }
+        },
+        "candidate_answer": {"type": ["string", "null"]},
+        "candidate_from": {"enum": ["hypothesis", "derivation", null]},
+        "route": {"enum": ["complete_check", "partial_check", "agreed", null]},
+        "accepted": {"type": "boolean"},
+        "reason": {"type": "string"}
+      }
+    },
     "objective_checks": {
       "type": "array",
       "items": {
