@@ -1,6 +1,6 @@
 # ADR 0003: Status is evidence, acceptance is policy
 
-- **Status:** **Proposed** (2026-12-15). Built. The replay test that checks it on the real recordings is fixed in [acceptance-policy.md](../results/acceptance-policy.md).
+- **Status:** **Proposed** (2026-12-15), **tested and ready for the owner to accept**. Built. On four replays of real recordings (both no-check sets under `strict`; partial-easier-confirm under `default` and `strict`), the policy changed what was accepted and nothing else, and nothing was accepted above the default ([results](../results/acceptance-policy.md#results)).
 - **Date:** 2026-12-15
 - **Spec sections:** §4.5 (verification), §4.7 (statuses)
 - **Related:** [ADR 0002](0002-what-the-review-is-for.md) Part B (the *agreed* status), [ADR 0001](0001-task-scoped-role-assignment.md) §6 (records), [Phase 1 design §4](../phase1/PHASE1_DESIGN.md#4-status-rules-spec-47)
