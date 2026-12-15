@@ -658,8 +658,15 @@ class LocalRegistry:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
             pairing = self.state.records.get("pairing", {})
+            withdrawn = self.state.records.get("withdrawal", {})
             for entry in pool:
                 entry["pairing_records"] = json.loads(json.dumps(pairing.get(entry["node_id"], {})))
+                # Withdrawals by the node's own operator from a solving role (ADR 0001 §15). Added
+                # only where there are some, so pools without them are unchanged.
+                for kind, counts in withdrawn.get(entry["node_id"], {}).items():
+                    if counts["withdrawn"]:
+                        entry["pairing_records"].setdefault(kind, {"pairs": 0, "won": 0, "lost": 0})[
+                            "withdrawn"] = counts["withdrawn"]
         return pool
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
@@ -797,6 +804,8 @@ class LocalRegistry:
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
                                    "height": self.state.height + 1, "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
+            records.apply_withdrawal(self.state.records, task_kind=wf.requirements["task_kind"],
+                                     node_id=body["node_id"], role=body["role"], signer_kind=body["signer_kind"])
             if result["outcome"] == "insufficient":
                 wf.outcome = "insufficient"
                 wf.current = [a for a in wf.current if a["role"] != body["role"]]

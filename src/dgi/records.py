@@ -24,6 +24,18 @@ CONTRIBUTION_FIELDS = ("contributions", "passed_complete_check", "passed_partial
 # ``pairs``: both answers got a definitive result; ``won``: this node right, the other
 # wrong; ``lost``: the reverse.
 PAIRING_FIELDS = ("pairs", "won", "lost")
+# Per node and kind of task: solving roles the node's own operator withdrew it from
+# (ADR 0001 §15). Each counts as a lost pair in F's paired record; a requester's claim
+# that a node was unavailable does not, because Phase 1 cannot verify it.
+WITHDRAWAL_FIELDS = ("withdrawn",)
+SOLVING_ROLES = ("hypothesis", "derivation")
+
+
+def apply_withdrawal(records: dict[str, Any], *, task_kind: str, node_id: str, role: str,
+                     signer_kind: str) -> None:
+    """Count one recorded withdrawal, if it is one that counts (ADR 0001 §15)."""
+    if signer_kind == "operator" and role in SOLVING_ROLES:
+        _bump(records.setdefault("withdrawal", {}), (node_id, task_kind), WITHDRAWAL_FIELDS, ["withdrawn"])
 
 
 def _bump(table: dict[str, Any], keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:

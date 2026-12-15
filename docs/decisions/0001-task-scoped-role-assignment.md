@@ -238,7 +238,7 @@ Compatibility: today's three-node configs keep working as a pool of three with `
 1. **Operator independence without a central identity authority** (§7): what evidence moves a pair from "declared" to "attested"? This is the hardest question here, and the spec already lists it as unresolved (§21: Sybil resistance, independence).
 2. **Calibration tasks:** who supplies them, how they stay indistinguishable from ordinary tasks, and how their answers stay secret in an open federation.
 3. **Choosing k and the randomness source** for Phase 2, and their liveness trade-offs.
-4. **Withdrawal policy:** when repeated withdrawals should affect eligibility, under a rule set in advance.
+4. **Withdrawal policy:** when repeated withdrawals should affect eligibility, under a rule set in advance. **Decided for solving roles in §15;** unavailability claims and review withdrawals stay open.
 5. **Cost:** assembling participants for every workflow adds coordination, latency and variation between runs. The experiment should measure these rather than assume them away.
 
 ## 11. Alternatives considered
@@ -457,4 +457,32 @@ A new federation, or a new kind of task, starts with empty records. F then works
 1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question.
 2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen.
 3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself. **Declarations done (2026-12-14):** every node of the pool configs now declares its lineage from its model card (`lineage_source`), so all 10 pairs of the five-model pool can be established as independent. The rule: *declared* means the card names the base model and its maker. Training on other models' outputs is recorded in `synthetic_data`; a named teacher (`synthetic_teachers`) counts as ancestry, and an unnamed one is a diversity warning only. Phi-4-mini had been *partial* because its card mentions synthetic data without naming its source, but the Llama 3.1, Granite 3.3 and OLMo 2 cards say the same, and only the Qwen2.5 and Gemma 3 cards do not mention it, so the old line was not applied consistently. With every pair of the pool independent, F's own independence cost on it is zero by construction. A replay of math-confirm2 with records carried over confirmed it: 201 of 201 pairs independent in every seed of every configuration, and F's reproduced count rose from 25.8 to 52.4 per seed ([results](../results/f-independence-cost.md#results)). The independence cost accepted in §14.8.2 item 3 came from phi4-mini's old label, not from F.
-4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2.
+4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2. **Decided in §15:** an operator's own withdrawal from a solving role does.
+
+## 15. Amendment 2: withdrawals in the paired record
+
+- **Status:** Proposed (2026-12-14); accepted when the owner merges it. Answers §10 item 4 for the solving roles, and §14.8.6 item 4.
+
+### 15.1 Context
+
+A selected node can leave a workflow in two ways, both recorded in the ledger (§4.3): its operator signs a **withdrawal**, or the requester records it as **unavailable**. Until now neither affected anything but the public count per operator. That left a route open under F (§14.8.4): a node that expects to lose a task to its co-solver could withdraw from it, keep its paired record clean, and stay eligible. Replacement is already deterministic, so withdrawing does not buy a better draw (§4.3); it only protects the record.
+
+### 15.2 Decision
+
+1. **An operator's own withdrawal from a solving role counts as a lost pair.** In F's paired record (§14.7.2), each withdrawal its operator signed from the hypothesis or derivation role, on a kind of task, counts as one pair the node lost on that kind. The same sign test then applies: repeated withdrawals exclude a node exactly as repeated losses do, and no separate threshold or second rule is needed.
+2. **A requester's claim of unavailability does not count.** Phase 1 cannot verify it, and counting it would let a dishonest requester push a node out of the draw. It stays in the operator's public record.
+3. **Withdrawals from the review role do not count.** They do not belong to a solving contest, and a reviewer that withdraws only delays the calibrated reviews its eligibility needs (§6.3).
+4. **Counted from the ledger.** The registry counts withdrawals when it records them, per node and kind of task (`records["withdrawal"]`), like every other record, and adds them to the paired record in the frozen pool of F's workflows. A pool with no such withdrawal is unchanged, so ledgers written before this amendment replay unchanged.
+
+### 15.3 Why a loss, and not something softer
+
+- **Withdrawing must not be better than answering.** A node that answers and loses gets a lost pair. If a withdrawal counted for less, withdrawing from the tasks it expects to lose would be the better strategy.
+- **It can be worse than answering.** If both answers would have been wrong, answering adds no pair, while withdrawing adds a lost one. That errs against the withdrawing node, which chose to leave.
+- **One rule.** The sign test, its values and the re-admission order stay as adopted (§14.8.2 item 4). Nothing is retuned.
+
+### 15.4 What it does not do
+
+- **It does not catch silence.** A node that simply does not answer is recorded as unavailable by the requester (§13 item 5), which does not count (item 2). So a node can still avoid a task by going silent instead of withdrawing. Closing that needs evidence of liveness that both sides sign, which Phase 1 does not have. The public count per operator shows it, but no rule acts on it.
+- **It does not affect modes other than F.** E's shares and D's reviewer rule are unchanged.
+- **It is not measured.** No Phase 1 run has a withdrawal by an operator: the real-pool runs are replays, where every recorded answer is served. The rule is tested on the protocol, not on behaviour.
+
