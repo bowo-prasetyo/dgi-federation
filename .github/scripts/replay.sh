@@ -14,6 +14,8 @@
 # CONFIG (optional): the config the recording was made with, instead of the one POOL names.
 # BENCHMARKS (optional, default benchmarks): the directory that holds the task sets.
 # ACCEPTANCE (optional, default default): the acceptance policy the workflows register (ADR 0003), e.g. strict.
+# PAIR_CEILING (optional, default false): true also writes the pair ceiling analysis (ADR 0001 §19), learning
+#   rescue from the warm-up recording when one is given.
 # SEALED (optional, default false): true also runs the recording as a hidden calibration set with sealed answers
 #   (commit, run, reveal, score) and checks the scores (ADR 0001 §18; the test in docs/results/sealed-answers.md).
 #   The run fails if the check does.
@@ -23,6 +25,7 @@ set -euo pipefail
 CODE=${CODE:-false}
 SEALED=${SEALED:-false}
 ACCEPTANCE=${ACCEPTANCE:-default}
+PAIR_CEILING=${PAIR_CEILING:-false}
 case "$POOL" in
   5) config=configs/colab-pool.example.toml ;;
   6) config=configs/colab-pool6.example.toml ;;
@@ -31,6 +34,7 @@ esac
 config=${CONFIG:-$config}
 case "$CODE" in true|false) ;; *) echo "CODE must be true or false, got $CODE" >&2; exit 2 ;; esac
 case "$SEALED" in true|false) ;; *) echo "SEALED must be true or false, got $SEALED" >&2; exit 2 ;; esac
+case "$PAIR_CEILING" in true|false) ;; *) echo "PAIR_CEILING must be true or false, got $PAIR_CEILING" >&2; exit 2 ;; esac
 case "$ACCEPTANCE" in default|strict) ;; *) echo "ACCEPTANCE must be default or strict, got $ACCEPTANCE" >&2; exit 2 ;; esac
 
 folder() {  # a recording folder by name under a download directory, after unpacking its zips
@@ -54,6 +58,7 @@ pool_matches "$RECORDING"
 rec=$(folder "$FETCHED" "$RECORDING")
 
 warm=()
+learn=()
 if [ -n "${WARM_UP_SET:-}${WARM_UP_RECORDING:-}" ]; then
   [ -n "${WARM_UP_SET:-}" ] && [ -n "${WARM_UP_RECORDING:-}" ] || {
     echo "WARM_UP_SET and WARM_UP_RECORDING go together" >&2; exit 2; }
@@ -62,6 +67,7 @@ if [ -n "${WARM_UP_SET:-}${WARM_UP_RECORDING:-}" ]; then
   w=$(folder "${WARM_UP_FETCHED:-$FETCHED}" "$WARM_UP_RECORDING")
   echo "warming up on $w ($WARM_UP_SET)"
   warm=(--warm-up-tasks "$bench/$WARM_UP_SET.jsonl" --warm-up-replay "$w")
+  learn=(--learn-tasks "$bench/$WARM_UP_SET.jsonl" --learn-cache "$w")
 fi
 
 mkdir -p "$OUT"
@@ -87,6 +93,11 @@ if [ -n "${CONFIGURATIONS:-}" ]; then
     --configurations "$CONFIGURATIONS" --out "$OUT/experiment" "${warm[@]}"
 fi
 
+if [ "$PAIR_CEILING" = true ]; then
+  # Also in the log, where it can be read without downloading the artifact.
+  dgi pair-ceiling --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/pairs" "${learn[@]}"
+fi
+
 sealed_status=0
 if [ "$SEALED" = true ]; then
   # The whole recording as one hidden calibration set: committed with its answers sealed before any of it runs,
@@ -105,7 +116,7 @@ if [ "$SEALED" = true ]; then
     --out "$OUT/sealed" > /dev/null || sealed_status=$?
 fi
 
-for report in "$OUT/sealed/sealed.md" "$OUT/experiment/experiment.md" "$OUT/eval/report.md" "$OUT/reviews/reviews.md" \
+for report in "$OUT/sealed/sealed.md" "$OUT/pairs/pairs.md" "$OUT/experiment/experiment.md" "$OUT/eval/report.md" "$OUT/reviews/reviews.md" \
     "$OUT/gating/gating.md"; do
   [ -f "$report" ] || continue
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; else cat "$report"; fi

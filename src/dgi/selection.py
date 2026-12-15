@@ -374,6 +374,19 @@ def co_failure_p(pairs: int, a_wrong: int, b_wrong: int, both_wrong: int) -> Fra
                         for k in range(both_wrong, top + 1)), total)
 
 
+def rescue_p(n_d: int, s_d: int, n_rest: int, s_rest: int) -> Fraction:
+    """Exact one-sided test (Fisher's) that partner d rescues a hypothesis node less often than its
+    other partners: over the workflows where the hypothesis node was wrong, d was right ``s_d`` times
+    in ``n_d``, the others ``s_rest`` in ``n_rest``. The probability of ``s_d`` or fewer rescues by d,
+    given the totals. An exact fraction (ADR 0001 §19)."""
+    n, k = n_d + n_rest, s_d + s_rest
+    total = comb(n, n_d)
+    if total == 0:
+        return Fraction(1)
+    return Fraction(sum(comb(k, x) * comb(n - k, n_d - x) for x in range(max(0, n_d - (n - k)), min(s_d, k) + 1)),
+                    total)
+
+
 def correlated(a: dict[str, Any], b: dict[str, Any], requirements: dict[str, Any]) -> bool:
     """Do the two nodes' past answers show errors that coincide beyond chance? A published test,
     not a score: with at least ``min_pairs`` shared workflows, p <= ``max_p_permille``/1000."""

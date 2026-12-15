@@ -43,6 +43,10 @@ on:
         type: choice
         options: ["default", "strict"]
         default: "default"
+      pair_ceiling:
+        description: "Also write the pair ceiling analysis (ADR 0001 §19); learns from the warm-up recording if given"
+        type: boolean
+        default: false
       sealed_answers:
         description: "Also run the recording as a hidden calibration set with sealed answers, and check the scores (ADR 0001 §18)"
         type: boolean
@@ -120,6 +124,7 @@ jobs:
           CODE: ${{ inputs.code_execution }}
           SEALED: ${{ inputs.sealed_answers }}
           ACCEPTANCE: ${{ inputs.acceptance_policy }}
+          PAIR_CEILING: ${{ inputs.pair_ceiling }}
           WARM_UP: ${{ inputs.warm_up }}
           WARM_NOTEBOOK: ${{ inputs.warm_up_notebook }}
           OUT: replay

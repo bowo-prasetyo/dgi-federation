@@ -79,6 +79,7 @@ def test_records_carried_over_replay_the_warm_up_first(recordings):
     ({"CODE": "yes"}, "CODE must be true or false"),
     ({"SEALED": "yes"}, "SEALED must be true or false"),
     ({"ACCEPTANCE": "lenient"}, "ACCEPTANCE must be default or strict"),
+    ({"PAIR_CEILING": "yes"}, "PAIR_CEILING must be true or false"),
     ({"SET": "no-such-set"}, "no task set"),
 ])
 def test_bad_inputs_stop_before_any_replay(recordings, env, message):
@@ -105,3 +106,14 @@ def test_a_strict_replay_registers_the_policy_and_reports_every_policy(recording
     report = json.loads((recordings / "strict" / "eval" / "report.json").read_text())
     assert report["acceptance"]["policy_name"] == "strict" and report["acceptance"]["above_default"] == 0
     assert "## Acceptance (ADR 0003)" in r.stdout
+
+
+def test_the_pair_ceiling_learns_from_the_warm_up_recording(recordings):
+    """ADR 0001 §19: the ceiling analysis, with rescue learned on the warm-up set."""
+    r = _run(recordings, "pairs", PAIR_CEILING="true", WARM_UP_SET="warm", WARM_UP_RECORDING="pool-cache-warm")
+    assert r.returncode == 0, r.stdout + r.stderr
+    result = json.loads((recordings / "pairs" / "pairs" / "pairs.json").read_text())
+    acc = result["accuracy"]
+    assert result["learn_tasks"] == 2 and set(acc) >= {"uniform", "h_rule", "hindsight_best", "oracle"}
+    assert acc["uniform"] <= acc["hindsight_best"] <= acc["oracle"] and acc["best_pair"] <= acc["oracle"]
+    assert "# Pair ceiling" in r.stdout

@@ -201,6 +201,31 @@ def _cmd_gating(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pair_ceiling(args: argparse.Namespace) -> int:
+    """How much choosing the derivation partner could gain (ADR 0001 §19)."""
+    from .eval.pairs import pair_ceiling, render_pair_ceiling
+
+    cfg = load_config(Path(args.config))
+    if bool(args.learn_tasks) != bool(args.learn_cache):
+        print("error: --learn-tasks and --learn-cache go together", file=sys.stderr)
+        return 2
+    try:
+        result = pair_ceiling(cfg, load_tasks(Path(args.tasks)), Path(args.cache),
+                              learn_tasks=load_tasks(Path(args.learn_tasks)) if args.learn_tasks else None,
+                              learn_cache=Path(args.learn_cache) if args.learn_cache else None)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    md = render_pair_ceiling(result)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "pairs.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "pairs.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
 def _cmd_reparse(args: argparse.Namespace) -> int:
     from .replay import reparse
 
@@ -485,6 +510,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", help="audit: write sealed.json and sealed.md here")
     p.add_argument("--supplier-id", help="commit: an identifier for the supplier")
     p.set_defaults(func=_cmd_calibration)
+
+    p = sub.add_parser("pair-ceiling", help="how much choosing the derivation partner could gain, from a recording "
+                                            "(ADR 0001 §19)")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True, help="the task set the recording was made on")
+    p.add_argument("--cache", required=True, help="the recording (dgi record)")
+    p.add_argument("--learn-tasks", help="another task set, to learn rescue from (as records carried over)")
+    p.add_argument("--learn-cache", help="its recording")
+    p.add_argument("--out", help="write pairs.json and pairs.md here")
+    p.set_defaults(func=_cmd_pair_ceiling)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)
