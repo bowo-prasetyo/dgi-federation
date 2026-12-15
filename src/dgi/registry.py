@@ -684,7 +684,7 @@ class LocalRegistry:
                     if counts["withdrawn"]:
                         entry["pairing_records"].setdefault(kind, {"pairs": 0, "won": 0, "lost": 0})[
                             "withdrawn"] = counts["withdrawn"]
-        if requirements["mode"] == "complementary_pairs":
+        if requirements["mode"] in selection.CO_FAILURE_MODES:
             # Configuration G only (ADR 0001 §16): which pairs failed together.
             co = self.state.records.get("co_failure", {})
             for entry in pool:
@@ -1043,7 +1043,7 @@ def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
-               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "acceptance"}
+               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "pair_rescue", "acceptance"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -1085,6 +1085,13 @@ def _check_requirements(req: Any) -> None:
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pc.values())
                            or pc["max_p_permille"] > 1000):
         raise RegistryError("pair_complementarity needs integers min_pairs and max_p_permille (permille: 0..1000)")
+    if (req["mode"] == "rescue_pairs") != ("pair_rescue" in req):
+        raise RegistryError("pair_rescue is required for, and only for, mode 'rescue_pairs'")
+    pr = req.get("pair_rescue")
+    if pr is not None and (not isinstance(pr, dict) or set(pr) != {"min_failures", "max_p_permille"}
+                           or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pr.values())
+                           or pr["max_p_permille"] > 1000):
+        raise RegistryError("pair_rescue needs integers min_failures and max_p_permille (permille: 0..1000)")
     prules = req.get("paired_contributor_eligibility")
     if prules is not None and (not isinstance(prules, dict)
                                or set(prules) != {"min_discordant", "max_p_permille", "min_operators"}

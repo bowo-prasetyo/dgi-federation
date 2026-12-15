@@ -41,10 +41,10 @@ from .harness import baseline_arms
 from .metrics import Scorer, error_correlation, paired_comparison
 
 CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligible", "E": "eligible_contributors",
-                  "F": "paired_contributors", "G": "complementary_pairs"}
+                  "F": "paired_contributors", "G": "complementary_pairs", "H": "rescue_pairs"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
-            "contributor_readmitted", "reproduced", "agreed", "agreed_wrong",
+            "contributor_readmitted", "pair_preference_active", "reproduced", "agreed", "agreed_wrong",
             "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -86,7 +86,9 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
                      "contributor_pool_short": selection.C_CONTRIBUTOR_POOL in
                      r.record.get("role_assignment", {}).get("weakened", []) + r.record.get("unmet", []),
                      "contributor_readmitted": bool((fed.registry.workflow(r.workflow_id).assignment or {})
-                                                    .get("readmitted"))})
+                                                    .get("readmitted")),
+                     "pair_preference_active": _pair_preference_active(fed.registry.workflow(r.workflow_id).assignment,
+                                                                       r.roles)})
     fed.registry.verify_log()
 
     ran = [x for x in rows if x["ran"] and x["hypothesis_correct"] is not None]
@@ -99,6 +101,7 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "insufficient": sum(1 for x in rows if not x["ran"]),
         "contributor_pool_short": sum(1 for x in rows if x["contributor_pool_short"]),
         "contributor_readmitted": sum(1 for x in rows if x["contributor_readmitted"]),
+        "pair_preference_active": sum(1 for x in rows if x["pair_preference_active"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
         # Accepted on agreement alone, where the task has no check (ADR 0002 Part B). Also counted in
         # accuracy and wrong_accepted; shown apart because no check stands behind them.
@@ -115,6 +118,16 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
     }
     return {"label": label, "measures": measures, "rows": rows,
             "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash}}
+
+
+def _pair_preference_active(assignment: dict[str, Any] | None, roles: dict[str, str] | None) -> bool:
+    """Did G's or H's test set aside at least one partner of this workflow's hypothesis node?"""
+    if not assignment or not roles or "hypothesis" not in roles:
+        return False
+    h = roles["hypothesis"]
+    if any(p.startswith(f"{h}>") for p in assignment.get("poor_rescuers", [])):
+        return True
+    return any(h in p.split("|") for p in assignment.get("correlated_pairs", []))
 
 
 def _spread(values: list[float | int | None]) -> dict[str, Any]:
@@ -239,7 +252,7 @@ def _against(runs: list[dict[str, Any]], baseline: list[bool | None]) -> dict[st
     }
 
 
-PAIRS = (("B", "C"), ("C", "D"), ("D", "E"), ("D", "F"), ("E", "F"), ("F", "G"))
+PAIRS = (("B", "C"), ("C", "D"), ("D", "E"), ("D", "F"), ("E", "F"), ("F", "G"), ("F", "H"))
 HIGHER_IS_BETTER = {"accuracy": True, "wrong_accepted": False, "reproduced": True, "rescue_rate": True,
                     "reviewer_recall": True, "reviewer_false_rejections": False, "independent_pairs": True}
 
@@ -333,7 +346,8 @@ _LABELS = {
     "abstained": "Abstained",
     "insufficient": "Insufficient participants",
     "contributor_pool_short": "Too few eligible solvers (contributor threshold not applied)",
-    "contributor_readmitted": "Excluded solvers re-admitted to keep the minimum pool (F, G)",
+    "contributor_readmitted": "Excluded solvers re-admitted to keep the minimum pool (F, G, H)",
+    "pair_preference_active": "Workflows where the pair test set aside a partner of the drawn hypothesis node (G, H)",
     "reproduced": "Reproduced",
     "agreed": "Agreed (no check; accepted on independent agreement)",
     "agreed_wrong": "Agreed but wrong",

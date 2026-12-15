@@ -454,7 +454,7 @@ A new federation, or a new kind of task, starts with empty records. F then works
 
 #### 14.8.6 Open questions
 
-1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Tried in §16** as configuration G, which avoids pairs whose errors coincide; it made no difference on the replay and is not adopted. Preferring pairs that rescue each other without a ranking is still open.
+1. **Pair complementarity** (§14.6, item 1). A is still ahead, and it pairs a strong solver with a model that often rescues it. Whether the draw can prefer such pairs without a fixed assignment or a ranking is the next question. **Tried in §16** as configuration G, which avoids pairs whose errors coincide; it made no difference on the replay and is not adopted. Preferring pairs that rescue each other without a ranking is **proposed in §19** as configuration H, after a ceiling analysis that expects little gain on this pool.
 2. **A hidden calibration set** (§14.8.3, item 3), and how a federation proves that its calibration tasks were unseen. **Proposed in §17:** commit before running, reveal after.
 3. **Lineage and reproduction.** A pool whose nodes all declare their lineage fully would show how much of the independence cost (§14.8.2, item 3) belongs to F itself. **Declarations done (2026-12-14):** every node of the pool configs now declares its lineage from its model card (`lineage_source`), so all 10 pairs of the five-model pool can be established as independent. The rule: *declared* means the card names the base model and its maker. Training on other models' outputs is recorded in `synthetic_data`; a named teacher (`synthetic_teachers`) counts as ancestry, and an unnamed one is a diversity warning only. Phi-4-mini had been *partial* because its card mentions synthetic data without naming its source, but the Llama 3.1, Granite 3.3 and OLMo 2 cards say the same, and only the Qwen2.5 and Gemma 3 cards do not mention it, so the old line was not applied consistently. With every pair of the pool independent, F's own independence cost on it is zero by construction. A replay of math-confirm2 with records carried over confirmed it: 201 of 201 pairs independent in every seed of every configuration, and F's reproduced count rose from 25.8 to 52.4 per seed ([results](../results/f-independence-cost.md#results)). The independence cost accepted in §14.8.2 item 3 came from phi4-mini's old label, not from F.
 4. **Withdrawals and pairing records:** whether a withdrawal from a workflow should count as a loss for the purposes of §14.7.2. **Decided in §15:** an operator's own withdrawal from a solving role does.
@@ -571,3 +571,58 @@ Phase 1 commands: `dgi calibration commit --sealed`, `dgi run`, `dgi calibration
 - **Not shown:** that the reference answers are right. A supplier who seals a wrong answer harms every node that answered rightly. Several suppliers, and records kept per kind of task, limit what one can do, but a supplier's answers are trusted, not checked. The same holds for leaks outside the ledger (§17.3).
 - **Answers held off the ledger.** Scoring needs the answers themselves, which live in the artifact store; the ledger holds only their hashes. If no one keeps them, a workflow cannot be scored. The score itself puts them in the ledger.
 - **Timing.** The records grow at the score, after the reveal, not when the tasks ran, so a set calibrates the workflows registered after it.
+
+## 19. Amendment 6: derivation partners that rescue (configuration H)
+
+- **Status:** **Proposed** (2026-12-15). Built. Its test is fixed in [rescue-pairs.md](../results/rescue-pairs.md) and not run. The ceiling analysis below was run first, and it tempers what H can be expected to gain on this pool.
+
+### 19.1 Context
+
+§16 tried to approach A's advantage by avoiding pairs whose errors coincide (G), and G matched F. Avoiding correlated errors is not the same as seeking rescue. A pair can have uncorrelated errors and still rarely produce a right answer, because a weak partner is wrong most of the time anyway. Two nodes can also share most of their mistakes and still rescue each other where it matters. What the final answer depends on, on a task with a complete check, is **rescue**: when the hypothesis node is wrong, the derivation node is right, the workflow is refuted, and the derivation's answer, which passed the check, is accepted. G's test corrected for each node's own error rate, so it could not see this. It was also symmetric, while rescue is not: d can rescue h without h rescuing d.
+
+### 19.2 Decision
+
+Configuration H (mode `rescue_pairs`) is F plus one **preference** for the derivation role:
+
+1. **No new records.** G's co-failure records (§16.2 item 1) already hold, for each ordered pair (h, d) and kind of task, how often h was wrong (`self_wrong`) and how often both were (`both_wrong`). d rescued h in `self_wrong − both_wrong` of h's failures.
+2. **A poor rescuer only on evidence.** Partner d is a *poor rescuer* of h when, with at least `min_failures` of h's failures alongside d, the one-sided exact test (Fisher's) shows d rescued h less often than h's other partners did together: p ≤ `max_p_permille`/1000 (`dgi.selection.rescue_p`, `poor_rescuer`). Rescue is read in h's direction only.
+3. **A preference, never a requirement, and not a ranking.** The hypothesis node is drawn as in F. The draw then looks for a derivation node that is independent of it and not a poor rescuer of it, and among those every partner has the same chance. No partner is chosen for being the best rescuer. If the pool has none, the rescue preference is dropped first, then independence, as in G. Dropping it is not a weakening.
+4. **Recorded.** H's role assignments list the ordered pairs the test showed to be poor rescuers at that point (`poor_rescuers`, as `h>d`), so anyone can recompute the draw. Pools of other modes do not carry the co-failure records, so their ledgers are unchanged.
+5. **Only where rescue means something.** On a task without a check, two answers that disagree are `disputed` and nothing is accepted, so rescue gives no answer there. H is for kinds of task with a complete check, and for no-check tasks calibrated with sealed answers (§18), whose scores feed the same records.
+
+**Values,** set before any run of H and not tuned to any result: `min_failures = 5`, `max_p_permille = 50` (a one-sided 5% test). The floor is lower than G's 20 shared workflows on purpose. Each ordered pair gains a record only when the two are drawn together and h is wrong, so 5 failures are about what a 201-task warm-up gives a pair. The exact test already accounts for the small numbers.
+
+### 19.3 The ceiling, measured first
+
+Before H was run, `dgi pair-ceiling` scored every ordered pair of the five-model pool on every task of math-confirm2 (201 tasks). It learned rescue from the math-confirm recording, as records carried over would (GitHub Actions *Replay a recording* runs 13 and 14, on the branch, CPU only). A pair is right on a task when its hypothesis or its derivation is right. Except for the fixed and best pairs, the hypothesis node is uniform, so the rows differ only in how the derivation partner is chosen:
+
+| Choice | Accuracy |
+|---|---|
+| Derivation uniform among the other nodes | 48.1% |
+| H's rule (learned on math-confirm) | 53.1% |
+| The hypothesis node's best rescuer (learned on math-confirm; ranks partners) | 58.2% |
+| The hypothesis node's best rescuer on these tasks (hindsight) | 58.2% |
+| The hypothesis node's best rescuer per category of task (learned on math-confirm) | 56.0% |
+| The hypothesis node's best rescuer per category of task, on these tasks (hindsight) | 59.5% |
+| The fixed pair, A (qwen2.5:7b → gemma3:4b) | 59.2% |
+| The best single pair in hindsight (phi4-mini → qwen2.5:7b) | 59.7% |
+| Any node right (no choice of pair does better) | 63.7% |
+
+For comparison, F's measured accuracy on the same tasks with records carried over is 54.6% ([results](../results/f-independence-cost.md#results)). F draws both solving roles from the stronger nodes, which these rows do not.
+
+What it shows:
+
+- **On this pool, rescue is mostly strength.** For every hypothesis node, the best rescuer is the strongest node, qwen2.5:7b (it rescued 33% to 46% of the other nodes' failures). The weakest, granite3.3:2b, is the worst (3% to 9%). Only qwen2.5:7b's own failures go to another partner (phi4-mini, 12%). Choosing the best rescuer is almost the same as choosing the strongest partner, and F already prefers the stronger solvers.
+- **A's advantage is mostly its hypothesis node.** A fixes the strongest node, qwen2.5:7b (54.2% alone), as the hypothesis, and its partner rescued only 10 of qwen2.5:7b's 92 failures. The best a choice of partner can do with a random hypothesis node is 58.2%, below A.
+- **No complementarity by category of task shows up.** Choosing each hypothesis node's partner separately for each of the eight categories of maths task, learned on math-confirm, gives 56.0% on math-confirm2: *less* than choosing it once (58.2%). In hindsight it gives 59.5%, a small in-sample gain that does not carry over to new tasks. On this pool, pairs that are complementary only on certain kinds of task, if they exist, are not visible in 200-task recordings.
+- **H's rule recovers half the gap from uniform to the ceiling** (48.1% → 53.1%, ceiling 58.2%), mostly by setting aside the weakest partners, which F's eligibility also sets aside. So **H is expected to change little against F on this pool.** It is tested because the test costs only a CPU replay, because the expectation itself is worth checking, and because a pool whose nodes differ in kind rather than only in strength could behave differently.
+
+### 19.4 What it does not do
+
+- **It does not rank pairs or pick A's pair.** It only sets aside, on evidence, a partner that rescues a given hypothesis node worse than its other partners do.
+- **It does not change F's eligibility rule,** its values, or the review.
+- **It does not look within a kind of task.** Records are per kind of task (maths, code, general). Finer categories are not part of what the protocol sees, and adding them would split sparse records and let a node aim at a category.
+
+### 19.5 The test
+
+Fixed before any run, in [rescue-pairs.md](../results/rescue-pairs.md): an exploratory CPU replay on math-confirm2 with records carried over, F against H, as G's stage 1. Only if it suggests H is worth it, a confirmation on new tasks under the criteria F met (§14.7.5), with H in F's place and F in D's.

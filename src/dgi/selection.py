@@ -47,12 +47,13 @@ RANDOMNESS_SOURCE = "local-standin-beacon"
 INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
 MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors",
-         "complementary_pairs")
+         "complementary_pairs", "rescue_pairs")
 ELIGIBLE_MODES = ("eligible", "eligible_contributors", "paired_contributors",
-                  "complementary_pairs")  # modes with reviewer eligibility
+                  "complementary_pairs", "rescue_pairs")  # modes with reviewer eligibility
 CONTRIBUTOR_MODES = ("eligible_contributors", "paired_contributors",
-                     "complementary_pairs")  # modes with contributor eligibility
-PAIRED_MODES = ("paired_contributors", "complementary_pairs")  # modes with F's paired contributor rule
+                     "complementary_pairs", "rescue_pairs")  # modes with contributor eligibility
+PAIRED_MODES = ("paired_contributors", "complementary_pairs", "rescue_pairs")  # modes with F's paired contributor rule
+CO_FAILURE_MODES = ("complementary_pairs", "rescue_pairs")  # pools carry the co-failure records
 INDEPENDENCE_LEVELS = ("default", "strict")
 POLICIES = ("wait", "run_weaker", "cancel")
 TASK_KINDS = ("math", "code", "general")
@@ -72,6 +73,8 @@ C_REVIEWER_ELIGIBLE = "reviewer_eligible"
 C_CONTRIBUTOR_ELIGIBLE = "contributor_eligible"
 # Configuration G (ADR 0001 §16): a preference, never a requirement.
 C_PAIR_UNCORRELATED = "derivation_errors_not_correlated_with_hypothesis"
+# Configuration H (ADR 0001 §19): a preference, never a requirement.
+C_PAIR_RESCUES = "derivation_not_shown_to_rescue_hypothesis_worse"
 # Not a constraint on an assignment but on the pool: fewer than the minimum number of
 # operators have a node eligible to solve (ADR 0001 §14.2, item 3).
 C_CONTRIBUTOR_POOL = "contributor_pool"
@@ -116,6 +119,8 @@ class SelectionConfig:
     contributor_paired_max_p_permille: int = 50
     pair_min_pairs: int = 20
     pair_max_p_permille: int = 50
+    rescue_min_failures: int = 5  # fixed before any run of H (ADR 0001 §19.2)
+    rescue_max_p_permille: int = 50
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
     acceptance: str = "default"  # the acceptance policy, by name (ADR 0003, dgi.acceptance.POLICIES)
 
@@ -155,6 +160,9 @@ class SelectionConfig:
         if self.mode == "complementary_pairs":
             req["pair_complementarity"] = {"min_pairs": self.pair_min_pairs,
                                            "max_p_permille": self.pair_max_p_permille}
+        if self.mode == "rescue_pairs":
+            req["pair_rescue"] = {"min_failures": self.rescue_min_failures,
+                                  "max_p_permille": self.rescue_max_p_permille}
         if self.acceptance != "default":
             # The rules themselves go in the ledger, not only a name. The default is left out,
             # so registrations (and their hashes) written before ADR 0003 are unchanged.
@@ -194,6 +202,8 @@ def preferences_for(requirements: dict[str, Any]) -> list[str]:
         prefs.append(C_DER_INDEPENDENT)
     if requirements["mode"] == "complementary_pairs":
         prefs.append(C_PAIR_UNCORRELATED)  # dropped first if the pool cannot meet both
+    if requirements["mode"] == "rescue_pairs":
+        prefs.append(C_PAIR_RESCUES)  # dropped first if the pool cannot meet both
     return prefs
 
 
@@ -374,6 +384,47 @@ def co_failure_p(pairs: int, a_wrong: int, b_wrong: int, both_wrong: int) -> Fra
                         for k in range(both_wrong, top + 1)), total)
 
 
+def rescue_p(n_d: int, s_d: int, n_rest: int, s_rest: int) -> Fraction:
+    """Exact one-sided test (Fisher's) that partner d rescues a hypothesis node less often than its
+    other partners: over the workflows where the hypothesis node was wrong, d was right ``s_d`` times
+    in ``n_d``, the others ``s_rest`` in ``n_rest``. The probability of ``s_d`` or fewer rescues by d,
+    given the totals. An exact fraction (ADR 0001 §19)."""
+    n, k = n_d + n_rest, s_d + s_rest
+    total = comb(n, n_d)
+    if total == 0:
+        return Fraction(1)
+    return Fraction(sum(comb(k, x) * comb(n - k, n_d - x) for x in range(max(0, n_d - (n - k)), min(s_d, k) + 1)),
+                    total)
+
+
+def poor_rescuer(h: dict[str, Any], d: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    """Configuration H (ADR 0001 §19): do the records show that ``d`` rescues ``h`` less often than
+    ``h``'s other partners do? Read from ``h``'s co-failure records: over the workflows where the two
+    solved together and ``h`` was wrong, how often ``d`` was right. A published test, not a score:
+    with at least ``min_failures`` such workflows, p <= ``max_p_permille``/1000."""
+    rules, kind = requirements["pair_rescue"], requirements["task_kind"]
+    recs = h.get("co_failure_records", {})
+
+    def counts(node_id: str) -> tuple[int, int]:
+        rec = recs.get(node_id, {}).get(kind, {})
+        wrong = rec.get("self_wrong", 0)
+        return wrong, wrong - rec.get("both_wrong", 0)
+
+    n_d, s_d = counts(d["node_id"])
+    if n_d < rules["min_failures"]:
+        return False
+    rest = [counts(other) for other in recs if other != d["node_id"]]
+    n_rest, s_rest = sum(x[0] for x in rest), sum(x[1] for x in rest)
+    return rescue_p(n_d, s_d, n_rest, s_rest) * 1000 <= rules["max_p_permille"]
+
+
+def poor_rescuers(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> list[str]:
+    """Every ordered pair of the pool the test shows to rescue poorly, as ``h>d``: recorded with the draw."""
+    ids = sorted(pool, key=lambda e: e["node_id"])
+    return [f"{h['node_id']}>{d['node_id']}" for h in ids for d in ids
+            if h is not d and poor_rescuer(h, d, requirements)]
+
+
 def correlated(a: dict[str, Any], b: dict[str, Any], requirements: dict[str, Any]) -> bool:
     """Do the two nodes' past answers show errors that coincide beyond chance? A published test,
     not a score: with at least ``min_pairs`` shared workflows, p <= ``max_p_permille``/1000."""
@@ -417,6 +468,8 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
             bad = r is not None and not reviewer_eligible(r, requirements)
         elif c == C_PAIR_UNCORRELATED:
             bad = h is not None and d is not None and correlated(h, d, requirements)
+        elif c == C_PAIR_RESCUES:
+            bad = h is not None and d is not None and poor_rescuer(h, d, requirements)
         elif c == C_CONTRIBUTOR_ELIGIBLE:
             if requirements["mode"] in PAIRED_MODES:
                 # Set by _annotate: paired eligibility depends on the whole pool.
@@ -512,6 +565,8 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
         result["readmitted"] = readmitted
     if requirements["mode"] == "complementary_pairs":
         result["correlated_pairs"] = correlated_pairs(pool, requirements)
+    if requirements["mode"] == "rescue_pairs":
+        result["poor_rescuers"] = poor_rescuers(pool, requirements)
     by_id = {e["node_id"]: e for e in pool}
 
     if requirements["mode"] == "fixed":
