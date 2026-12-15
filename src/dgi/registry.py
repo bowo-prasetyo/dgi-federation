@@ -859,11 +859,14 @@ class LocalRegistry:
                 raise RegistryError(f"the {role} answer is not a JSON object") from e
             score[role] = calibration.score_answer(task, answer)
         verdict = first["record"]["review"]["verdict"]
+        checks = {c["subject"]: c for c in first["record"]["objective_checks"]}
+        settled = {role: records.definitive(checks[role]) for role in ("hypothesis", "derivation")}
 
         def commit() -> None:
             wf.sealed_score = score
             records.apply_sealed_score(self.state.records, task_kind=wf.requirements["task_kind"], holders=holders,
-                                       verdict=verdict, hyp=score["hypothesis"], der=score["derivation"])
+                                       verdict=verdict, hyp=score["hypothesis"], der=score["derivation"],
+                                       settled=settled)
         return commit
 
     def _validate_beacon(self, payload: dict[str, Any]):

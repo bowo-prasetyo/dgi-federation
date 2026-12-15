@@ -107,25 +107,30 @@ SEALED_CONTRIBUTION_FIELDS = ("sealed_right", "sealed_wrong")
 
 
 def apply_sealed_score(records: dict[str, Any], *, task_kind: str, holders: dict[str, str], verdict: str,
-                       hyp: bool | None, der: bool | None) -> None:
+                       hyp: bool | None, der: bool | None, settled: dict[str, bool | None] | None = None) -> None:
     """Count a workflow on a task without a check, scored against its sealed answer (ADR 0001 §18).
 
-    Its synthesis already counted the review and both contributions, with no definitive
-    result. This adds only what a definitive result adds: the review's calibration, each
-    answer right or wrong, and the pairing and co-failure records, exactly as a complete
-    check would have.
+    ``settled`` is what the synthesis already settled per role (:func:`definitive` of its
+    check: on a task without a check, only a missing answer, which fails). The synthesis
+    counted those, and the base counts of the review and both contributions. The sealed
+    score settles only the rest: the review's calibration, if the hypothesis was not
+    settled; each unsettled answer right or wrong; and the pair and co-failure records,
+    from both together, exactly as a complete check would have counted them.
     """
-    if hyp is not None:
+    settled = settled or {}
+    s_hyp, s_der = settled.get("hypothesis"), settled.get("derivation")
+    if s_hyp is None and hyp is not None:
         _bump(records.setdefault("review", {}), (holders["review"], task_kind), REVIEW_FIELDS,
               review_updates({"outcome": "passed" if hyp else "failed", "complete": True}, verdict)[1:])
-    for role, right in (("hypothesis", hyp), ("derivation", der)):
-        if right is not None:
+    for role, right, already in (("hypothesis", hyp, s_hyp), ("derivation", der, s_der)):
+        if already is None and right is not None:
             _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS, [])
             counters = records["contribution"][holders[role]][role][task_kind]
             for f in SEALED_CONTRIBUTION_FIELDS:
                 counters.setdefault(f, 0)
             counters["sealed_right" if right else "sealed_wrong"] += 1
-    _apply_pair(records, task_kind, holders, hyp, der)
+    if s_hyp is None or s_der is None:  # both settled: the synthesis already counted the pair
+        _apply_pair(records, task_kind, holders, hyp if s_hyp is None else s_hyp, der if s_der is None else s_der)
 
 
 def _apply_pair(records: dict[str, Any], task_kind: str, holders: dict[str, str], hyp: bool | None,

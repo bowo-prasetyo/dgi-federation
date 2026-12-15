@@ -179,3 +179,41 @@ def test_the_cli_commits_sealed_runs_reveals_and_scores(tmp_path):
     assert r.returncode == 0 and "scored 3 workflows" in r.stdout, r.stderr
     r = dgi("verify-ledger", "--state-dir", str(state), "--network-id", network)
     assert r.returncode == 0 and "3 scored on sealed answers" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_missing_answer_is_settled_by_the_synthesis_and_its_pair_still_counts():
+    """A missing answer fails even on a task without a check, so the synthesis has already counted
+    it: the review's calibration and the failed contribution. The sealed score must not count those
+    again, and must count the pair, as a complete check would (found by the first real runs,
+    docs/results/sealed-answers.md)."""
+    from dgi.providers import ProviderError
+    from dgi.records import definitive
+
+    cal = load_tasks(NOCHECK)[:12]
+    fed = build_federation(load_config(CONFIG), cal)
+    silent = fed.nodes["node-a"].provider
+
+    def no_answer(task, *, sample=0):
+        raise ProviderError("simulated outage")
+    silent.solve = no_answer
+
+    secret, key = _commit(fed.registry, cal)
+    results = [fed.workflow.run(t) for t in cal]
+    _reveal(fed.registry, secret, key)
+    _score_all(fed, results)
+
+    cases = []
+    for r in results:
+        wf = fed.registry.workflow(r.workflow_id)
+        checks = {c["subject"]: c for c in wf.syntheses[0]["record"]["objective_checks"]}
+        if definitive(checks["hypothesis"]) is False and wf.sealed_score["derivation"] is not None:
+            cases.append(wf)
+    assert cases, "node-a should hold the hypothesis role in some of these workflows"
+    for wf in cases:
+        assert wf.sealed_score["hypothesis"] is None  # no answer: the sealed score leaves it to the synthesis
+    result = calibration.audit(fed.registry, fed.store, cal, "cal-1")
+    assert result["passed"], result
+    assert result["totals"]["settled_by_synthesis"] >= len(cases)
+    der = fed.registry.workflow(cases[0].workflow_id).syntheses[0]["inputs"]["derivation"]["checkpoint_id"]
+    der_node = fed.registry.state.checkpoints[der]["participants"][0]["node_id"]
+    assert fed.registry.state.records["pairing"][der_node]["general"]["pairs"] >= 1
