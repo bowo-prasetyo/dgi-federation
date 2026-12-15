@@ -549,7 +549,7 @@ The main use of a hidden set, in §6.2, is to calibrate where there is no object
 
 ## 18. Amendment 5: sealed answers, for tasks without a check
 
-- **Status:** Proposed (2026-12-15). Answers §17.4. Built; nothing has been recorded with it yet.
+- **Status:** Proposed (2026-12-15). Answers §17.4. Built and tested on the mock pool. The test on the real six-model recordings, which decides whether it is ready to accept, is fixed in [sealed-answers.md](../results/sealed-answers.md).
 
 ### 18.1 Context
 

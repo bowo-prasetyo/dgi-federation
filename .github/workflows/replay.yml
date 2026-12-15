@@ -3,7 +3,9 @@ name: Replay a recording
 # Replays a recording made on Kaggle (`dgi record`) on a CPU, with no GPU and no notebook to set up, and writes
 # the reports: the evaluation, the review scores, the gating comparison and, if asked, the experiment.
 # With code_execution on, code tasks recorded with `dgi record --code-tasks` are checked here, in the bubblewrap
-# sandbox, which Kaggle cannot run. See docs/kaggle/real-pool-experiment.md, "Replaying on GitHub Actions".
+# sandbox, which Kaggle cannot run. With sealed_answers on, the recording also runs as a hidden calibration set
+# whose answers are sealed, and the scores are checked (ADR 0001 §18). See docs/kaggle/real-pool-experiment.md,
+# "Replaying on GitHub Actions".
 
 on:
   workflow_dispatch:
@@ -34,6 +36,10 @@ on:
         default: ""
       code_execution:
         description: "Run model-written code, in the sandbox (for code tasks recorded with --code-tasks)"
+        type: boolean
+        default: false
+      sealed_answers:
+        description: "Also run the recording as a hidden calibration set with sealed answers, and check the scores (ADR 0001 §18)"
         type: boolean
         default: false
       warm_up_notebook:
@@ -107,6 +113,7 @@ jobs:
           POOL: ${{ inputs.pool }}
           CONFIGURATIONS: ${{ inputs.configurations }}
           CODE: ${{ inputs.code_execution }}
+          SEALED: ${{ inputs.sealed_answers }}
           WARM_UP: ${{ inputs.warm_up }}
           WARM_NOTEBOOK: ${{ inputs.warm_up_notebook }}
           OUT: replay

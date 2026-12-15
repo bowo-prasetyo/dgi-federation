@@ -34,8 +34,12 @@ def recordings(tmp_path_factory):
              if line.strip() and not line.startswith("//")]
     _set(bench, "measured", lines[:2])
     _set(bench, "warm", lines[2:4])
+    nocheck = [line for line in (ROOT / "benchmarks" / "nocheck-confirm.jsonl").read_text().splitlines()
+               if line.strip() and not line.startswith("//")]
+    _set(bench, "nocheck", nocheck[:4])
     cfg = load_config(MOCK)
-    for name, folder in (("measured", "pool-cache-measured"), ("warm", "pool-cache-warm")):
+    for name, folder in (("measured", "pool-cache-measured"), ("warm", "pool-cache-warm"),
+                         ("nocheck", "pool-cache-nocheck")):
         record(cfg, load_tasks(bench / f"{name}.jsonl"), tmp / "fetched" / folder)
     return tmp
 
@@ -71,8 +75,21 @@ def test_records_carried_over_replay_the_warm_up_first(recordings):
     ({"POOL": "6"}, "does not match POOL=6"),
     ({"RECORDING": "../elsewhere"}, "must be a folder name"),
     ({"CODE": "yes"}, "CODE must be true or false"),
+    ({"SEALED": "yes"}, "SEALED must be true or false"),
     ({"SET": "no-such-set"}, "no task set"),
 ])
 def test_bad_inputs_stop_before_any_replay(recordings, env, message):
     r = _run(recordings, "bad", **env)
     assert r.returncode != 0 and message in r.stderr
+
+
+def test_a_sealed_replay_scores_the_set_and_checks_it(recordings):
+    """ADR 0001 §18 on a recording: commit sealed, run, reveal, score, audit (docs/results/sealed-answers.md)."""
+    r = _run(recordings, "sealed", RECORDING="pool-cache-nocheck", SET="nocheck", SEALED="true")
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = recordings / "sealed" / "sealed"
+    result = json.loads((out / "sealed.json").read_text())
+    assert result["passed"] and result["totals"]["scored"] == 4
+    assert "scored 0 workflows" in r.stdout  # nothing before the reveal
+    assert "**PASSED**" in r.stdout
+    assert not list(out.rglob("calibration.json*"))  # the secret is not among the reports
