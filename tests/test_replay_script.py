@@ -47,8 +47,10 @@ def recordings(tmp_path_factory):
 def _run(tmp: Path, out: str, **env) -> subprocess.CompletedProcess:
     base = {"FETCHED": str(tmp / "fetched"), "RECORDING": "pool-cache-measured", "SET": "measured", "POOL": "5",
             "OUT": str(tmp / out), "BENCHMARKS": str(tmp / "benchmarks"), "SEEDS": "2", "CONFIG": str(MOCK)}
+    # Reports go to stdout, as on any machine, not to a GitHub job summary when the tests run in CI.
+    outer = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
     return subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, capture_output=True, text=True,
-                          env={**os.environ, **base, **env}, check=False)
+                          env={**outer, **base, **env}, check=False)
 
 
 def test_a_maths_replay_writes_every_report_without_the_sandbox(recordings):
