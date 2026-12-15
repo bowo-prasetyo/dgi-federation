@@ -117,6 +117,7 @@ class SelectionConfig:
     pair_min_pairs: int = 20
     pair_max_p_permille: int = 50
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
+    acceptance: str = "default"  # the acceptance policy, by name (ADR 0003, dgi.acceptance.POLICIES)
 
     def __post_init__(self) -> None:
         for name, value, options in (("mode", self.mode, MODES), ("independence", self.independence,
@@ -124,6 +125,9 @@ class SelectionConfig:
                                      ("insufficient_policy", self.insufficient_policy, POLICIES)):
             if value not in options:
                 raise ValueError(f"selection.{name} must be one of {options}, not {value!r}")
+        from . import acceptance
+
+        acceptance.named(self.acceptance)  # raises on an unknown policy
         if self.mode == "fixed" and set(self.fixed_roles) != set(ROLES):
             raise ValueError("selection mode 'fixed' needs one node per role "
                              "(nodes with role = hypothesis, review and derivation/synthesis)")
@@ -151,6 +155,12 @@ class SelectionConfig:
         if self.mode == "complementary_pairs":
             req["pair_complementarity"] = {"min_pairs": self.pair_min_pairs,
                                            "max_p_permille": self.pair_max_p_permille}
+        if self.acceptance != "default":
+            # The rules themselves go in the ledger, not only a name. The default is left out,
+            # so registrations (and their hashes) written before ADR 0003 are unchanged.
+            from . import acceptance
+
+            req["acceptance"] = acceptance.named(self.acceptance)
         return req
 
 

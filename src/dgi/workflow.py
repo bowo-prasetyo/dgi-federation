@@ -37,7 +37,9 @@ artifacts (:func:`reproduce_synthesis`). The central rules:
 * a role assignment that had to be weakened (``run_weaker``) caps the status:
   never "reproduced", never "agreed" (ADR 0001 §4.5);
 * a reviewer that rejects an answer equivalent to its own answer contradicts
-  itself: that rejection is recorded as "unclear" (:func:`effective_review`).
+  itself: that rejection is recorded as "unclear" (:func:`effective_review`);
+* the status is the evidence and names a *candidate* answer; the workflow's
+  acceptance policy decides whether it is accepted (ADR 0003, :mod:`dgi.acceptance`).
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import diversity, schemas, selection
+from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
 from .canonical import hash_value
 from .keys import KeyPair
@@ -113,7 +115,8 @@ def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str 
 def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, Any], review: dict[str, Any],
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
                derivation_independence: dict[str, Any], expected_models: dict[str, str],
-               role_assignment: dict[str, Any] | None = None) -> dict[str, Any]:
+               role_assignment: dict[str, Any] | None = None,
+               acceptance_policy: dict[str, str] | None = None) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
     ``derivation_independence`` is :func:`dgi.diversity.independence` for the
@@ -133,6 +136,10 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     keeps the Phase 1 rule: ``inconclusive`` if the answers agree (or cannot
     be compared), ``disputed`` if they differ. Tasks with a check are not
     affected: there the review never changes the status (ADR 0002 Part A).
+
+    The status names a *candidate* answer where the evidence allows one; whether it
+    is accepted is decided by ``acceptance_policy`` (ADR 0003, :mod:`dgi.acceptance`;
+    the default is the Phase 1 behaviour) and recorded in ``acceptance``.
     """
     h, d = hypothesis.get("answer"), derivation.get("answer")
     agrees = answers_equivalent(task, h, d)
@@ -164,7 +171,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         status = "refuted"
         if der_check.outcome == "passed":
             accepted, accepted_from = d, "derivation"
-            limitations.append("accepted answer comes from the independent derivation; it was not adversarially reviewed")
+            limitations.append("the candidate answer comes from the independent derivation; it was not adversarially "
+                               "reviewed")
     elif (hyp_check.outcome == der_check.outcome == "not_applicable" and agrees is True
           and derivation_independence["established"] and not weakened):
         # No objective check exists for this task, and an independent derivation reproduced the answer
@@ -177,8 +185,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         else:
             status = "agreed"
             accepted, accepted_from = h, "hypothesis"
-            limitations.append("no objective check: the answer is accepted because an independent derivation "
-                               "reproduced it, and model agreement is not verification")
+            limitations.append("no objective check: the candidate answer rests on an independent derivation "
+                               "reproducing it, and model agreement is not verification")
     else:
         # No objective check was possible (or it could not decide). Agreement is recorded but is not
         # evidence of truth, and accepts nothing here.
@@ -224,15 +232,23 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
             limitations.append(f"'{status}' relies on operator independence that is declared, not attested "
                                "(ADR 0001 §7)")
 
+    checks = [
+        {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
+        {"subject": "derivation", **der_check.to_dict(), "complete": der_check.complete},
+    ]
+    decision = acceptance.entry(acceptance.DEFAULT if acceptance_policy is None else acceptance_policy,
+                                status=status, candidate=accepted, candidate_from=accepted_from,
+                                checks={c["subject"]: c for c in checks}, verdict=verdict)
+    if accepted is not None and not decision["accepted"]:
+        limitations.append(f"the candidate answer is not accepted under the workflow's acceptance policy: "
+                           f"{decision['reason']} (ADR 0003)")
     record = {
         "task_id": task.task_id,
         "status": status,
-        "accepted_answer": accepted,
-        "accepted_from": accepted_from,
-        "objective_checks": [
-            {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
-            {"subject": "derivation", **der_check.to_dict(), "complete": der_check.complete},
-        ],
+        "accepted_answer": accepted if decision["accepted"] else None,
+        "accepted_from": accepted_from if decision["accepted"] else None,
+        "acceptance": decision,
+        "objective_checks": checks,
         "review": {"verdict": verdict, "concerns": list(review.get("concerns", [])),
                    "model_verdict": eff["model_verdict"], "rule": eff["rule"]},
         "derivation_agrees": agrees,
@@ -297,6 +313,7 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
         role_assignment={"mode": wf.requirements["mode"], "outcome": wf.outcome, "weakened": list(wf.weakened),
                          "selection_protocol": selection.SELECTION_PROTOCOL,
                          "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
+        acceptance_policy=acceptance.policy_of(wf.requirements),
     )
 
 

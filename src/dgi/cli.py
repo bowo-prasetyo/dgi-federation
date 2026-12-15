@@ -30,6 +30,14 @@ def _replay(cfg, args, extra=None):
 
 
 def _build(cfg, tasks, args):
+    if getattr(args, "acceptance", None):  # ADR 0003: the requester's acceptance policy for this run
+        import dataclasses
+
+        try:
+            cfg = dataclasses.replace(cfg, selection=dataclasses.replace(cfg.selection, acceptance=args.acceptance))
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return None
     try:
         return build_federation(cfg, tasks, state_dir=Path(args.state_dir) if args.state_dir else None,
                                 accept_provenance_change=args.accept_provenance_change,
@@ -310,6 +318,14 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _acceptance_flag(p: argparse.ArgumentParser) -> None:
+    from .acceptance import POLICIES
+
+    p.add_argument("--acceptance", choices=sorted(POLICIES),
+                   help="the acceptance policy the workflows register (ADR 0003); default: the config's [selection] "
+                        "acceptance, or 'default'")
+
+
 def _replay_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--replay", metavar="CACHE_DIR",
                    help="serve answers recorded by `dgi record` instead of calling the models")
@@ -377,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("run", help="run the workflow on tasks")
     p.add_argument("--config", required=True)
+    _acceptance_flag(p)
     p.add_argument("--tasks", required=True, help="JSONL task file")
     p.add_argument("--task-id", action="append", help="task id to run (repeatable; default: all)")
     p.add_argument("--state-dir", help="persist keys, ledger and artifacts here (default: in memory)")
@@ -386,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("eval", help="compare the federation against single-model baselines")
     p.add_argument("--config", required=True)
+    _acceptance_flag(p)
     p.add_argument("--tasks", required=True)
     p.add_argument("--out", help="directory for report.json, report.md and progress.jsonl; "
                                  "a run with the same --out resumes where the last one stopped")

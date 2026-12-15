@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import calibration, records, schemas, selection
+from . import acceptance, calibration, records, schemas, selection
 from .canonical import content_hash, hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
@@ -1002,6 +1002,9 @@ class LocalRegistry:
             raise RegistryError("record_hash does not match the record")
         if payload["record"]["task_id"] != wf.body["task_id"]:
             raise RegistryError("synthesis is for a different task than the workflow")
+        problem = acceptance.recheck(payload["record"], acceptance.policy_of(wf.requirements))
+        if problem:
+            raise RegistryError(f"synthesis acceptance (ADR 0003): {problem}")
         env = payload["checker_environment"]
         if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
             raise RegistryError("synthesis must name its checker environment (software_hash, dependencies)")
@@ -1040,13 +1043,20 @@ def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
-               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity"}
+               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "acceptance"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
                           ("insufficient_policy", selection.POLICIES), ("task_kind", selection.TASK_KINDS)):
         if req[name] not in options:
             raise RegistryError(f"requirements.{name} must be one of {options}")
+    if "acceptance" in req:  # ADR 0003; absent means the default policy
+        try:
+            acceptance.validate(req["acceptance"])
+        except ValueError as e:
+            raise RegistryError(f"requirements.acceptance: {e}") from e
+        if req["acceptance"] == acceptance.DEFAULT:
+            raise RegistryError("requirements.acceptance names the default policy; leave it out instead")
     if (req["mode"] == "fixed") != ("fixed_roles" in req):
         raise RegistryError("fixed_roles is required for, and only for, mode 'fixed'")
     if "fixed_roles" in req and (not isinstance(req["fixed_roles"], dict)

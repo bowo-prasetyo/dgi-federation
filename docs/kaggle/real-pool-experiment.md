@@ -246,11 +246,12 @@ The same replay runs on GitHub Actions, with no Kaggle notebook to set up: the r
 | `recording`, `set`, `pool` | as `RECORDING`, `SET` and `POOL` in the cell above |
 | `configurations` | as `CONFIGURATIONS` above; empty runs no experiment |
 | `code_execution` | on for code tasks recorded with `--code-tasks` ([Code tasks](#code-tasks)); off otherwise |
+| `acceptance_policy` | the acceptance policy the workflows register ([ADR 0003](../decisions/0003-status-and-acceptance.md)): `default`, or `strict`. The report shows what each policy would have accepted either way |
 | `sealed_answers` | also runs the recording as one hidden calibration set with its answers sealed, scores the nodes after the reveal and checks the scores (ADR 0001 §18; the test in [sealed-answers.md](../results/sealed-answers.md)). The run fails if the check does. |
 | `warm_up_notebook`, `warm_up` | records carried over: the notebook holding the warm-up recording (empty: the same notebook), and `set:folder`, for example `math-confirm:pool-cache-mathconfirm-reviews` |
 | `ref` | the code to replay with |
 
-The secrets are read only by the download step, never by a step that runs model code. The same script runs on any Linux machine: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay.sh`, with `CONFIGURATIONS`, `CODE=true`, `SEALED=true`, `WARM_UP_SET` and `WARM_UP_RECORDING` as needed.
+The secrets are read only by the download step, never by a step that runs model code. The same script runs on any Linux machine: `FETCHED=<download dir> RECORDING=<folder> SET=<set> POOL=5 OUT=out bash .github/scripts/replay.sh`, with `CONFIGURATIONS`, `CODE=true`, `SEALED=true`, `ACCEPTANCE=strict`, `WARM_UP_SET` and `WARM_UP_RECORDING` as needed.
 
 ## Code tasks
 

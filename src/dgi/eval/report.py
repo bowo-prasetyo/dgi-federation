@@ -157,6 +157,35 @@ def to_markdown(report: dict[str, Any]) -> str:
                   "| Status | Accepted | Right | Wrong | Unscored |", "|---|---|---|---|---|"]
         lines += [f"| {k} | {c['accepted']} | {c['right']} | {c['wrong']} | {c['unscored']} |"
                   for k, c in accepted.items()]
+    acc = report.get("acceptance")
+    if acc:
+        rules = ", ".join(f"{k} {v}" for k, v in acc["policy"].items())
+        intro = (f"The workflows registered the **{acc['policy_name']}** acceptance policy ({rules}; a complete "
+                 "check is always accepted). The status records the evidence; the policy decides whether the "
+                 "candidate answer it names is accepted.")
+        lines += ["", "## Acceptance (ADR 0003)", "", intro, ""]
+        if acc["not_accepted_by_status"]:
+            lines += ["Candidates the policy did not accept, by status:", "",
+                      "| Status | Not accepted | Right | Wrong | Unscored |", "|---|---|---|---|---|"]
+            lines += [f"| {k} | {c['not_accepted']} | {c['right']} | {c['wrong']} | {c['unscored']} |"
+                      for k, c in acc["not_accepted_by_status"].items()]
+            lines.append("")
+        n = acc["tasks_compared"]
+        compare = (f"What each named policy would have accepted from the same {n} synthesis records (the same "
+                   "draws and statuses; only the acceptance differs). Precision is right among accepted with a "
+                   "score; coverage is accepted among all tasks.")
+        lines += [compare, "", "| Policy | Rules | Accepted | Right | Wrong | Unscored | Precision | Coverage |",
+                  "|---|---|---|---|---|---|---|---|"]
+        from ..acceptance import POLICIES
+        for name, c in acc["by_policy"].items():
+            scored = c["right"] + c["wrong"]
+            prec = f"{100 * c['right'] / scored:.1f}%" if scored else "n/a"
+            cov = f"{100 * c['accepted'] / n:.1f}%" if n else "n/a"
+            r = ", ".join(f"{k} {v}" for k, v in POLICIES[name].items())
+            lines.append(f"| {name} | {r} | {c['accepted']} | {c['right']} | {c['wrong']} | {c['unscored']} | "
+                         f"{prec} | {cov} |")
+        floor = f"Accepted under the workflow's policy but not under the default (must be 0): {acc['above_default']}."
+        lines += ["", floor]
     lines += ["", "## Reviewer behaviour", ""]
     lines += [f"- {k}: {v}" for k, v in report["reviewer_behaviour"].items()] or ["- none"]
     led = report["ledger"]
