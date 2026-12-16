@@ -70,6 +70,47 @@ Phase 1 has two named policies (`dgi.acceptance.POLICIES`): `default`, and **`st
 
 ## 6. Open
 
-- **Which policy a network recommends** for each kind of task. The recordings give the trade-off, not the choice.
-- **A third independent solver** as a route to acceptance, for requesters who want more than two models agreeing. That would change the workflow, not only the policy.
+- ~~**Which policy a network recommends** for each kind of task.~~ Answered by §7: risk-based profiles.
+- **A third independent solver** as a route to acceptance, for requesters who want more than two models agreeing. That would change the workflow, not only the policy. §7.4 tests whether it would help before anything is built.
 - **Policies per kind of task** in one workflow registration. Today a workflow is one task, so its policy is already per task.
+
+## 7. Amendment 1: risk-based acceptance profiles
+
+- **Status:** **Proposed** (2026-12-16), from the owner's proposal. The two new policies are built; the third-solver test in §7.4 is fixed and recorded in [acceptance-profiles.md](../results/acceptance-profiles.md).
+
+### 7.1 Principle
+
+**The more consequential the result, and the easier it is for multiple nodes to share the same error, the stronger the evidence required for acceptance.** A complete check stays accepted under every policy (§2). What changes with the risk is how `partial_check` and `agreed` are treated.
+
+### 7.2 Profiles
+
+Four named policies. `default` and `strict` are unchanged; `reviewed` and `high_stakes` are new.
+
+| Profile | `partial_check` | `agreed` | Recommended for |
+|---|---|---|---|
+| `default` | `always` | `no_rejection` | low stakes: creative writing, brainstorming. It is also the floor: no policy accepts more |
+| `reviewed` | `reviewer_accepts` | `reviewer_accepts` | most work: mathematics and formal logic, programming, factual research, data analysis, summarisation, classification and extraction |
+| `strict` | `never` | `reviewer_accepts` | kept from §2, for requesters that want nothing on a partial check but accept a reviewed agreement |
+| `high_stakes` | `never` | `never` | legal, medical, financial and safety-related tasks, and scientific conclusions |
+
+- **These are recommendations to requesters, not rules the protocol enforces.** The protocol knows three kinds of task (`math`, `code`, `general`). Categories such as "legal" or "scientific reasoning" are the requester's to judge, and the requester registers the policy with the workflow, before any answer is seen (§2).
+- **They are starting profiles.** A programming task with comprehensive hidden tests may have a complete check and need none of this; a formatting task does not need the scrutiny of security-critical code.
+- **The protocol's default stays `default`.** It is the Phase 1 behaviour and the floor (§2), so changing it would change what old ledgers mean.
+
+### 7.3 What the recordings say about these profiles
+
+- **`reviewer_accepts` is a filter, not critical review.** The reviewer is another small model. On the no-check recordings, requiring its accept verdict changed nothing ([acceptance-policy.md](../results/acceptance-policy.md)): on the hard factual questions about one agreed answer in seven was wrong, and the reviewer accepted those too. It shares the errors of the nodes that agreed. On math-confirm3 the reviewers caught 30–66% of wrong answers.
+- **So `high_stakes` does not accept `agreed` at all.** Agreement plus one more small model's opinion is still federation agreement alone. The federation still reports `agreed` as evidence; it does not accept the answer.
+- **A strict rule on partial checks is costly.** On the partial-check recording, `never` gave up 67 answers to avoid 4 wrong ones. `reviewed` asks for the reviewer's accept instead; its cost is measured in [acceptance-profiles.md](../results/acceptance-profiles.md).
+- **Human review is not part of the protocol.** It cannot be checked against the ledger, and it brings back the trusted authority the federation exists to avoid. A requester may add one outside the protocol; the protocol never counts it.
+
+### 7.4 The intended stronger rule: a third independent solver, tested first
+
+The route meant to let `high_stakes` accept an answer without a check is a **third independent solver**: a node independent of both, blind to their answers, that must agree too. It is drawn by the same protocol (ADR 0001) and checked by the ledger like any contribution. It helps only as far as its errors are independent of the other two: on the hard factual questions, two nodes often agree on the same wrong popular answer, and a third small model may share it.
+
+Before anything is built, the existing recordings answer how much it would help: every node answered every task, so every agreeing pair and every third node can be scored (`dgi third-solver`). **Fixed before the analysis runs**, on the hard factual set (`nocheck-targeted`), the rule is worth building if both hold:
+
+1. among three-way agreements, the share of wrong answers is **at most half** of that among two-way agreements; **and**
+2. three-way agreement keeps **at least half** of the right two-way agreements.
+
+The easy factual set (`nocheck-confirm`) is described, not tested. If the rule is worth building, it gets its own ADR: the third solver is drawn only when the workflow's policy needs it, so other workflows keep three model calls. Until then `high_stakes` accepts no `agreed` answer.

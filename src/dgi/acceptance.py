@@ -48,6 +48,11 @@ POLICIES: dict[str, dict[str, str]] = {
     # the reviewer's accept verdict (the most precise rule measured on the hard no-check
     # questions, docs/results/nocheck-targeted.md).
     "strict": {"partial_check": "never", "agreed": "reviewer_accepts"},
+    # Risk-based profiles (ADR 0003 §7): the more consequential the result, and the easier it is
+    # for nodes to share the same error, the stronger the evidence acceptance needs. A requester
+    # picks one per workflow; the protocol does not classify tasks.
+    "reviewed": {"partial_check": "reviewer_accepts", "agreed": "reviewer_accepts"},  # most work
+    "high_stakes": {"partial_check": "never", "agreed": "never"},  # legal, medical, financial, safety, science
 }
 
 
