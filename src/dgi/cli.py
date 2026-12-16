@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -95,6 +96,8 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
     from .eval.experiment import CONFIGURATIONS, experiment_markdown, run_experiment
 
     cfg = load_config(Path(args.config))
+    if args.acceptance:  # ADR 0003: every configuration registers this policy
+        cfg = dataclasses.replace(cfg, selection=dataclasses.replace(cfg.selection, acceptance=args.acceptance))
     tasks = load_tasks(Path(args.tasks))
     configs = tuple(c.strip().upper() for c in args.configurations.split(",") if c.strip())
     bad = [c for c in configs if c not in CONFIGURATIONS]
@@ -460,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("experiment", help="compare role-assignment configurations A-G over many seeds (ADR 0001)")
     p.add_argument("--config", required=True, help="a pool config, e.g. configs/pool-mock.toml")
+    _acceptance_flag(p)
     p.add_argument("--tasks", required=True)
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
     p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F,G (G is not in the default)")

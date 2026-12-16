@@ -13,7 +13,8 @@
 #   downloaded (default: FETCHED).
 # CONFIG (optional): the config the recording was made with, instead of the one POOL names.
 # BENCHMARKS (optional, default benchmarks): the directory that holds the task sets.
-# ACCEPTANCE (optional, default default): the acceptance policy the workflows register (ADR 0003), e.g. strict.
+# ACCEPTANCE (optional, default default): the acceptance policy the workflows register (ADR 0003), by name:
+#   default, reviewed, strict or high_stakes (dgi.acceptance.POLICIES).
 # THIRD_SOLVER (optional, default false): true also writes the third-solver analysis (ADR 0003 §7).
 # PAIR_CEILING (optional, default false): true also writes the pair ceiling analysis (ADR 0001 §19), learning
 #   rescue from the warm-up recording when one is given.
@@ -38,7 +39,9 @@ case "$CODE" in true|false) ;; *) echo "CODE must be true or false, got $CODE" >
 case "$SEALED" in true|false) ;; *) echo "SEALED must be true or false, got $SEALED" >&2; exit 2 ;; esac
 case "$PAIR_CEILING" in true|false) ;; *) echo "PAIR_CEILING must be true or false, got $PAIR_CEILING" >&2; exit 2 ;; esac
 case "$THIRD_SOLVER" in true|false) ;; *) echo "THIRD_SOLVER must be true or false, got $THIRD_SOLVER" >&2; exit 2 ;; esac
-case "$ACCEPTANCE" in default|strict) ;; *) echo "ACCEPTANCE must be default or strict, got $ACCEPTANCE" >&2; exit 2 ;; esac
+# The named policies come from the protocol itself (dgi.acceptance.POLICIES), so a new profile needs no edit here.
+policies=$(python -c 'from dgi.acceptance import POLICIES; print(" ".join(POLICIES))')
+case " $policies " in *" $ACCEPTANCE "*) ;; *) echo "ACCEPTANCE must be one of: $policies; got $ACCEPTANCE" >&2; exit 2 ;; esac
 
 folder() {  # a recording folder by name under a download directory, after unpacking its zips
   local where=$1 name=$2
@@ -93,7 +96,7 @@ dgi reviews --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/r
 [ "$CODE" = true ] || dgi gating --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/gating"
 if [ -n "${CONFIGURATIONS:-}" ]; then
   dgi experiment --config "$run_config" --tasks "$tasks" --replay "$rec" --seeds "${SEEDS:-20}" \
-    --configurations "$CONFIGURATIONS" --out "$OUT/experiment" "${warm[@]}"
+    --configurations "$CONFIGURATIONS" --out "$OUT/experiment" --acceptance "$ACCEPTANCE" "${warm[@]}"
 fi
 
 if [ "$PAIR_CEILING" = true ]; then

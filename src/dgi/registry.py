@@ -105,6 +105,7 @@ class WorkflowState:
     contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
     syntheses: list[dict[str, Any]] = field(default_factory=list)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
+    corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
     sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
 
     @property
@@ -358,8 +359,13 @@ class LocalRegistry:
         """Complete a signed withdrawal request with its deterministic replacement and grant."""
         body = request["body"]
         wf = self.workflow(body["workflow_id"])
-        result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                       wf.current, body["role"], wf.withdrawn_operators | {self._operator_of(wf, body)})
+        excluded = wf.withdrawn_operators | {self._operator_of(wf, body)}
+        if body["role"] == selection.CORROBORATION:
+            result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+                                            wf.current, excluded)
+        else:
+            result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+                                           wf.current, body["role"], excluded)
         new = next((a for a in result["assignments"] if a["role"] == body["role"]), None)
         proof = hash_value({"request": request, "result": result})
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
@@ -367,6 +373,21 @@ class LocalRegistry:
 
     def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("recordWithdrawal", payload)
+
+    def prepare_corroboration(self, workflow_id: str) -> dict[str, Any]:
+        """The ``assignCorroboration`` record: the third independent solver for an agreed answer
+        (ADR 0005), computed from the ledger alone. Anyone can call it; the registry recomputes it."""
+        wf = self.workflow(workflow_id)
+        if wf.assignment is None:
+            raise RegistryError(f"workflow {workflow_id} has no role assignment")
+        result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+                                        wf.current, wf.withdrawn_operators)
+        body = {"network_id": self.network_id, "workflow_id": workflow_id, "result": result}
+        grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
+        return {**body, "grants": grants}
+
+    def assign_corroboration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("assignCorroboration", payload)
 
     def commit_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("commitCalibration", payload)
@@ -433,6 +454,7 @@ class LocalRegistry:
             "beaconRound": self._validate_beacon,
             "roleAssignment": self._validate_role_assignment,
             "recordWithdrawal": self._validate_withdrawal,
+            "assignCorroboration": self._validate_corroboration,
             "recordSynthesis": self._validate_synthesis,
             "commitCalibration": self._validate_calibration_commit,
             "revealCalibration": self._validate_calibration_reveal,
@@ -973,6 +995,33 @@ class LocalRegistry:
                      and g["subject"]["node_id"] == node_id and g["capability"]["action"] == f"contribute:{role}"),
                     None)
 
+    def _validate_corroboration(self, payload: dict[str, Any]):
+        if not isinstance(payload, dict) or set(payload) != {"network_id", "workflow_id", "result", "grants"}:
+            raise RegistryError("malformed corroboration assignment")
+        if payload["network_id"] != self.network_id:
+            raise RegistryError("corroboration assignment for a different network")
+        wf = self.workflow(str(payload["workflow_id"]))
+        if wf.assignment is None or wf.outcome == "insufficient":
+            raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
+        if not acceptance.needs_third(acceptance.policy_of(wf.requirements)):
+            raise RegistryError("the workflow's acceptance policy does not ask for a third independent solver")
+        if wf.corroboration is not None:
+            raise RegistryError("the third independent solver was already drawn")
+        if wf.syntheses:
+            raise RegistryError("the workflow already has its synthesis")
+        if not {"hypothesis", "derivation", "review"} <= set(wf.contributed):
+            raise RegistryError("a third solver is drawn only after the hypothesis, derivation and review are recorded")
+        if payload != self.prepare_corroboration(wf.workflow_id):
+            raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
+        self._validate_grants(payload["grants"])
+
+        def commit() -> None:
+            wf.corroboration = payload["result"]
+            wf.current += [dict(a) for a in payload["result"]["assignments"]]
+            self._commit_grants(wf, payload["grants"])
+
+        return commit
+
     def _validate_withdrawal(self, payload: dict[str, Any]):
         if set(payload) != {"body", "signature", "result", "grants"}:
             raise RegistryError("malformed withdrawal")
@@ -1021,6 +1070,13 @@ class LocalRegistry:
                                    "height": self.state.height + 1, "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
             records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
+            if body["role"] == selection.CORROBORATION:
+                # No third solver left is not too few participants: the agreed answer is simply not
+                # corroborated, and the workflow still records its synthesis (ADR 0005).
+                wf.current = [a for a in wf.current if a["role"] != body["role"]]
+                wf.current += [dict(a) for a in result["assignments"]]
+                self._commit_grants(wf, payload["grants"])
+                return
             if result["outcome"] == "insufficient":
                 wf.outcome = "insufficient"
                 wf.current = [a for a in wf.current if a["role"] != body["role"]]
@@ -1059,10 +1115,17 @@ class LocalRegistry:
         if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
             raise RegistryError("synthesis must name its checker environment (software_hash, dependencies)")
         inputs = payload["inputs"]
-        if not isinstance(inputs, dict) or set(inputs) != set(selection.ROLES):
+        roles = set(selection.ROLES) | ({selection.CORROBORATION} & set(inputs if isinstance(inputs, dict) else {}))
+        if not isinstance(inputs, dict) or set(inputs) != roles:
             raise RegistryError("synthesis inputs must name one checkpoint per role")
+        # ADR 0005: a third solver's answer is in the record exactly when one was asked for, and is an
+        # input exactly when one was given.
+        if (wf.corroboration is not None) != ("corroboration" in payload["record"]):
+            raise RegistryError("the record has a third solver's answer exactly when one was drawn")
+        if selection.CORROBORATION in inputs and payload["record"]["corroboration"]["answer"] is None:
+            raise RegistryError("a third solver's input with no answer in the record")
         holders = {}
-        for role in selection.ROLES:
+        for role in sorted(roles, key=lambda r: (r not in selection.ROLES, r)):
             ref = inputs[role]
             cp = self.state.checkpoints.get(ref.get("checkpoint_id", "")) if isinstance(ref, dict) else None
             if cp is None or cp["workflow"]["workflow_id"] != wf.workflow_id:
@@ -1074,6 +1137,7 @@ class LocalRegistry:
             if ref.get("content_hash") != cp["artifact"]["content_hash"]:
                 raise RegistryError(f"{role} input content hash does not match its checkpoint")
             holders[role] = p["node_id"]
+        holders.pop(selection.CORROBORATION, None)  # the third solver enters no quality record (ADR 0005)
 
         def commit() -> None:
             first = not wf.syntheses
