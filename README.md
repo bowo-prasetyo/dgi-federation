@@ -11,6 +11,8 @@ This repository currently implements Phase 1 of the roadmap. It tests one questi
 
 > Do diverse, independently operated AI nodes plus objective verification beat a single model given the same compute?
 
+Phase 1 is complete: where the question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.md), and Phase 2 (a minimal DGI blockchain) starts from [docs/phase2/START_HERE.md](docs/phase2/START_HERE.md).
+
 What exists:
 
 - A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. By default a node whose record against its co-solvers shows it is the weaker solver is kept out of the solving roles (configuration F, [§14.8](docs/decisions/0001-task-scoped-role-assignment.md#148-adoption)); a new pool builds those records by running calibration tasks through the normal protocol with `dgi run --state-dir`. The original three-node setup with fixed roles still runs unchanged.

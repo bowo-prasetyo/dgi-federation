@@ -4,7 +4,7 @@ Phase 1 asks one question ([design §1](PHASE1_DESIGN.md#1-purpose)):
 
 > Do several independently operated, diverse AI nodes, combined with objective verification, produce better results than a single model given the same compute?
 
-This page summarises the answer so far, what it rests on, and what is still open. The detailed records, each with its rule set before the run, are in [`docs/results`](../results/). Numbers here are copied from those pages. Where they differ, the results pages are right.
+This page summarises the answer so far, what it rests on, and what is still open. Phase 2 starts from [START_HERE.md](../phase2/START_HERE.md), which hands on what Phase 1 left to it. The detailed records, each with its rule set before the run, are in [`docs/results`](../results/). Numbers here are copied from those pages. Where they differ, the results pages are right.
 
 Written 2026-12-10, after configuration F was adopted ([ADR 0001 §14.8](../decisions/0001-task-scoped-role-assignment.md#148-adoption)). Updated 2026-12-12 with the tests on tasks that really have no check, and 2026-12-14 with the test on partial checks.
 
