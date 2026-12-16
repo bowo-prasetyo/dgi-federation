@@ -126,7 +126,9 @@ def test_a_high_stakes_replay_runs_the_experiment_with_a_third_solver(recordings
              CONFIGURATIONS="F", SEEDS="2")
     assert r.returncode == 0, r.stdout + r.stderr
     exp = json.loads((recordings / "high" / "experiment" / "experiment.json").read_text())
+    assert exp["acceptance"] == "high_stakes"  # found when the first experiment ignored --acceptance
     measures = exp["configurations"]["F"]["measures"]
-    assert {"third_asked", "third_agreed", "default_right", "default_wrong"} <= set(measures)
+    assert measures["agreed"]["mean"] > 0 and measures["third_asked"]["mean"] == measures["agreed"]["mean"]
+    assert measures["model_calls"]["mean"] > 3 * exp["tasks"]
     report = json.loads((recordings / "high" / "eval" / "report.json").read_text())
     assert report["acceptance"]["policy_name"] == "high_stakes" and report["acceptance"]["above_default"] == 0

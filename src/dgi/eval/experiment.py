@@ -172,6 +172,7 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
     tasks = [t for t in tasks if t.kind != "code" or cfg.allow_code_execution]
     warm_tasks = [t for t in (warm_tasks or []) if t.kind != "code" or cfg.allow_code_execution]
     out: dict[str, Any] = {"network_id": cfg.network_id, "tasks": len(tasks), "warm_up_tasks": len(warm_tasks),
+                           "acceptance": cfg.selection.acceptance,
                            "seeds": seeds,
                            "nodes": len(cfg.nodes), "operators": len({n.spec.operator_id for n in cfg.nodes}),
                            "uses_mock_provider": any(n.spec.model.provider == "mock" for n in cfg.nodes),
@@ -405,7 +406,8 @@ def experiment_markdown(report: dict[str, Any]) -> str:
                   "> Differences between draws come only from who was assigned which role.", ""]
     lines += [f"{report['tasks']} tasks; pool of {report['nodes']} nodes under {report['operators']} declared "
               f"operators; {report['seeds']} seeds per randomised configuration (A is deterministic and runs once).",
-              "Cells show the mean, and the range across seeds in brackets.", ""]
+              "Cells show the mean, and the range across seeds in brackets.",
+              f"Every workflow registered the **{report.get('acceptance', 'default')}** acceptance policy (ADR 0003).", ""]
     if report.get("warm_up_tasks"):
         lines += [(f"**Records carried over.** Every run first worked through {report['warm_up_tasks']} warm-up "
                    "tasks under the same configuration and seed, unmeasured, so the performance and pairing records "
