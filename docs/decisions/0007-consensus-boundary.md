@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
-- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised twice (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6).
+- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised three times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -213,6 +213,7 @@ Executed checks run code: hidden tests in a sandbox. They do not run in the stat
 - **Attested operator independence** (START_HERE §3 item 8; ADR 0001 §7, §10).
 - **Key rotation, suspension, reinstatement and exit.** They are state-machine operations under §3, and come after this ADR.
 - **Validator admission criteria** (spec §9.3, §9.4). The prototype uses a genesis file. The criteria are governance, not mechanism.
+- **Shares of the open-role cap** (§10.6.3 item 11). Whoever can register workflows can fill the cap and delay others' new work. That is a denial of service on new work only: it cannot make a node miss a deadline. Shares per requester, or a price for opening roles, are left open.
 - **Gateways during an outage** (spec §10). §6.2 states only that strict operations wait for finality.
 - **The ledger format.** It changes again here: blocks, rejected operations, `outcomes`, the commitment in registrations. As with ADR 0004 and ADR 0006, older ledgers do not replay. No recorded result depends on one: every result is replayed from recordings.
 
@@ -317,6 +318,7 @@ Inside `FinalizeBlock` there are two kinds of failure, and they are handled diff
 
 - **Revision 1** (2026-12-16), after the owner's review. It replaces the first version of this section, which is kept in §10.6.5.
 - **Revision 2** (2026-12-16), after the owner's review. It adds §10.6.6: how `ProcessProposal` establishes that the reports belong to the commit for h. Revision 1 checked the extensions' signatures against the validator set at h, which a proposer can satisfy with extensions from a round that did not commit. Items 3 and 4 of §10.6.3 and the guarantee of §10.6.4 now point to §10.6.6.
+- **Revision 3** (2026-12-16), after the owner's review: capacity. Revisions 1 and 2 let a validator report "oldest first, up to a size limit", and capped forced operations per block with a quota. So an operation held by every honest validator could still go unreported, and the guarantee was conditional on the quota. Worse, a grant holder could exploit it: checkpoints with different contents have different operation ids, and all pass `CheckTx` until one is committed, so one Byzantine role holder could fill every honest extension with its own operations and crowd out an honest checkpoint. Different arrival orders could also split honest reports below the threshold. Revision 3 makes capacity a protocol rule: at most one reported operation per open role (item 2), a cap on open roles (item 11), every reportable operation reported in one order (item 2), and every forced operation included (item 6). The guarantee of §10.6.4 now requires the operation to be the only one its role's holder submitted, not merely held.
 
 #### 10.6.1 The problem
 
@@ -338,11 +340,19 @@ No rule counted in blocks alone can force an operation in.
 What can force an operation in is that **honest validators refuse a block that leaves out an operation they all hold.**
 
 1. **Deadline-sensitive operations.** Only these can be forced:
-   - a checkpoint under a live grant, for that grant's role;
-   - a `no_answer` or `withdrawn` event (ADR 0004 §3 item 1) for a live grant.
+   - a checkpoint for an **open role** (item 11), under its grant;
+   - a `no_answer` or `withdrawn` event (ADR 0004 §3 item 1) for an open role.
+
+   A deadline-sensitive operation has a maximum size, a consensus parameter. `CheckTx` refuses a larger one, and `ProcessProposal` rejects a proposal holding one. (Revised with Revision 3.)
 
    Every other operation is ordered as before.
-2. **Validators report what they hold.** Each time a validator precommits for a block at height h, in any round, its vote extension (§10.3 item 4) lists the operation ids of the deadline-sensitive operations it holds in its mempool and that pass `CheckTx` against its committed state, oldest first, up to a size limit.
+2. **Validators report what they hold, all of it, one per open role.** Each time a validator precommits for a block at height h, in any round, its vote extension (§10.3 item 4) lists its **reportable** operations:
+   - a reportable operation is a deadline-sensitive operation it holds in its mempool that passes `CheckTx` against its committed state;
+   - **at most one per open role.** If it holds more than one for the same role, it reports the one with the lowest operation id. Only a role's holder or the holder's operator can sign for a role, so extra operations for a role can crowd out only that role's own report;
+   - **all of them**, never a selection. The extension's size limit is at least `G_max` operation ids (item 11), so they always fit;
+   - **in one order:** by the role's deadline, then by operation id. Honest validators holding the same operations produce the same list, whatever order the operations arrived in.
+
+   (Revised with Revision 3. Revisions 1 and 2 reported "oldest first, up to a size limit".)
 3. **The next proposer must include them.** The proposer at h + 1 receives the extended votes of the commit for h. Its block must start with an `inclusionReports` operation that carries them as **full extended votes** (§10.6.6 item 3). The votes that pass §10.6.6 must come from validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them: an operation is forced if extensions signed by **more than a third** of the voting power report it, unless it is already committed.
 4. **`ProcessProposal` enforces it.**
    - It verifies every vote by §10.6.6, which binds each one to the commit for h.
@@ -351,22 +361,37 @@ What can force an operation in is that **honest validators refuse a block that l
 
    A block that fails any of these is rejected, and the height goes to another round and another proposer. Each round's proposal is checked the same way.
 5. **Why the thresholds hold.** Honest validators hold more than two thirds of the voting power, and the extensions in a block carry more than two thirds. So the honest validators among them carry more than a third, whichever extensions the proposer chose to leave out. An operation reported by **every** honest validator is therefore always forced. Validators below a third of the power, all Byzantine, cannot force anything by themselves.
-6. **The quota.** At most a fixed number of operations per block can be forced (a consensus parameter, in the genesis file). If more qualify, those with the lowest operation ids are forced, and the rest are reported again at the next height. Only holders of live grants can produce deadline-sensitive operations, so the number that can qualify is bounded by the number of live grants. The guarantee below holds while forced operations per block stay within the quota; the build measures the margin.
+6. **Every forced operation is included.** There is no per-block quota. At most one operation per open role can be forced, so at most `G_max` per block. Room for them is guaranteed by an invariant on the consensus parameters:
+
+   > `G_max` × the maximum size of a deadline-sensitive operation + the full extended votes of §10.6.6 + the inclusion reports ≤ the block size limit.
+
+   The state machine refuses a genesis file, or a later change of consensus parameters, that breaks it. (Revision 3. Revisions 1 and 2 had a quota on forced operations per block, and the guarantee held only while it was not exceeded.)
 7. **The reports are recorded.** `inclusionReports` is an operation in the block. The state machine checks it as `ProcessProposal` did and changes no other state, so the chain keeps a tamper-evident record of which validators held which operations, and when. It is not part of the applied-operations log of §3.5, which keeps the Phase 1 entry format.
 8. **Clients send deadline-sensitive operations to every validator directly**, not to one validator to gossip.
 9. **The minimum deadline is 3 blocks.** A workflow's `deadline` below it is refused at registration. Three blocks cover: the grant becomes final; the operation reaches the validators before their next precommit; it is forced into the following block.
 10. **One validator** (step 1 of §5.1). A proposer cannot censor itself, so the single-validator orderer runs with vote extensions off and puts no `inclusionReports` in its blocks. Phase 1 replays are unchanged.
+11. **The open-role cap** (Revision 3).
+    - An **open role** is a role whose grant has been issued and has not expired or been revoked, and for which neither a contribution nor a liveness event is recorded.
+    - `G_max`, a consensus parameter in the genesis file, caps the number of open roles.
+    - The state machine **refuses a draw that would raise the number of open roles above `G_max`**: a new workflow's `roleAssignment`, or an `assignCorroboration` (third solver). It is rejected with its own error code; the workflow is unchanged and its draw can be submitted again later.
+    - A **replacement** after a liveness event (ADR 0004 §3 item 3) closes one role as it opens another, so it is never refused. A role moves on even at the cap.
+    - The build sets `G_max` after measuring operation sizes. The cap must not bind in the Phase 1 replays, which §9 item 1 checks.
 
 #### 10.6.4 What it guarantees, and what it does not
 
-> **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for a deadline-sensitive operation that every honest validator held in its mempool before its **first** precommit at height *deadline − 1*, while forced operations stay within the quota. The reports that count are bound to the commit for that height by §10.6.6. (Revision 2: "before precommitting" became "before its first precommit": a validator can precommit in several rounds of one height, and only the commit round's extension counts.)
+> **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for the deadline-sensitive operation of an open role, if every honest validator held it in its mempool before its **first** precommit at height *deadline − 1*, and the role's holder and its operator submitted no other deadline-sensitive operation for that role.
+
+Every honest validator then reports it (item 2: one per open role, all of them, room guaranteed by item 11), so it is forced (item 5) and included (item 6). The reports that count are bound to the commit for that height by §10.6.6. An honest node submits exactly one deadline-sensitive operation per role, so the last condition holds for it by construction.
+
+(Revision 2: "before precommitting" became "before its first precommit": a validator can precommit in several rounds of one height, and only the commit round's extension counts. Revision 3: "held" now comes with "the only operation for its role", and the condition "while forced operations stay within the quota" is gone, since there is no quota.)
 
 The guarantee does not cover:
 
 - **An operation that does not reach the honest validators.** The node's own network failed, or a partition cut it off. Its deadline can still be missed. That cannot be told apart from a node outage, so it is a liveness event under ADR 0004, and the gate's tolerance (25% of grants) is there for it.
 - **An operation that only some honest validators hold.** It may be forced, depending on which extensions the proposer includes, but nothing guarantees it. Sending to every validator (item 8) is how a client avoids this.
 - **Delay below the deadline.** A Byzantine proposer can still order operations within its block and delay unforced ones by a block. ADR 0004 already counts only whether a deadline was met.
-- **A quota overrun.** If more operations qualify than the quota allows, some may miss their deadline.
+- **A role whose holder submitted more than one operation for it.** Different validators may then hold different ones, and their reports may split below the threshold. This affects only that role: a holder that floods its own role gives up the guarantee for itself, and for no one else.
+- **New work at the cap.** While `G_max` roles are open, new workflows wait (item 11). Running workflows, and roles moving on, are not affected. Who may use the cap is left open (§8).
 
 This sets a floor (3 blocks) for ADR 0004 §6's open default. It does not choose the default.
 
@@ -422,7 +447,7 @@ In the commit round, every honest validator's non-nil precommit is for the commi
 - **Sign bytes.** The canonical precommit and vote-extension sign bytes must match CometBFT's encoding byte for byte. The build tests them against votes and extensions produced by a real CometBFT node of the pinned version, not against our own reading of the format.
 - **Signature rules.** Ed25519 libraries differ on some edge-case signatures. Every validator runs the same pinned library (§5.4), so validators agree with each other. A difference from CometBFT's own rules can change only which votes count, never whether validators agree.
 - **No forcing at the first height**, or at the first height after vote extensions are turned on: there is no extended commit before it. Once the chain is running, the minimum deadline of 3 blocks (§10.6.3 item 9) is unaffected.
-- **Size.** Full extended votes add a few hundred bytes per validator to each block, on top of the extensions themselves. They count against the block's size limit; the build measures how much room they take.
+- **Size.** Full extended votes add a few hundred bytes per validator to each block, and each extension carries up to `G_max` operation ids of 32 bytes (Revision 3). With `G_max` = 1,000 and four validators, that is about 128 KB per block. Both count in the invariant of §10.6.3 item 6. The spike confirms CometBFT's limit on vote-extension size (§5.4), and `G_max` is chosen within it.
 
 ### 10.7 The single-validator orderer uses the same lifecycle
 
@@ -448,7 +473,7 @@ In tests, on the single-validator orderer:
    2. **Dropped extensions.** A proposal whose extensions carry two thirds of the voting power or less is rejected.
    3. **Forged or misattributed extensions.** A proposal carrying an extension with a bad signature, or one from a validator outside the set, is rejected.
    4. **A minority cannot force.** An operation reported by validators with a third of the power or less is not forced: a block without it is accepted.
-   5. **The quota.** With more forced operations than the quota, the block holds exactly the quota's worth, those with the lowest operation ids, and is accepted.
+   5. **Every forced operation is included** (Revision 3; replaces the quota test). A proposal that leaves out any forced operation is rejected, however many are forced.
    6. **The minimum deadline.** A `deadline` below 3 blocks is refused at registration.
    7. **One validator.** On the single-validator orderer, no `inclusionReports` operation appears, and §9 item 1 still holds.
    8. **Verifying the reports** (§10.6.6). Each of these proposals is rejected:
@@ -462,8 +487,15 @@ In tests, on the single-validator orderer:
 
       And the honest proposal, with the commit round's votes, is accepted.
    9. **Sign bytes.** The canonical precommit and vote-extension sign bytes reproduce test vectors taken from a real CometBFT node of the pinned version. This is tested in the CometBFT step, when the node is available.
+   10. **Capacity** (Revision 3).
+       - **A flood within one role:** a Byzantine holder submits 1,000 distinct checkpoints for its own role to every validator. An honest node's checkpoint for another role is still reported by every honest validator, forced, and recorded before its deadline.
+       - **A full mempool:** with all `G_max` open roles holding a pending operation, the newest honest checkpoint is still reported and forced.
+       - **The cap:** at `G_max` open roles, a new workflow's `roleAssignment` and an `assignCorroboration` are rejected, and a replacement after a missed deadline is applied.
+       - **Same report:** two honest validators holding the same operations, received in different orders, produce identical extensions.
+       - **The invariant:** a genesis file whose `G_max`, maximum operation size and block size limit break §10.6.3 item 6 is refused, and so is a later change of parameters that would break it.
+       - **Oversized operations:** a deadline-sensitive operation above the maximum size is refused by `CheckTx`, and a proposal holding one is rejected.
 
-   (Revised with §10.6 Revision 1; the first version tested n simulated validators in rotation against a deadline of n blocks. Items 8 and 9 added with Revision 2.)
+   (Revised with §10.6 Revision 1; the first version tested n simulated validators in rotation against a deadline of n blocks. Items 8 and 9 added with Revision 2. Item 5 replaced and item 10 added with Revision 3.)
 
 With CometBFT (§5.1 step 2):
 - item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others;
