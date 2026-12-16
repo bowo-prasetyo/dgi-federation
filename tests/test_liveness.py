@@ -205,3 +205,23 @@ def test_deadline_and_gate_settings_go_into_the_requirements(cfg):
     assert req["deadline"] == 12 and req["liveness"] == {"min_assigned": 20, "max_missed_permille": 100}
     with pytest.raises(ValueError, match="deadline"):
         replace(cfg.selection, deadline=0)
+
+
+def test_f_counts_only_nodes_the_gate_lets_through():
+    """Found by the first replay: with the gate applied after F's eligibility, F counted a gated
+    node towards its minimum pool, re-admitted no one, and the draw ran weaker for no reason."""
+    req = selection.SelectionConfig(mode="paired_contributors").requirements("math")
+    def node(n, op, won, lost, missed=0):
+        e = _entry(n, op, missed=missed, assigned=40 if missed else 0)
+        e.update(model={"model_id": n, "family": n, "lineage": {"status": "declared", "known_ancestors": [n]}},
+                 runtime_provenance_id=n, infrastructure={}, pairing_records={"math": {"pairs": won + lost,
+                                                                                      "won": won, "lost": lost}})
+        return e
+    # b and e lose to their co-solvers often enough to be excluded by F; c is gated for silence.
+    pool = [node("a", "o1", 10, 0), node("b", "o2", 0, 12), node("c", "o3", 8, 2, missed=20),
+            node("d", "o4", 9, 1), node("e", "o5", 0, 12)]
+    result = selection.draw(pool, "seed", "wf", req)
+    assert result["liveness_excluded"] == ["c"]
+    assert result["readmitted"]  # F re-admits from the nodes the gate let through
+    assert selection.C_CONTRIBUTOR_POOL not in result["weakened"] + result["unmet"]
+    assert "c" not in {a["node_id"] for a in result["assignments"]}

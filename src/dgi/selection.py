@@ -619,10 +619,12 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
+    # The liveness gate first, so that F's minimum pool and re-admission count only nodes
+    # that can be drawn (ADR 0004).
+    pool = _gate(pool, requirements, result)
     pool, readmitted = _annotate(pool, requirements)
     if readmitted is not None:
         result["readmitted"] = readmitted
-    pool = _gate(pool, requirements, result)
     if requirements["mode"] == "complementary_pairs":
         result["correlated_pairs"] = correlated_pairs(pool, requirements)
     if requirements["mode"] == "rescue_pairs":
@@ -717,12 +719,12 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     """
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
-    pool, _ = _annotate(pool, requirements)
-    by_id = {e["node_id"]: e for e in pool}
-    fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "weakened": [], "unmet": []}
-    pool = _gate(pool, requirements, result)
+    # The current holders keep their roles even if the gate would leave them out now.
+    by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
+    fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
+    pool, _ = _annotate(_gate(pool, requirements, result), requirements)
     if requirements["mode"] == "fixed":
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
         return {**result, "outcome": "insufficient", "assignments": [],
