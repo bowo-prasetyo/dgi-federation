@@ -173,3 +173,92 @@ def test_registrations_carry_how_answers_are_compared(nocheck):
     body = fed.registry.workflow(r.workflow_id).body
     assert body["comparison"] == {"type": "none", "answer_type": "year"}
     assert "accepted_answers" not in json.dumps(body)  # never the reference answer
+
+
+# -- ADR 0006 §7: a third solver only for established agreement ----------------------------------
+
+def _held_with(policy, tasks, answer_of):
+    """Like _held_back, with every node's answer given by ``answer_of(node_index, task)``."""
+    cfg = load_config(ROOT / "configs" / "pool-mock.toml")
+    cfg = replace(cfg, selection=replace(cfg.selection, acceptance=policy))
+    providers = {c.spec.node_id: Fixed(c.spec.model.model_id, {t.task_id: answer_of(i, t) for t in tasks})
+                 for i, c in enumerate(cfg.nodes)}
+    fed = build_federation(cfg, tasks, providers=providers)
+    held = []
+
+    def capture(payload):
+        held.append(payload)
+        raise Held
+    fed.registry.submit_synthesis = capture
+    return fed, held
+
+
+def _contents(fed, payload):
+    return {r: payload["contents"][r] for r in ("hypothesis", "derivation", "review")}
+
+
+def test_a_forced_draw_without_agreement_is_refused(nocheck):
+    """The gap the owner found: anyone could ask for a third solver on a workflow that is not agreed,
+    then record a missed deadline against the node drawn, a liveness event it never earned."""
+    fed, held = _held_with("high_stakes", nocheck, lambda i, t: str(1000 + i))  # every node differs
+    honest = _first_held(fed, held, nocheck, lambda f, p: True)
+    assert honest["record"]["status"] != "agreed"
+    wid = honest["workflow_id"]
+    with pytest.raises(RegistryError, match="do not establish agreement"):
+        fed.registry.assign_corroboration(fed.registry.prepare_corroboration(wid, _contents(fed, honest)))
+    assert fed.registry.workflow(wid).corroboration is None
+    assert not any(e.get("assigned") for n, e in fed.registry.state.records.get("liveness", {}).items()
+                   if n not in {a["node_id"] for a in fed.registry.workflow(wid).current})
+
+
+@pytest.mark.parametrize("bad", ["tampered", "missing", "has_a_check"])
+def test_a_draw_must_carry_the_signed_contents_of_a_task_without_a_check(nocheck, bad):
+    if bad == "has_a_check":
+        tasks = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:4]
+        fed, held = _held_with("high_stakes", tasks, lambda i, t: t.reference["answer"])
+        honest = _first_held(fed, held, tasks, lambda f, p: True)
+        with pytest.raises(RegistryError, match="has an objective check"):
+            fed.registry.assign_corroboration(fed.registry.prepare_corroboration(honest["workflow_id"],
+                                                                                 _contents(fed, honest)))
+        return
+    fed, _ = _held_with("high_stakes", nocheck, lambda i, t: t.reference["accepted_answers"][0])
+    real, draws = fed.registry.assign_corroboration, []
+
+    def capture(payload):  # hold the honest draw back, to try forged ones first
+        draws.append(payload)
+        raise Held
+    fed.registry.assign_corroboration = capture
+    with pytest.raises(Held):
+        fed.workflow.run(nocheck[0])
+    honest = draws[0]
+    forged = copy.deepcopy(honest)
+    if bad == "tampered":
+        body = json.loads(forged["contents"]["derivation"])
+        body["answer"] = "something else"
+        forged["contents"]["derivation"] = json.dumps(body)
+        match = "derivation content is not the one its node signed"
+    else:
+        del forged["contents"]["review"]
+        match = "carries the hypothesis, derivation and review contents"
+    with pytest.raises(RegistryError, match=match):
+        real(forged)
+    real(honest)  # the honest draw is accepted
+    assert fed.registry.workflow(honest["workflow_id"]).corroboration is not None
+
+
+def test_a_forged_check_outcome_on_a_task_without_a_check_is_refused(nocheck):
+    """ADR 0006 §7: without an objective check the outcomes follow from the answers, so the registry
+    works them out itself. A record built on a forged outcome no longer passes."""
+    fed, held, real, _ = _held_back("default", nocheck, dissenter_answers=False)
+    honest = _first_held(fed, held, nocheck, lambda f, p: p["record"]["status"] == "agreed")
+    wf = fed.registry.workflow(honest["workflow_id"])
+    content = {r: json.loads(t) for r, t in honest["contents"].items()}
+    forged_checks = {s: CheckResult(outcome="failed", method="none", detail="forged", complete=True)
+                     for s in ("hypothesis", "derivation")}
+    forged = synthesis_from_contents(fed.registry, wf, nocheck[0], content, forged_checks["hypothesis"],
+                                     forged_checks["derivation"])
+    assert forged["status"] != "agreed"
+    with pytest.raises(RegistryError, match="does not follow from the signed contents.*objective_checks"):
+        real(build_synthesis(fed.registry.network_id, wf.workflow_id, honest["inputs"], forged,
+                             honest["checker_environment"], honest["contents"]))
+    real(honest)
