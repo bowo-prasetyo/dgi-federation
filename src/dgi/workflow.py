@@ -56,7 +56,13 @@ from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
 from .registry import LocalRegistry, build_missed_deadline, build_workflow_registration
 from .tasks import Task
 from .transport import LocalBus, TransportError
-from .verification import CheckResult, answers_equivalent, check
+from .verification import (
+    CheckResult,
+    answers_equivalent,
+    check,
+    comparison_spec,
+    comparison_task,
+)
 
 SYNTHESIS_METHOD = "dgi.workflow.synthesize@" + METHOD_REFERENCE
 NOT_RUN = ("insufficient_participants", "pending")
@@ -294,12 +300,45 @@ class Requester:
 
 
 def build_synthesis(network_id: str, workflow_id: str, inputs: dict[str, dict[str, str]], record: dict[str, Any],
-                    checker_environment: dict[str, Any]) -> dict[str, Any]:
+                    checker_environment: dict[str, Any], contents: dict[str, str]) -> dict[str, Any]:
     """The ``recordSynthesis`` payload. It names no submitter: identical
-    computations by different members are the same ledger operation."""
-    return {"network_id": network_id, "workflow_id": workflow_id, "inputs": inputs, "record": record,
-            "record_hash": hash_value(record), "checker_environment": checker_environment,
+    computations by different members are the same ledger operation.
+
+    ``contents`` is the signed content of every input, so the registry can check that the
+    record follows from what the nodes signed (ADR 0006)."""
+    return {"network_id": network_id, "workflow_id": workflow_id, "inputs": inputs, "contents": contents,
+            "record": record, "record_hash": hash_value(record), "checker_environment": checker_environment,
             "method_reference": SYNTHESIS_METHOD}
+
+
+def input_contents(store: ArtifactStore, inputs: dict[str, dict[str, str]]) -> dict[str, str]:
+    """The signed content of each input, as text (integrity-checked by the store)."""
+    return {role: store.get(ref["content_hash"]).decode("utf-8") for role, ref in inputs.items()}
+
+
+def synthesis_from_contents(registry: LocalRegistry, wf: Any, task: Task, content: dict[str, dict[str, Any]],
+                            hyp_check: CheckResult, der_check: CheckResult) -> dict[str, Any]:
+    """The synthesis record from the ledger, the signed contents and the objective check results.
+
+    The one place the record is computed: the workflow calls it with checks it ran, and the
+    registry calls it with the recorded check results to check a submitted record (ADR 0006).
+    Answers are compared as the workflow registered (``comparison``), never with the reference.
+    """
+    compare = comparison_task(task.task_id, wf.requirements["task_kind"], wf.body["comparison"])
+    holders = {role: registry.node(wf.holder(role)["node_id"]) for role in selection.ROLES}
+    hyp_vs_der = diversity.independence(diversity.pair_relationships(holders["hypothesis"], holders["derivation"]))
+    return synthesize(
+        compare, hypothesis=content["hypothesis"], derivation=content["derivation"], review=content["review"],
+        hyp_check=hyp_check, der_check=der_check, diversity_info=diversity.describe(holders.values()),
+        derivation_independence=hyp_vs_der,
+        expected_models={role: holders[role].model["model_id"] for role in selection.ROLES},
+        role_assignment={"mode": wf.requirements["mode"], "outcome": wf.outcome, "weakened": list(wf.weakened),
+                         "selection_protocol": selection.SELECTION_PROTOCOL,
+                         "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
+        acceptance_policy=acceptance.policy_of(wf.requirements),
+        corroboration=content.get(selection.CORROBORATION),
+        corroboration_asked=wf.corroboration is not None,
+    )
 
 
 def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task, workflow_id: str,
@@ -312,24 +351,10 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
     record names (ADR 0001 §8).
     """
     wf = registry.workflow(workflow_id)
-    content = {role: json.loads(store.get(inputs[role]["content_hash"])) for role in selection.ROLES}
+    content = {role: json.loads(text) for role, text in input_contents(store, inputs).items()}
     hyp_check = check(task, content["hypothesis"]["answer"], allow_code_execution=allow_code_execution)
     der_check = check(task, content["derivation"]["answer"], allow_code_execution=allow_code_execution)
-    holders = {role: registry.node(wf.holder(role)["node_id"]) for role in selection.ROLES}
-    hyp_vs_der = diversity.independence(diversity.pair_relationships(holders["hypothesis"], holders["derivation"]))
-    return synthesize(
-        task, hypothesis=content["hypothesis"], derivation=content["derivation"], review=content["review"],
-        hyp_check=hyp_check, der_check=der_check, diversity_info=diversity.describe(holders.values()),
-        derivation_independence=hyp_vs_der,
-        expected_models={role: holders[role].model["model_id"] for role in selection.ROLES},
-        role_assignment={"mode": wf.requirements["mode"], "outcome": wf.outcome, "weakened": list(wf.weakened),
-                         "selection_protocol": selection.SELECTION_PROTOCOL,
-                         "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
-        acceptance_policy=acceptance.policy_of(wf.requirements),
-        corroboration=json.loads(store.get(inputs["corroboration"]["content_hash"])) if "corroboration" in inputs
-        else None,
-        corroboration_asked=wf.corroboration is not None,
-    )
+    return synthesis_from_contents(registry, wf, task, content, hyp_check, der_check)
 
 
 def reproduce_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task, workflow_id: str, *,
@@ -341,7 +366,32 @@ def reproduce_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Tas
         raise ValueError(f"workflow {workflow_id} has no recorded synthesis to reproduce")
     inputs = wf.syntheses[0]["inputs"]
     record = compute_synthesis(registry, store, task, workflow_id, inputs, allow_code_execution=allow_code_execution)
-    return build_synthesis(registry.network_id, workflow_id, inputs, record, checker_environment)
+    return build_synthesis(registry.network_id, workflow_id, inputs, record, checker_environment,
+                           input_contents(store, inputs))
+
+
+def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
+                     allow_code_execution: bool) -> dict[str, Any]:
+    """Run every recorded synthesis's objective checks again, from the answers in the ledger.
+
+    The registry takes the check outcomes from the record (ADR 0006): running a check needs the
+    reference answer or hidden tests. Anyone who has the tasks runs them here. Returns how many
+    were reproduced and the workflows whose recorded outcome differs.
+    """
+    reproduced, mismatches = 0, []
+    for wf in registry.state.workflows.values():
+        if not wf.syntheses or wf.body["task_id"] not in tasks:
+            continue
+        task, first = tasks[wf.body["task_id"]], wf.syntheses[0]
+        recorded = {c["subject"]: c for c in first["record"]["objective_checks"]}
+        for role in ("hypothesis", "derivation"):
+            answer = json.loads(first["contents"][role]).get("answer")
+            got = check(task, answer, allow_code_execution=allow_code_execution)
+            if (got.outcome, got.complete) != (recorded[role]["outcome"], recorded[role].get("complete", False)):
+                mismatches.append({"workflow_id": wf.workflow_id, "role": role, "recorded": recorded[role]["outcome"],
+                                   "reproduced": got.outcome})
+        reproduced += 1
+    return {"workflows": reproduced, "mismatches": mismatches}
 
 
 class Workflow:
@@ -375,6 +425,7 @@ class Workflow:
         self.registry.register_workflow(build_workflow_registration(
             self.registry.network_id, workflow_id=wid, workflow_type=WORKFLOW_TYPE, task_id=task.task_id,
             task_hash=hash_value(task.public_view()), requirements=self.selection.requirements(task.kind),
+            comparison=comparison_spec(task),
             seed_delay=self.selection.seed_delay, requester_id=self.requester.requester_id,
             requester_key=self.requester.key))
         while self.registry.seed_for(wid) is None:
@@ -471,7 +522,7 @@ class Workflow:
             record = compute_synthesis(self.registry, self.store, task, wid, inputs,
                                        allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
-                                                       self.checker_environment))
+                                                       self.checker_environment, input_contents(self.store, inputs)))
         content = {role: json.loads(self.store.get(art.content_hash)) for role, (art, _) in arts.items()}
         return WorkflowResult(
             workflow_id=wid, task_id=task.task_id, record=record,

@@ -355,6 +355,18 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         return 1
     print(f"OK: {reg.height} entries, {len(reg.state.nodes)} nodes, {len(reg.state.checkpoints)} checkpoints, "
           f"{len(reg.state.workflows)} registered workflows, head {reg.state.head_hash}")
+    if args.tasks:
+        from .workflow import reproduce_checks
+
+        result = reproduce_checks(reg, {t.task_id: t for t in load_tasks(Path(args.tasks))},
+                                  allow_code_execution=args.code_execution)
+        print(f"objective checks run again: {result['workflows']} workflows, "
+              f"{len(result['mismatches'])} recorded outcomes that differ")
+        if result["mismatches"]:
+            for m in result["mismatches"][:20]:
+                print(f"  {m['workflow_id']} {m['role']}: recorded {m['recorded']}, reproduced {m['reproduced']}",
+                      file=sys.stderr)
+            return 1
     sets = reg.state.calibration_sets
     if sets:
         revealed = {k: v for k, v in sets.items() if v["revealed"]}
@@ -556,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)
     p.add_argument("--network-id", required=True)
+    p.add_argument("--tasks", help="also run every synthesis's objective checks again from the signed answers "
+                                   "(ADR 0006); the registry takes their outcomes as recorded")
+    p.add_argument("--code-execution", action="store_true", help="with --tasks: run model-written code checks")
     p.set_defaults(func=_cmd_verify)
 
     args = parser.parse_args(argv)

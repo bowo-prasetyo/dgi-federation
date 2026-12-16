@@ -1,6 +1,7 @@
 # ADR 0005: A third independent solver for agreed answers
 
 - **Status:** **Proposed** (2026-12-16). Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`.
+- **Depends on:** [ADR 0006](0006-synthesis-substance.md): before it, the registry took the third solver's recorded agreement on trust (found by the owner).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.3 (roles and independence), §4.5 (verification), §4.7 (statuses)
 - **Related:** [ADR 0003](0003-status-and-acceptance.md) §7 (risk-based profiles; this is step 3 of its §7.4), [ADR 0002](0002-what-the-review-is-for.md) Part B (*agreed*), [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0004](0004-liveness.md) (liveness)

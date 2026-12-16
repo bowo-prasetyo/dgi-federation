@@ -202,5 +202,9 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- Workflows of this report recorded in this ledger: {led['workflows_recorded']} of {n}")
         if led["workflows_recorded"] < n:
             lines.append("  (the others were recorded in an earlier ledger, e.g. on a Colab machine that was reset)")
+    if "checks_reproduced" in led:
+        cr = led["checks_reproduced"]
+        lines.append(f"- Objective checks run again from the signed answers (ADR 0006): {cr['workflows']} workflows, "
+                     f"{len(cr['mismatches'])} recorded outcomes that differ (must be 0)")
     lines.append("")
     return "\n".join(lines)

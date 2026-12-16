@@ -368,6 +368,12 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         per_node.update(r["actual_calls"])
     workflows = fed.registry.state.workflows
     in_ledger = sum(1 for r in rows if r["workflow_id"] in workflows and workflows[r["workflow_id"]].syntheses)
+    # The registry recomputes every record from the signed contents but takes the check outcomes as
+    # recorded (ADR 0006); the evaluation has the tasks, so it runs the checks again.
+    from ..workflow import reproduce_checks
+
+    tasks = next(iter(fed.nodes.values())).tasks if fed.nodes else {}
+    checks = reproduce_checks(fed.registry, tasks, allow_code_execution=fed.workflow.allow_code_execution)
 
     return {
         "network_id": fed.config.network_id,
@@ -443,6 +449,6 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         },
         "reviewer_behaviour": dict(sorted(reviewer.items())),
         "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True,
-                   "workflows_recorded": in_ledger},
+                   "workflows_recorded": in_ledger, "checks_reproduced": checks},
         "tasks": rows,
     }
