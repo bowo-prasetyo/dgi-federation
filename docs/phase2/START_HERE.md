@@ -1,0 +1,86 @@
+# Phase 2: start here
+
+This page is the entry point for Phase 2. It sums up what Phase 1 decided and measured, lists what Phase 1 hands on to Phase 2, and gives the conventions this repository works by. Everything it says links to the record. Where they differ, the record is right.
+
+Written 2026-12-16, at the end of Phase 1.
+
+## 1. Phase 1 in one page
+
+**The question** ([design §1](../phase1/PHASE1_DESIGN.md#1-purpose)): do several independently operated, diverse AI nodes, combined with objective verification, produce better results than a single model given the same compute?
+
+**The answer so far** ([PHASE1_RESULTS.md](../phase1/PHASE1_RESULTS.md)):
+- **Yes, in one setting, when the right model takes the right role.** Fixed roles beat the best single model's checked best-of-3 on maths with complete checks: 15 to 2 on the tasks where only one side was right, p = 0.0023.
+- **Mixing models as such was not shown to help.** Whether the federation beats one checked model depends on the task set.
+- **No configuration accepted a wrong answer on a task with a complete check.** The check, not the federation, guarantees that.
+- **Without a check, agreement between independent models is the signal:**
+  - 99.6% right on easy factual questions, and 85.5% on hard ones;
+  - a third independent solver cuts the wrong share further on hard questions, from 14.9% to 6.9%.
+
+**What the protocol now is.** A local, single-writer, append-only registry (`src/dgi/registry.py`) runs every workflow:
+
+| Area | Decision | Where |
+|---|---|---|
+| Roles | Task-scoped role assignment, drawn from a beacon. The default is F: paired contributor eligibility with records carried over. Amendments G and H were tried and not adopted. | [ADR 0001](../decisions/0001-task-scoped-role-assignment.md) |
+| Review | With a complete check, the review only calibrates. Without one, agreement decides and the review can only veto. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
+| Acceptance | The status is evidence; a policy fixed in the ledger decides acceptance. Risk-based profiles: `default`, `reviewed`, `strict`, `high_stakes`. | [ADR 0003](../decisions/0003-status-and-acceptance.md) |
+| Liveness | Silence is a liveness event, not an epistemic result. A missed deadline is checked against the ledger's height, and a liveness gate applies. | [ADR 0004](../decisions/0004-liveness.md) |
+| Third solver | Under `high_stakes`, an agreed answer needs a third independent, blind solver to agree. | [ADR 0005](../decisions/0005-third-independent-solver.md) |
+| Substance | The registry recomputes every synthesis from the signed contents. It draws a third solver only for agreement it establishes itself, and works out the check outcomes of tasks without a check. | [ADR 0006](../decisions/0006-synthesis-substance.md) |
+
+Also built and checked:
+- hidden calibration sets with sealed answers (ADR 0001 §17–§18);
+- full lineage declarations (ADR 0001, [f-independence-cost](../results/f-independence-cost.md));
+- a sandbox for model-written code (bubblewrap; design §5).
+
+All decisions are accepted; the index is [docs/decisions/README.md](../decisions/README.md). The architecture specification is [v0.4](../architecture/DGI_Architecture_System_Design_Specification_v0.4.md), approved 2026-12-14. ADR 0003 to 0006 postdate it; their spec changes belong in the next version.
+
+## 2. What Phase 2 is
+
+From the specification ([v0.4, Phase 2](../architecture/DGI_Architecture_System_Design_Specification_v0.4.md#phase-2-----minimal-dgi-blockchain)): a minimal DGI blockchain.
+- **Deliverables:** a native blockchain prototype; a selected BFT consensus protocol; genesis validator configuration; node registration and activation; key rotation; capability grant and revocation; suspension, reinstatement and exit; research checkpoint recording; replay protection; audit records; explicit finality behaviour.
+- **Success criterion:** "Demonstrate reliable shared authorization and tamper-evident records without putting routine AI communication on-chain."
+
+Phase 1 left out, on purpose, as Phase 2 work ([design §7](../phase1/PHASE1_DESIGN.md#7-deliberately-out-of-scope-for-phase-1)):
+- BFT consensus, validators and finality (`finality_status` is always `local_mock`);
+- a manipulation-resistant randomness beacon (Phase 1 uses `local-standin-beacon`);
+- suspension, reinstatement, exit and key rotation.
+
+## 3. What Phase 1 hands on to Phase 2
+
+These are requirements the Phase 1 decisions already assume a real ledger will meet.
+
+1. **Validation is already a deterministic state machine.** Every operation is validated from ledger state alone and committed only if valid (`LocalRegistry._apply_entry`, and the handler table under it). Draws, replacements, grants, third-solver draws and synthesis records are all recomputed by the registry before it accepts them. This is the natural boundary for a replicated state machine: consensus orders entries, every validator applies them with the same code.
+2. **Validators reproduce syntheses** ([ADR 0006 §3](../decisions/0006-synthesis-substance.md#3-what-this-closes-and-what-it-does-not)). The registry already recomputes everything except the outcomes of real objective checks, because running those needs the reference answer or hidden tests. Phase 2 must decide who may hold them: validators, a separate checker role, or sealed sets revealed after the run (ADR 0001 §18).
+3. **Validators agree on time** ([ADR 0004 §5](../decisions/0004-liveness.md#5-consequences)). Deadlines are ledger heights. Missed deadlines are recorded by anyone and checked against the height, so agreeing on heights means agreeing on silence. Phase 1 advances the height with stand-in beacon rounds.
+4. **A real beacon** ([ADR 0001 §9](../decisions/0001-task-scoped-role-assignment.md)). Anyone who knows the stand-in's seed can compute future rounds.
+5. **Unsigned, recomputed operations.** Several operations need no signature because the registry recomputes them: role assignments, missed deadlines, third-solver draws and synthesis records. Under BFT, any validator or client may submit them, and duplicates must be idempotent. They already are: identical content is the same operation id.
+6. **The first synthesis counts.** Records update only from a workflow's first synthesis, so ordering decides which one that is. Validators must order a forged submission the same way, and ADR 0006 now refuses one.
+7. **Ledger format.** ADR 0004 and ADR 0006 changed payloads, so older ledgers do not replay. No recorded result depends on an old ledger: every result is replayed from recordings.
+8. **Attested operator independence** is still open ([ADR 0001 §7, §10](../decisions/0001-task-scoped-role-assignment.md)). Phase 1 independence is declared only, and one person runs every operator in the test pools.
+
+## 4. A suggested first task
+
+**An ADR for the consensus boundary: what is replicated, and what stays local.** Concretely:
+- split `LocalRegistry` into a deterministic state machine (validate and apply an ordered entry) and an ordering layer (heights, hashes, finality);
+- choose the consensus protocol for the prototype (for example an existing BFT engine behind an ABCI-style interface, or a simulated multi-validator network in one process first);
+- state what finality means for each operation class;
+- decide where the reference answers for real checks live (item 2 above).
+
+The first build would run the existing test suite and replays unchanged through a single-validator engine, then several validators. Fix the test conditions before the run, as every Phase 1 change did.
+
+## 5. How this repository works
+
+- **Docs:** plain, precise English. Every result page records its rule, fixed before the run, and is changed afterwards only to add results.
+- **Decisions:** an ADR per decision, proposed in a pull request and accepted by the owner after its check. Amendments are numbered sections inside the ADR.
+- **Tests and checks:** `python -m pytest -q` must pass. `ruff check src` findings may not grow. Every protocol change gets a test that fails on the code before it.
+- **Model answers are recorded once and replayed:**
+  - record on Kaggle with the cell in [docs/kaggle/real-pool-experiment.md](../kaggle/real-pool-experiment.md), on a T4, for a few hours per set;
+  - replay on GitHub Actions (**Replay a recording**, `.github/workflows/replay.yml` and `.github/scripts/replay.sh`).
+  - The replay's inputs are `kaggle_notebook` or `recording_url`, `recording`, `set`, `pool`, `configurations`, `code_execution`, `acceptance_policy`, `pair_ceiling`, `third_solver`, `sealed_answers`, `warm_up_notebook`, `warm_up` and `ref`. Kaggle credentials are repository secrets (`KAGGLE_USERNAME`, `KAGGLE_KEY`); never put them in files.
+  - To show a change keeps honest results, replay the same inputs on `main` and on the branch, and compare the report tables.
+- **Commits and pull requests:**
+  - no model identifiers in commits, pull requests or code;
+  - each pull request is opened from its own `claude/...` branch and watched until CI passes;
+  - only the owner approves and merges.
+- **Pools:** `configs/colab-pool.example.toml` (five nodes) and `configs/colab-pool6.example.toml` (six, adding OLMo 2), with lineage declared from model cards. Mock pools for tests: `configs/pool-mock.toml`, `configs/genesis-mock.toml`.
+- **Benchmarks** are generated by the scripts in `benchmarks/`, with fixed seeds, and checked by tests for reproducibility and overlap.
