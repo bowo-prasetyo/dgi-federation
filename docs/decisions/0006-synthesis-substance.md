@@ -80,7 +80,7 @@ The last row is the remaining gap, stated rather than hidden. In Phase 2 each va
 
 ## 7. Amendment 1: a third solver only for established agreement
 
-- **Status:** **Proposed** (2026-12-16), from the owner's finding. Built. Its check is fixed in §7.4 and recorded in [synthesis-substance.md](../results/synthesis-substance.md#amendment-1).
+- **Status:** **Proposed** (2026-12-16), from the owner's finding. Built. Its check (§7.4) **met all three conditions**: a forced draw without agreement is refused (it was accepted before, and let a missed deadline be charged to a node never asked), honest replays are unchanged, and checks run again differ in 0 outcomes ([synthesis-substance.md](../results/synthesis-substance.md#amendment-1)).
 
 ### 7.1 Context
 

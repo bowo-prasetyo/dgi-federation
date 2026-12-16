@@ -46,3 +46,39 @@ For example, the experiment's accuracy row reads the same in both: A 0.522, F 0.
 - **The hole is closed.** A record has to follow from what the nodes signed, field by field. A third-solver agreement, an answer or a verdict can no longer be claimed; each is recomputed.
 - **Nothing that was right before changed.** Every recorded result replays the same, because the registry runs the same synthesis code the workflow runs.
 - **One gap remains, and it is visible.** Check outcomes are taken as recorded, because running a check needs the reference answer. Every evaluation now runs them again and reports any difference, and `verify-ledger --tasks` fails on one.
+
+## Amendment 1
+
+[ADR 0006 §7](../decisions/0006-synthesis-substance.md#7-amendment-1-a-third-solver-only-for-established-agreement): a third solver is drawn only when the registry itself establishes agreement, and for tasks without an objective check the registry works out the check outcomes. The check fixed in §7.4: **all three conditions met.** Run 2026-12-16.
+
+### 1. The new rules
+
+`tests/test_synthesis_substance.py`, on `claude/corroboration-prerequisite`:
+
+| Attempt | Result |
+|---|---|
+| A forced draw on a workflow whose nodes all disagreed (the gap the owner found) | refused: the signed contents do not establish agreement; no node is charged |
+| A draw with a derivation content the node did not sign | refused; the honest draw is then accepted |
+| A draw missing the review content | refused; the honest draw is then accepted |
+| A draw on a task with an objective check | refused: its answers cannot be `agreed` |
+| A record built on a forged check outcome, for a task without a check | refused: `objective_checks` does not follow from the signed contents |
+
+**On the code before the amendment** (main at the time), the forced draw was accepted. A missed deadline was then recorded against the node drawn (`node-c`), which was never asked to answer: its liveness record read `assigned 1, missed_deadline 1`.
+
+### 2. Honest results are unchanged
+
+| Recording | Inputs | main | branch |
+|---|---|---|---|
+| nocheck-targeted (`notebook63f0a7c380`) | F; 20 seeds; `high_stakes`; sealed answers | #33 | #35 |
+| nocheck-confirm (`notebook3d25191a82`) | F; 20 seeds; `default` | #34 | #36 |
+
+Every table is identical between main and the branch (153 rows for nocheck-targeted, 159 for nocheck-confirm) except the node table's runtime provenance id. That id covers the DGI source, so it changes with any code change. `high_stakes` still accepts 17 answers in the evaluation run, 16 right, and F's accuracy under it is 0.0873 (0.06–0.115).
+
+### 3. Every replay verifies
+
+| Where | Result |
+|---|---|
+| nocheck-targeted evaluation (#35) | replay verified; checks run again on 200 workflows, 0 differ |
+| nocheck-targeted sealed-answer ledger, `dgi verify-ledger --tasks` (#35) | OK, 1,690 entries; checks run again on 200 workflows, 0 differ |
+| nocheck-confirm evaluation (#36) | replay verified; checks run again on 200 workflows, 0 differ |
+
