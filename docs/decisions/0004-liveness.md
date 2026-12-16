@@ -1,6 +1,6 @@
 # ADR 0004: Silence is a liveness event, not an epistemic result
 
-- **Status:** **Proposed** (2026-12-16). Built. Its check on a real recording (§7) **met all three conditions**: on math-confirm3 the replay verified, every liveness event was `no_answer`, and no configuration accepted a wrong answer. F's accuracy went from 53.33% to 54.28%, mostly because model timeouts no longer count as wrong answers; A's fell from 58.5% to 52.2%, because a fixed assignment cannot move a role on ([liveness.md](../results/liveness.md)).
+- **Status:** **Accepted** (2026-12-16), by the owner, after its check on a real recording. Built. Its check on a real recording (§7) **met all three conditions**: on math-confirm3 the replay verified, every liveness event was `no_answer`, and no configuration accepted a wrong answer. F's accuracy went from 53.33% to 54.28%, mostly because model timeouts no longer count as wrong answers; A's fell from 58.5% to 52.2%, because a fixed assignment cannot move a role on ([liveness.md](../results/liveness.md)).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.3 (roles and replacement), §4.5 (verification), §4.6 (records)
 - **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) §4.3 (replacement), §10 item 4, §15 (withdrawals, **replaced** by this ADR); [ADR 0003](0003-status-and-acceptance.md) (acceptance, amended by §3 item 6)

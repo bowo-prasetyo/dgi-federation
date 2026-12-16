@@ -2,7 +2,7 @@
 
 [ADR 0004](../decisions/0004-liveness.md) makes silence a liveness event: a withdrawal, a reply without an answer and a missed deadline each move the role on to the next node of the same draw, and none is checked, scored or counted as a wrong answer. This page records the check ADR 0004 §7 fixed before it ran.
 
-**Status: all three conditions met.** Run 2026-12-16.
+**Status: all three conditions met; ADR 0004 accepted by the owner.** Run 2026-12-16.
 
 ## The check
 
