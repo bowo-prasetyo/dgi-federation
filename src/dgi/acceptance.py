@@ -36,7 +36,10 @@ from __future__ import annotations
 
 from typing import Any
 
-RULES = ("always", "no_rejection", "reviewer_accepts", "never")
+RULES = ("always", "no_rejection", "reviewer_accepts", "never", "third_agrees")
+# ``third_agrees`` (ADR 0005): a third node, independent of both and blind to their answers, gave an
+# equivalent answer. Only for ``agreed``: a partial check has no second agreement to corroborate.
+THIRD_RULE = "third_agrees"
 VERDICTS = ("accept", "reject", "unclear")  # what a review that was given can say
 ROUTES = ("complete_check", "partial_check", "agreed")
 POLICY_KEYS = ("partial_check", "agreed")
@@ -52,7 +55,9 @@ POLICIES: dict[str, dict[str, str]] = {
     # for nodes to share the same error, the stronger the evidence acceptance needs. A requester
     # picks one per workflow; the protocol does not classify tasks.
     "reviewed": {"partial_check": "reviewer_accepts", "agreed": "reviewer_accepts"},  # most work
-    "high_stakes": {"partial_check": "never", "agreed": "never"},  # legal, medical, financial, safety, science
+    # Legal, medical, financial, safety, science. Agreement counts only when a third independent
+    # solver confirms it (ADR 0005); nothing is accepted on a partial check.
+    "high_stakes": {"partial_check": "never", "agreed": THIRD_RULE},
 }
 
 
@@ -60,6 +65,13 @@ def validate(policy: Any) -> None:
     if not isinstance(policy, dict) or set(policy) != set(POLICY_KEYS) \
             or not all(policy[k] in RULES for k in POLICY_KEYS):
         raise ValueError(f"an acceptance policy names a rule for each of {POLICY_KEYS}, one of {RULES}")
+    if policy["partial_check"] == THIRD_RULE:
+        raise ValueError(f"{THIRD_RULE!r} applies to 'agreed' only")
+
+
+def needs_third(policy: dict[str, str]) -> bool:
+    """Does an agreed answer under ``policy`` need a third independent solver (ADR 0005)?"""
+    return policy.get("agreed") == THIRD_RULE
 
 
 def named(name: str) -> dict[str, str]:
@@ -88,11 +100,12 @@ def _rule_allows(rule: str, verdict: str, *, reviewed: bool) -> bool:
 
 
 def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, checks: dict[str, dict[str, Any]],
-           verdict: str) -> dict[str, Any]:
+           verdict: str, third: bool | None = None) -> dict[str, Any]:
     """Whether the candidate is accepted under ``policy``.
 
     ``checks`` maps subject (hypothesis, derivation) to its recorded check (``outcome``,
-    ``complete``); ``verdict`` is the effective review verdict on the hypothesis.
+    ``complete``); ``verdict`` is the effective review verdict on the hypothesis; ``third``
+    whether a third independent solver agreed with the candidate (ADR 0005), None if none was asked.
     """
     if candidate_from is None:
         return {"route": None, "accepted": False, "reason": f"'{status}' names no candidate answer"}
@@ -112,6 +125,11 @@ def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, c
     if route == "agreed" and verdict not in VERDICTS:  # ADR 0004: silence is not a review, under any rule
         return {"route": route, "accepted": False, "reason": "agreed, but not reviewed: silence is not agreement"}
     rule = policy[route]
+    if rule == THIRD_RULE:  # route 'agreed': validate() keeps it off partial checks
+        ok = third is True
+        why = "a third independent solver agreed" if ok else (
+            "no third independent solver answered" if third is None else "the third independent solver did not agree")
+        return {"route": route, "accepted": ok, "reason": f"{route}, rule {rule}: {why}"}
     # A review with no verdict is no review (ADR 0004): silence is never read as "no rejection".
     reviewed = candidate_from == "hypothesis" and verdict in VERDICTS
     accepted = _rule_allows(rule, verdict, reviewed=reviewed)
@@ -125,10 +143,17 @@ def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, c
 
 
 def entry(policy: dict[str, str], *, status: str, candidate: str | None, candidate_from: str | None,
-          checks: dict[str, dict[str, Any]], verdict: str) -> dict[str, Any]:
+          checks: dict[str, dict[str, Any]], verdict: str, third: bool | None = None) -> dict[str, Any]:
     """The ``acceptance`` entry of a synthesis record."""
     return {"policy": dict(policy), "candidate_answer": candidate, "candidate_from": candidate_from,
-            **decide(policy, status=status, candidate_from=candidate_from, checks=checks, verdict=verdict)}
+            **decide(policy, status=status, candidate_from=candidate_from, checks=checks, verdict=verdict,
+                     third=third)}
+
+
+def third_of(record: dict[str, Any]) -> bool | None:
+    """Whether the record's third independent solver agreed (ADR 0005), None if none was asked."""
+    cor = record.get("corroboration")
+    return None if cor is None else bool(cor["agrees"])
 
 
 def recheck(record: dict[str, Any], policy: dict[str, str]) -> str | None:
@@ -140,7 +165,7 @@ def recheck(record: dict[str, Any], policy: dict[str, str]) -> str | None:
         return "the record's acceptance policy is not the one the workflow registered"
     checks = {c["subject"]: c for c in record["objective_checks"]}
     expected = decide(policy, status=record["status"], candidate_from=acc["candidate_from"], checks=checks,
-                      verdict=record["review"]["verdict"])
+                      verdict=record["review"]["verdict"], third=third_of(record))
     if (acc["route"], acc["accepted"]) != (expected["route"], expected["accepted"]):
         return f"the acceptance decision does not follow the policy (expected {expected['reason']})"
     accepted = (acc["candidate_answer"], acc["candidate_from"]) if acc["accepted"] else (None, None)
@@ -157,4 +182,4 @@ def would_accept(record: dict[str, Any], policy: dict[str, str]) -> bool:
         return False
     checks = {c["subject"]: c for c in record["objective_checks"]}
     return decide(policy, status=record["status"], candidate_from=candidate_from, checks=checks,
-                  verdict=record["review"]["verdict"])["accepted"]
+                  verdict=record["review"]["verdict"], third=third_of(record))["accepted"]

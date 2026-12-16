@@ -46,6 +46,9 @@ SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
 INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
+# Drawn only when a workflow's acceptance policy needs a third independent solver for an agreed
+# answer (ADR 0005), after the other three roles have contributed. Not part of the draw of ROLES.
+CORROBORATION = "corroboration"
 MODES = ("fixed", "random", "constrained", "eligible", "eligible_contributors", "paired_contributors",
          "complementary_pairs", "rescue_pairs")
 ELIGIBLE_MODES = ("eligible", "eligible_contributors", "paired_contributors",
@@ -740,3 +743,36 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     out.pop("rankings", None)
     return out
 
+
+def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
+                 current: list[dict[str, str]], excluded_operators: set[str]) -> dict[str, Any]:
+    """The third independent solver for an agreed answer (ADR 0005). Pure and deterministic.
+
+    The draw's own ranking for the role ``corroboration``, over operators that hold no role in
+    the workflow and are not excluded, and over nodes that can solve this kind of task and are
+    established as independent of both the hypothesis and the derivation contributors. The
+    liveness gate applies, and under F a node F keeps out of solving is taken only if no other is
+    left. The same function gives the replacement when the third solver's role moves on (ADR 0004).
+    """
+    result: dict[str, Any] = {"constraints_applied": [C_CAPABILITY, "operator_holds_no_role",
+                                                      "independent_of_hypothesis_and_derivation"],
+                              "weakened": [], "unmet": []}
+    by_id = {e["node_id"]: e for e in pool}
+    holders = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] in ROLES}
+    pool, _ = _annotate(_gate(pool, requirements, result), requirements)
+    taken = {a["operator_id"] for a in current} | set(excluded_operators)
+    kind = requirements["task_kind"]
+    rank = sorted({e["operator_id"] for e in by_id.values()},
+                  key=lambda o: rank_key(seed, workflow_id, CORROBORATION, o))
+    options = [e for e in _candidates(pool, seed, workflow_id, CORROBORATION, rank, taken)
+               if kind in e["capabilities"]
+               and all(independent(e, holders[r])["established"] for r in ("hypothesis", "derivation"))]
+    preferred = [e for e in options if e.get("solver_eligible", True)]
+    chosen = (preferred or options or [None])[0]
+    if chosen is None:
+        return {**result, "outcome": "insufficient", "assignments": [],
+                "unmet": ["no node independent of both contributors, under an operator with no role here"]}
+    if not chosen.get("solver_eligible", True):
+        result["weakened"] = [C_CONTRIBUTOR_ELIGIBLE]
+    return {**result, "outcome": "assigned",
+            "assignments": [{"role": CORROBORATION, "node_id": chosen["node_id"], "operator_id": chosen["operator_id"]}]}

@@ -33,7 +33,7 @@ import statistics
 from dataclasses import replace
 from typing import Any, Callable
 
-from .. import selection
+from .. import acceptance, selection
 from ..config import FederationConfig, build_federation
 from ..providers import ModelProvider
 from ..tasks import Task
@@ -44,7 +44,8 @@ CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligibl
                   "F": "paired_contributors", "G": "complementary_pairs", "H": "rescue_pairs"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
-            "contributor_readmitted", "pair_preference_active", "roles_moved_on", "liveness_gated", "reproduced", "agreed", "agreed_wrong",
+            "contributor_readmitted", "pair_preference_active", "roles_moved_on", "liveness_gated",
+            "third_asked", "third_agreed", "default_right", "default_wrong", "reproduced", "agreed", "agreed_wrong",
             "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -76,6 +77,11 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
     for task in tasks:
         r = fed.workflow.run(task)
         correct = scorer.is_correct(task, r.accepted_answer) if r.accepted_answer is not None else None
+        # What the default policy would have accepted from the same record (ADR 0003): the same draws
+        # and statuses, so a stricter policy can be compared with it seed by seed.
+        candidate = r.record.get("acceptance", {}).get("candidate_answer")
+        default_correct = scorer.is_correct(task, candidate) if (
+            r.ran and candidate is not None and acceptance.would_accept(r.record, acceptance.DEFAULT)) else None
         hyp = scorer.is_correct(task, r.hypothesis_answer) if r.ran else None
         der = scorer.is_correct(task, r.derivation_answer) if r.ran else None
         ind = r.record.get("independence", {}).get("hypothesis_vs_derivation", {})
@@ -90,6 +96,9 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
                      "pair_preference_active": _pair_preference_active(fed.registry.workflow(r.workflow_id).assignment,
                                                                        r.roles),
                      "roles_moved_on": r.withdrawals,
+                     "default_correct": default_correct,
+                     "third_asked": "corroboration" in r.record,
+                     "third_agreed": bool(r.record.get("corroboration", {}).get("agrees")),
                      "liveness_gated": bool((fed.registry.workflow(r.workflow_id).assignment or {})
                                             .get("liveness_excluded"))})
     fed.registry.verify_log()
@@ -106,6 +115,10 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "contributor_readmitted": sum(1 for x in rows if x["contributor_readmitted"]),
         "pair_preference_active": sum(1 for x in rows if x["pair_preference_active"]),
         "roles_moved_on": sum(x["roles_moved_on"] for x in rows),
+        "default_right": sum(1 for x in rows if x["default_correct"] is True),
+        "default_wrong": sum(1 for x in rows if x["default_correct"] is False),
+        "third_asked": sum(1 for x in rows if x["third_asked"]),
+        "third_agreed": sum(1 for x in rows if x["third_agreed"]),
         "liveness_gated": sum(1 for x in rows if x["liveness_gated"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
         # Accepted on agreement alone, where the task has no check (ADR 0002 Part B). Also counted in
@@ -355,6 +368,10 @@ _LABELS = {
     "pair_preference_active": "Workflows where the pair test set aside a partner of the drawn hypothesis node (G, H)",
     "roles_moved_on": "Roles moved on without an answer (no answer, missed deadline, withdrawal; ADR 0004)",
     "liveness_gated": "Workflows whose draw left out a node by the liveness gate (ADR 0004)",
+    "third_asked": "Agreed answers sent to a third independent solver (ADR 0005)",
+    "third_agreed": "Agreed answers the third independent solver confirmed (ADR 0005)",
+    "default_right": "Right answers the default policy would accept from the same records",
+    "default_wrong": "Wrong answers the default policy would accept from the same records",
     "reproduced": "Reproduced",
     "agreed": "Agreed (no check; accepted on independent agreement)",
     "agreed_wrong": "Agreed but wrong",

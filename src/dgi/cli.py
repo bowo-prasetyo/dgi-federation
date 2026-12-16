@@ -460,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("experiment", help="compare role-assignment configurations A-G over many seeds (ADR 0001)")
     p.add_argument("--config", required=True, help="a pool config, e.g. configs/pool-mock.toml")
+    _acceptance_flag(p)
     p.add_argument("--tasks", required=True)
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
     p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F,G (G is not in the default)")

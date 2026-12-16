@@ -26,7 +26,7 @@
           "required": ["partial_check", "agreed"],
           "properties": {
             "partial_check": {"enum": ["always", "no_rejection", "reviewer_accepts", "never"]},
-            "agreed": {"enum": ["always", "no_rejection", "reviewer_accepts", "never"]}
+            "agreed": {"enum": ["always", "no_rejection", "reviewer_accepts", "never", "third_agrees"]}
           }
         },
         "candidate_answer": {"type": ["string", "null"]},
@@ -98,6 +98,13 @@
       }
     },
     "limitations": {"type": "array", "items": {"type": "string"}},
+    "corroboration": {
+      "description": "A third independent solver's answer, asked only when the acceptance policy needs it for an agreed answer (ADR 0005). Absent otherwise.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answer", "agrees"],
+      "properties": {"answer": {"type": ["string", "null"]}, "agrees": {"type": "boolean"}}
+    },
     "role_assignment": {
       "description": "How the contributors were chosen (ADR 0001). Absent in records made before task-scoped role assignment.",
       "type": "object",

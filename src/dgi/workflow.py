@@ -116,7 +116,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
                derivation_independence: dict[str, Any], expected_models: dict[str, str],
                role_assignment: dict[str, Any] | None = None,
-               acceptance_policy: dict[str, str] | None = None) -> dict[str, Any]:
+               acceptance_policy: dict[str, str] | None = None,
+               corroboration: dict[str, Any] | None = None, corroboration_asked: bool = False) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
     ``derivation_independence`` is :func:`dgi.diversity.independence` for the
@@ -236,9 +237,18 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
         {"subject": "derivation", **der_check.to_dict(), "complete": der_check.complete},
     ]
+    third_entry = None
+    if corroboration_asked:
+        # ADR 0005: a third independent solver, blind to both answers. It agrees when its answer is
+        # equivalent to the candidate, by the same comparison as hypothesis and derivation.
+        third_answer = (corroboration or {}).get("answer")
+        third_entry = {"answer": third_answer,
+                       "agrees": bool(accepted is not None and third_answer is not None
+                                      and answers_equivalent(task, accepted, third_answer) is True)}
     decision = acceptance.entry(acceptance.DEFAULT if acceptance_policy is None else acceptance_policy,
                                 status=status, candidate=accepted, candidate_from=accepted_from,
-                                checks={c["subject"]: c for c in checks}, verdict=verdict)
+                                checks={c["subject"]: c for c in checks}, verdict=verdict,
+                                third=None if third_entry is None else third_entry["agrees"])
     if accepted is not None and not decision["accepted"]:
         limitations.append(f"the candidate answer is not accepted under the workflow's acceptance policy: "
                            f"{decision['reason']} (ADR 0003)")
@@ -260,6 +270,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     }
     if role_assignment is not None:
         record["role_assignment"] = role_assignment
+    if third_entry is not None:
+        record["corroboration"] = third_entry
     schemas.validate("verification_record", record)
     return record
 
@@ -314,6 +326,9 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
                          "selection_protocol": selection.SELECTION_PROTOCOL,
                          "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
         acceptance_policy=acceptance.policy_of(wf.requirements),
+        corroboration=json.loads(store.get(inputs["corroboration"]["content_hash"])) if "corroboration" in inputs
+        else None,
+        corroboration_asked=wf.corroboration is not None,
     )
 
 
@@ -441,14 +456,28 @@ class Workflow:
         inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in arts.items()}
         record = compute_synthesis(self.registry, self.store, task, wid, inputs,
                                    allow_code_execution=self.allow_code_execution)
+        calls = 3
+        wf = self.registry.workflow(wid)
+        if record["status"] == "agreed" and acceptance.needs_third(acceptance.policy_of(wf.requirements)):
+            # ADR 0005: the policy accepts agreement only if a third independent solver confirms it.
+            # It is drawn now, from the ledger, and solves the task without seeing either answer.
+            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid))
+            third = self._contribute(wid, selection.CORROBORATION, "solve",
+                                     {"task_id": task.task_id, "sequence": 4, "artifact_type": "corroboration"})
+            if third is not None:
+                calls += 1
+                arts[selection.CORROBORATION] = third
+                inputs[selection.CORROBORATION] = {"checkpoint_id": third[1], "content_hash": third[0].content_hash}
+            record = compute_synthesis(self.registry, self.store, task, wid, inputs,
+                                       allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
                                                        self.checker_environment))
-        wf = self.registry.workflow(wid)
         content = {role: json.loads(self.store.get(art.content_hash)) for role, (art, _) in arts.items()}
         return WorkflowResult(
-            workflow_id=wid, task_id=task.task_id, record=record, checkpoint_ids=[hyp[1], der[1], rev[1]],
+            workflow_id=wid, task_id=task.task_id, record=record,
+            checkpoint_ids=[cp for _, cp in arts.values()],
             hypothesis_answer=content["hypothesis"]["answer"], derivation_answer=content["derivation"]["answer"],
-            model_calls=3, artifacts={role: art for role, (art, _) in arts.items()},
+            model_calls=calls, artifacts={role: art for role, (art, _) in arts.items()},
             roles={a["role"]: a["node_id"] for a in wf.current}, assignment_outcome=wf.outcome,
             withdrawals=len(wf.withdrawals),
         )

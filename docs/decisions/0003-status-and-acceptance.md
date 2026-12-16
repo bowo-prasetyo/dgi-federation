@@ -76,7 +76,7 @@ Phase 1 has two named policies (`dgi.acceptance.POLICIES`): `default`, and **`st
 
 ## 7. Amendment 1: risk-based acceptance profiles
 
-- **Status:** **Proposed** (2026-12-16), from the owner's proposal. The two new policies are built. The third-solver test in §7.4 **met both conditions, narrowly**: on the hard factual set, three-way agreement was wrong 9.5% of the time against 20.2% for two-way, and kept 53.3% of the right agreements ([acceptance-profiles.md](../results/acceptance-profiles.md)). A rule for it is the next ADR.
+- **Status:** **Accepted** (2026-12-16), by the owner, after the third-solver test below. From the owner's proposal. The two new policies are built. The third-solver test in §7.4 **met both conditions, narrowly**: on the hard factual set, three-way agreement was wrong 9.5% of the time against 20.2% for two-way, and kept 53.3% of the right agreements ([acceptance-profiles.md](../results/acceptance-profiles.md)). The rule is [ADR 0005](0005-third-independent-solver.md), which changes `high_stakes` to `agreed: third_agrees` if its own test passes.
 
 ### 7.1 Principle
 

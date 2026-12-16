@@ -93,7 +93,7 @@ dgi reviews --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/r
 [ "$CODE" = true ] || dgi gating --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/gating"
 if [ -n "${CONFIGURATIONS:-}" ]; then
   dgi experiment --config "$run_config" --tasks "$tasks" --replay "$rec" --seeds "${SEEDS:-20}" \
-    --configurations "$CONFIGURATIONS" --out "$OUT/experiment" "${warm[@]}"
+    --configurations "$CONFIGURATIONS" --out "$OUT/experiment" --acceptance "$ACCEPTANCE" "${warm[@]}"
 fi
 
 if [ "$PAIR_CEILING" = true ]; then
