@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
-- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed).
+- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised once (Revision 1, §10.6).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -242,7 +242,7 @@ Each step's conditions are fixed here, before any code is written. A step that d
 The build comes in this order, each step in its own pull request:
 1. the split and the new clock: items 1, 2 and 6, and §10.8 items 1 to 6;
 2. commit and reveal: items 5 and 7;
-3. CometBFT: items 3 and 4, and §10.8's repeat with real processes.
+3. CometBFT: items 3 and 4, and §10.8's repeats with real processes (items 3 and 6.1).
 
 ## 10. Amendment 1: application lifecycle and crash recovery
 
@@ -277,15 +277,23 @@ Nothing from a block reaches disk until its `Commit`, and nothing from a block i
 ### 10.3 The stages
 
 1. **`InitChain`.** Loads the genesis validator set and the initial state from the genesis file. It checks the application version in the genesis file (§5.4): a node whose version differs refuses to start.
-2. **`PrepareProposal`** (the proposer only). Takes operations from the mempool in the order they arrived, within the block's size limit. It may leave out an operation that would be rejected; this saves space and is never needed for safety. It changes no state.
-3. **`ProcessProposal`** (every validator). Checks the proposal's **structure only**:
+2. **`PrepareProposal`** (the proposer only). Builds the block in this order, within its size limit:
+   1. the inclusion reports from the last commit, as one operation (§10.6);
+   2. every operation those reports force (§10.6);
+   3. other deadline-sensitive operations (§10.6), in the order they arrived;
+   4. the rest of the mempool, in the order it arrived.
+
+   It may leave out an operation that would be rejected, except a forced one; this saves space and is never needed for safety. It changes no state. (Revised with §10.6 Revision 1.)
+3. **`ProcessProposal`** (every validator). Checks the proposal's **structure**:
    - every operation decodes and is in canonical encoding;
    - its `op_id` matches its operation and payload;
    - it names this network;
    - the operations and the block are within the size limits.
 
-   It does **not** check operations against state. An operation valid when it reached the mempool can be invalid by its turn in the block, after the operations before it are applied; §3.4 keeps it, marked rejected. Validators must also accept and reject a proposal identically, or the chain can stall, and checks that depend only on the proposal's bytes guarantee that. It changes no state, and may be called several times for blocks that are never decided.
-4. **Vote extensions are off.** They are noted for the beacon ADR (§8): they are the natural place for validators' shares of a threshold beacon.
+   It also checks **forced inclusion** (§10.6): the inclusion reports are valid, and every operation they force is in the block or already committed. That check reads only the proposal, the validator set and the operation ids in committed state.
+
+   It does **not** check whether operations are valid against state. An operation valid when it reached the mempool can be invalid by its turn in the block, after the operations before it are applied; §3.4 keeps it, marked rejected. Validators must also accept and reject a proposal identically, or the chain can stall. Checks that depend only on the proposal and on committed state guarantee that. It changes no state, and may be called several times for blocks that are never decided.
+4. **Vote extensions carry inclusion reports, and nothing else** (§10.6). `ExtendVote` returns the validator's report; `VerifyVoteExtension` checks only its form (a list of operation ids within the size limit). (Revised with §10.6 Revision 1; the first version turned vote extensions off.) The beacon ADR (§8) may add validators' shares of a threshold beacon to them.
 5. **`FinalizeBlock`.** Applies each operation of the decided block, in order, to the block draft, and returns a result for each, the validator updates and the app hash (§3.1). The block's time is **not** given to the state machine: its context stays height, position and network id. CometBFT puts the app hash in the next block's header, so a validator whose state differs is found one height later.
 6. **`Commit`.** Writes the block draft to disk in one atomic step (§10.4), then makes it the committed state. The mempool is then rechecked (`CheckTx`) against the new committed state.
 
@@ -307,15 +315,69 @@ Inside `FinalizeBlock` there are two kinds of failure, and they are handled diff
 
 ### 10.6 Deadlines and the proposer (amends ADR 0004 §6)
 
+- **Revision 1** (2026-12-16), after the owner's review. It replaces the first version of this section, which is kept at the end of it.
+
+#### 10.6.1 The problem
+
 The proposer decides which operations enter its block. A Byzantine proposer can leave a node's checkpoint out until the role's deadline has passed, and so make an honest node miss a deadline. Anyone could then record the missed deadline against it.
 
-CometBFT rotates the proposer among validators. So:
+This is more than a liveness problem. A proposer who can delay chosen checkpoints past their deadlines **chooses which nodes keep their roles**: the role moves on to the next node in the draw (ADR 0004 §3 item 3). That is the "decline to redraw" attack of ADR 0001 §4.3, carried out through block contents. ADR 0004's liveness gate limits what it does to the victim's record, but not the steering of the draw.
 
-1. **A deadline spans at least n blocks**, where n is the number of validators. With equal voting power, every validator then proposes at least once within it. Since at most f of them are Byzantine, an honest proposer gets at least one turn.
-2. **A workflow's `deadline` below that minimum is refused at registration.** The minimum is computed from the validator set at the workflow's height.
-3. With one validator (step 1 of §5.1), the minimum is one block, and Phase 1 replays are unchanged.
+#### 10.6.2 What was wrong with the first version
 
-This sets a floor for ADR 0004 §6's open default. It does not choose the default.
+The first version required a deadline to span at least n blocks, on the ground that every validator then proposes at least once. That does not hold, for two reasons.
+
+1. **Proposer turns are counted in rounds, not committed heights.** Proposer priority moves on at every round. A proposer that fails to produce a usable block hands the height to the next round's proposer, and timeout settings can let one validator produce several committed blocks in a row, even against validators of equal voting power. CometBFT gives no bound on which proposers' blocks are committed.
+2. **An honest proposer's turn does not include a given operation.** It proposes what reached its mempool, gossip is best effort, blocks have size limits, and the proposer controls the contents of its proposal.
+
+No rule counted in blocks alone can force an operation in.
+
+#### 10.6.3 Decision: forced inclusion through vote extensions
+
+What can force an operation in is that **honest validators refuse a block that leaves out an operation they all hold.**
+
+1. **Deadline-sensitive operations.** Only these can be forced:
+   - a checkpoint under a live grant, for that grant's role;
+   - a `no_answer` or `withdrawn` event (ADR 0004 §3 item 1) for a live grant.
+
+   Every other operation is ordered as before.
+2. **Validators report what they hold.** When a validator precommits at height h, its vote extension (§10.3 item 4) lists the operation ids of the deadline-sensitive operations it holds in its mempool and that pass `CheckTx` against its committed state, oldest first, up to a size limit.
+3. **The next proposer must include them.** The proposer at h + 1 receives the signed extensions of the commit for h. Its block must start with an `inclusionReports` operation that carries those extensions. The extensions must be signed by validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them: an operation is forced if extensions signed by **more than a third** of the voting power report it, unless it is already committed.
+4. **`ProcessProposal` enforces it.**
+   - It checks each extension's signature against the validator set at h.
+   - It checks that the extensions carry more than two thirds of the voting power.
+   - It checks that every forced operation is in the block.
+
+   A block that fails any of these is rejected, and the height goes to another round and another proposer. Each round's proposal is checked the same way.
+5. **Why the thresholds hold.** Honest validators hold more than two thirds of the voting power, and the extensions in a block carry more than two thirds. So the honest validators among them carry more than a third, whichever extensions the proposer chose to leave out. An operation reported by **every** honest validator is therefore always forced. Validators below a third of the power, all Byzantine, cannot force anything by themselves.
+6. **The quota.** At most a fixed number of operations per block can be forced (a consensus parameter, in the genesis file). If more qualify, those with the lowest operation ids are forced, and the rest are reported again at the next height. Only holders of live grants can produce deadline-sensitive operations, so the number that can qualify is bounded by the number of live grants. The guarantee below holds while forced operations per block stay within the quota; the build measures the margin.
+7. **The reports are recorded.** `inclusionReports` is an operation in the block. The state machine checks it as `ProcessProposal` did and changes no other state, so the chain keeps a tamper-evident record of which validators held which operations, and when. It is not part of the applied-operations log of §3.5, which keeps the Phase 1 entry format.
+8. **Clients send deadline-sensitive operations to every validator directly**, not to one validator to gossip.
+9. **The minimum deadline is 3 blocks.** A workflow's `deadline` below it is refused at registration. Three blocks cover: the grant becomes final; the operation reaches the validators before their next precommit; it is forced into the following block.
+10. **One validator** (step 1 of §5.1). A proposer cannot censor itself, so the single-validator orderer runs with vote extensions off and puts no `inclusionReports` in its blocks. Phase 1 replays are unchanged.
+
+#### 10.6.4 What it guarantees, and what it does not
+
+> **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for a deadline-sensitive operation that every honest validator held in its mempool before precommitting at height *deadline − 1*, while forced operations stay within the quota.
+
+The guarantee does not cover:
+
+- **An operation that does not reach the honest validators.** The node's own network failed, or a partition cut it off. Its deadline can still be missed. That cannot be told apart from a node outage, so it is a liveness event under ADR 0004, and the gate's tolerance (25% of grants) is there for it.
+- **An operation that only some honest validators hold.** It may be forced, depending on which extensions the proposer includes, but nothing guarantees it. Sending to every validator (item 8) is how a client avoids this.
+- **Delay below the deadline.** A Byzantine proposer can still order operations within its block and delay unforced ones by a block. ADR 0004 already counts only whether a deadline was met.
+- **A quota overrun.** If more operations qualify than the quota allows, some may miss their deadline.
+
+This sets a floor (3 blocks) for ADR 0004 §6's open default. It does not choose the default.
+
+ABCI++ gives the proposer the vote extensions of the last commit in `PrepareProposal`. The exact field names, the consensus parameter that turns vote extensions on, and their size limits are confirmed in the build spike (§5.4) and recorded here.
+
+#### 10.6.5 The first version, replaced
+
+> CometBFT rotates the proposer among validators. So:
+>
+> 1. **A deadline spans at least n blocks**, where n is the number of validators. With equal voting power, every validator then proposes at least once within it. Since at most f of them are Byzantine, an honest proposer gets at least one turn.
+> 2. **A workflow's `deadline` below that minimum is refused at registration.** The minimum is computed from the validator set at the workflow's height.
+> 3. With one validator (step 1 of §5.1), the minimum is one block, and Phase 1 replays are unchanged.
 
 ### 10.7 The single-validator orderer uses the same lifecycle
 
@@ -326,7 +388,7 @@ The single-validator orderer of §5.1 step 1 drives the state machine through th
 In tests, on the single-validator orderer:
 
 1. **Proposals change nothing.** Calling `PrepareProposal` and `ProcessProposal` repeatedly, on proposals that are rejected, never decided, or decided later, leaves the committed state and its app hash unchanged. A query made during `FinalizeBlock` sees committed state.
-2. **`ProcessProposal` depends only on the proposal.** It accepts a proposal holding an operation that state would reject, and rejects one holding an undecodable operation, an `op_id` that does not match, another network's operation or an oversized block.
+2. **`ProcessProposal` depends only on the proposal and committed state.** It accepts a proposal holding an operation that state would reject, and rejects one holding an undecodable operation, an `op_id` that does not match, another network's operation or an oversized block.
 3. **Crash recovery.** A crash is injected at each point:
    - during `FinalizeBlock`;
    - between `FinalizeBlock` and `Commit`;
@@ -336,8 +398,19 @@ In tests, on the single-validator orderer:
    In every case the node restarts, catches up, and reaches the same height and app hash as a node that never stopped, with no partial block on disk.
 4. **Unrecoverable gaps are refused.** A node whose written state is ahead of the engine, or behind by more than one block with nothing to replay from, refuses to start.
 5. **An unexpected exception stops the node.** An exception other than `RegistryError`, raised inside `FinalizeBlock`, stops the node, records nothing as rejected and writes nothing from the block.
-6. **A censoring proposer cannot cause a missed deadline.** With n simulated validators in rotation, one of which leaves out a node's checkpoint whenever it proposes, the checkpoint is recorded before the deadline. A `deadline` below n blocks is refused at registration.
+6. **Forced inclusion** (§10.6, Revision 1). On a simulated network of four validators with equal voting power, one of them Byzantine. The network is simulated in process: a proposer per round in rotation, and a proposal committed only if validators with more than two thirds of the power accept it in `ProcessProposal`. It is not a consensus protocol; it exercises the application's side.
+   1. **A censoring proposer.** The Byzantine validator, whenever it proposes, leaves out a checkpoint that every honest validator reports. Its block is rejected by the honest validators, and the checkpoint is recorded before the deadline.
+   2. **Dropped extensions.** A proposal whose extensions carry two thirds of the voting power or less is rejected.
+   3. **Forged or misattributed extensions.** A proposal carrying an extension with a bad signature, or one from a validator outside the set, is rejected.
+   4. **A minority cannot force.** An operation reported by validators with a third of the power or less is not forced: a block without it is accepted.
+   5. **The quota.** With more forced operations than the quota, the block holds exactly the quota's worth, those with the lowest operation ids, and is accepted.
+   6. **The minimum deadline.** A `deadline` below 3 blocks is refused at registration.
+   7. **One validator.** On the single-validator orderer, no `inclusionReports` operation appears, and §9 item 1 still holds.
 
-With CometBFT (§5.1 step 2): item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others.
+   (Revised with §10.6 Revision 1. The first version tested n simulated validators in rotation against a deadline of n blocks.)
 
-These items join step 1 of §9's build order (the split and the new clock). Item 6's validator rotation is simulated there; the CometBFT step repeats it with real proposers.
+With CometBFT (§5.1 step 2):
+- item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others;
+- item 6.1 is repeated with real proposers: a validator modified to leave out a reported checkpoint does not stop it being recorded before the deadline.
+
+These items join step 1 of §9's build order (the split and the new clock). Item 6 uses the simulated network there; the CometBFT step repeats items 3 and 6.1 with real processes.
