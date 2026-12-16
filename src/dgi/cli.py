@@ -201,6 +201,26 @@ def _cmd_gating(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_third_solver(args: argparse.Namespace) -> int:
+    """Would a third independent solver make agreement safer? (ADR 0003 §7.)"""
+    from .eval.third import render_third_solver, third_solver
+
+    cfg = load_config(Path(args.config))
+    try:
+        result = third_solver(cfg, load_tasks(Path(args.tasks)), Path(args.cache))
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    md = render_third_solver(result)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "third.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "third.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
 def _cmd_pair_ceiling(args: argparse.Namespace) -> int:
     """How much choosing the derivation partner could gain (ADR 0001 §19)."""
     from .eval.pairs import pair_ceiling, render_pair_ceiling
@@ -520,6 +540,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--learn-cache", help="its recording")
     p.add_argument("--out", help="write pairs.json and pairs.md here")
     p.set_defaults(func=_cmd_pair_ceiling)
+
+    p = sub.add_parser("third-solver", help="would a third independent solver make agreement safer? From a "
+                                            "recording (ADR 0003 §7)")
+    p.add_argument("--config", required=True)
+    p.add_argument("--tasks", required=True, help="the task set the recording was made on")
+    p.add_argument("--cache", required=True, help="the recording (dgi record)")
+    p.add_argument("--out", help="write third.json and third.md here")
+    p.set_defaults(func=_cmd_third_solver)
 
     p = sub.add_parser("verify-ledger", help="replay and re-validate a persisted registry")
     p.add_argument("--state-dir", required=True)

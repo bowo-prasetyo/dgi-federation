@@ -39,12 +39,16 @@ on:
         type: boolean
         default: false
       acceptance_policy:
-        description: "The acceptance policy the workflows register (ADR 0003): default, or strict"
+        description: "The acceptance policy the workflows register (ADR 0003 §7): default, reviewed, strict or high_stakes"
         type: choice
-        options: ["default", "strict"]
+        options: ["default", "reviewed", "strict", "high_stakes"]
         default: "default"
       pair_ceiling:
         description: "Also write the pair ceiling analysis (ADR 0001 §19); learns from the warm-up recording if given"
+        type: boolean
+        default: false
+      third_solver:
+        description: "Also write the third-solver analysis: would a third independent solver make agreement safer? (ADR 0003 §7)"
         type: boolean
         default: false
       sealed_answers:
@@ -125,6 +129,7 @@ jobs:
           SEALED: ${{ inputs.sealed_answers }}
           ACCEPTANCE: ${{ inputs.acceptance_policy }}
           PAIR_CEILING: ${{ inputs.pair_ceiling }}
+          THIRD_SOLVER: ${{ inputs.third_solver }}
           WARM_UP: ${{ inputs.warm_up }}
           WARM_NOTEBOOK: ${{ inputs.warm_up_notebook }}
           OUT: replay
