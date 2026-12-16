@@ -1,6 +1,6 @@
 # ADR 0006: The registry recomputes every synthesis from what the nodes signed
 
-- **Status:** **Proposed** (2026-12-16). Built. Its check is fixed in §6 and recorded in [synthesis-substance.md](../results/synthesis-substance.md).
+- **Status:** **Proposed** (2026-12-16). Built. Its check (§6) **met all three conditions**: every forgery is refused (the forged third-solver agreement was accepted on the code before), real recordings replay with identical results, and checks run again differ in 0 recorded outcomes ([synthesis-substance.md](../results/synthesis-substance.md)).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.5 (verification), §4.7 (statuses), §8 (the ledger)
 - **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) §8 (synthesis as a computation anyone can submit) and §18 (sealed scores, which already work this way), [ADR 0003](0003-status-and-acceptance.md) (acceptance), [ADR 0005](0005-third-independent-solver.md) (the third solver, whose gap the owner found)
