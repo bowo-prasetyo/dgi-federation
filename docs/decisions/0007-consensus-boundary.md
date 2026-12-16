@@ -2,6 +2,7 @@
 
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
+- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -239,6 +240,104 @@ Each step's conditions are fixed here, before any code is written. A step that d
 7. **Commit and reveal keeps honest results.** Commit and reveal changes registrations and adds operations, so the ledger cannot stay identical. The two replays of item 1, run once commit and reveal is built, must give identical experiment tables and evaluation results to item 1, and checks run again must differ in 0 recorded outcomes.
 
 The build comes in this order, each step in its own pull request:
-1. the split and the new clock: items 1, 2 and 6;
+1. the split and the new clock: items 1, 2 and 6, and §10.8 items 1 to 6;
 2. commit and reveal: items 5 and 7;
-3. CometBFT: items 3 and 4.
+3. CometBFT: items 3 and 4, and §10.8's repeat with real processes.
+
+## 10. Amendment 1: application lifecycle and crash recovery
+
+- **Status:** Proposed (2026-12-16), from the owner's review of §3 and §5. To be accepted together with this ADR. Nothing is built yet. Its check (§10.8) is fixed here, before any code is written.
+
+### 10.1 Context
+
+§3 defines `apply(state, operation, context)` and an ordering layer, but not the full life of the application under CometBFT. ABCI++ (ABCI 2.0) calls a consensus application in distinct stages:
+
+- `PrepareProposal`: the proposer builds a block from its mempool;
+- `ProcessProposal`: every validator decides whether to vote for a proposed block;
+- `FinalizeBlock`: the decided block is executed;
+- `Commit`: the application makes the result durable.
+
+Proposals can be prepared and processed several times, over several rounds, before one block is decided, and some are never decided. So three risks need rules:
+- state built for a proposal must never replace committed state;
+- finalized state must be written to disk consistently;
+- a crash must not leave the application and CometBFT at heights that cannot be reconciled.
+
+Today's `LocalRegistry` also changes state and writes to disk one entry at a time. Under blocks, the unit of commitment is the block.
+
+### 10.2 Three kinds of state, kept apart
+
+| State | Built by | Read by | Lifetime |
+|---|---|---|---|
+| **Committed** | `Commit` | `Info`, `Query`, `CheckTx`, clients (§3.3) | Written to disk; the only state that survives a restart |
+| **Block draft** | `FinalizeBlock`, on a copy of committed state | nothing outside the block being executed | Becomes committed at `Commit`; thrown away if the process stops first |
+| **Proposal scratch** | `PrepareProposal` or `ProcessProposal`, only if they execute anything | nothing | Thrown away when the call returns |
+
+Nothing from a block reaches disk until its `Commit`, and nothing from a block is visible to queries until then.
+
+### 10.3 The stages
+
+1. **`InitChain`.** Loads the genesis validator set and the initial state from the genesis file. It checks the application version in the genesis file (§5.4): a node whose version differs refuses to start.
+2. **`PrepareProposal`** (the proposer only). Takes operations from the mempool in the order they arrived, within the block's size limit. It may leave out an operation that would be rejected; this saves space and is never needed for safety. It changes no state.
+3. **`ProcessProposal`** (every validator). Checks the proposal's **structure only**:
+   - every operation decodes and is in canonical encoding;
+   - its `op_id` matches its operation and payload;
+   - it names this network;
+   - the operations and the block are within the size limits.
+
+   It does **not** check operations against state. An operation valid when it reached the mempool can be invalid by its turn in the block, after the operations before it are applied; §3.4 keeps it, marked rejected. Validators must also accept and reject a proposal identically, or the chain can stall, and checks that depend only on the proposal's bytes guarantee that. It changes no state, and may be called several times for blocks that are never decided.
+4. **Vote extensions are off.** They are noted for the beacon ADR (§8): they are the natural place for validators' shares of a threshold beacon.
+5. **`FinalizeBlock`.** Applies each operation of the decided block, in order, to the block draft, and returns a result for each, the validator updates and the app hash (§3.1). The block's time is **not** given to the state machine: its context stays height, position and network id. CometBFT puts the app hash in the next block's header, so a validator whose state differs is found one height later.
+6. **`Commit`.** Writes the block draft to disk in one atomic step (§10.4), then makes it the committed state. The mempool is then rechecked (`CheckTx`) against the new committed state.
+
+### 10.4 Persistence and crash recovery
+
+1. **What `Commit` writes.** For each block, in one atomic append: its height, its operations with their results (applied, or rejected with a code), and the app hash. Atomic means a temporary file that is flushed to disk and then renamed into place, or one database transaction. Heights on disk have no gaps and no partial blocks.
+2. **The applied operations are the Phase 1 log** (§3.5), so the same file serves `dgi verify-ledger`.
+3. **Starting up.** CometBFT calls `Info`, and the application answers with its last committed height and app hash. CometBFT then replays from its own block store any block the application lacks, through `FinalizeBlock` and `Commit`.
+4. **Two gaps are allowed.** At start, the application is at CometBFT's height, or one block behind it (it stopped between `FinalizeBlock` and `Commit`, or while writing). In any other case, ahead of CometBFT or behind by more than CometBFT can replay, the node refuses to start. It never guesses.
+5. **Replaying a block gives the same result.** Applying block H to committed state H − 1 a second time gives the same results and the same app hash. This follows from determinism; §10.8 tests it directly.
+6. **State on restart** is rebuilt by applying the written operations from genesis, as `verify_log` does today. Snapshots and state sync are left for later: a new validator replays from genesis.
+
+### 10.5 A rejection is not a crash
+
+Inside `FinalizeBlock` there are two kinds of failure, and they are handled differently.
+
+- **A `RegistryError`** is a rejection by a protocol rule. It is deterministic, so the operation is recorded as rejected with its code and has no effect (§3.4).
+- **Any other exception stops the node.** It is never recorded as a rejection, and nothing from the block is written. An unexpected error (a bug, memory running out, a library difference) need not happen on every validator. Recording it as a rejection would make validators disagree without anyone noticing. Stopping is visible, and the app-hash check (§10.3 item 5) catches anything else.
+
+### 10.6 Deadlines and the proposer (amends ADR 0004 §6)
+
+The proposer decides which operations enter its block. A Byzantine proposer can leave a node's checkpoint out until the role's deadline has passed, and so make an honest node miss a deadline. Anyone could then record the missed deadline against it.
+
+CometBFT rotates the proposer among validators. So:
+
+1. **A deadline spans at least n blocks**, where n is the number of validators. With equal voting power, every validator then proposes at least once within it. Since at most f of them are Byzantine, an honest proposer gets at least one turn.
+2. **A workflow's `deadline` below that minimum is refused at registration.** The minimum is computed from the validator set at the workflow's height.
+3. With one validator (step 1 of §5.1), the minimum is one block, and Phase 1 replays are unchanged.
+
+This sets a floor for ADR 0004 §6's open default. It does not choose the default.
+
+### 10.7 The single-validator orderer uses the same lifecycle
+
+The single-validator orderer of §5.1 step 1 drives the state machine through the same calls (`InitChain`, `PrepareProposal`, `ProcessProposal`, `FinalizeBlock`, `Commit`, `Info`), in process. The lifecycle and crash tests then run in the first build, without CometBFT, and the CometBFT step only replaces the engine behind them.
+
+### 10.8 Check, fixed before the build
+
+In tests, on the single-validator orderer:
+
+1. **Proposals change nothing.** Calling `PrepareProposal` and `ProcessProposal` repeatedly, on proposals that are rejected, never decided, or decided later, leaves the committed state and its app hash unchanged. A query made during `FinalizeBlock` sees committed state.
+2. **`ProcessProposal` depends only on the proposal.** It accepts a proposal holding an operation that state would reject, and rejects one holding an undecodable operation, an `op_id` that does not match, another network's operation or an oversized block.
+3. **Crash recovery.** A crash is injected at each point:
+   - during `FinalizeBlock`;
+   - between `FinalizeBlock` and `Commit`;
+   - during the write at `Commit`;
+   - after `Commit`.
+
+   In every case the node restarts, catches up, and reaches the same height and app hash as a node that never stopped, with no partial block on disk.
+4. **Unrecoverable gaps are refused.** A node whose written state is ahead of the engine, or behind by more than one block with nothing to replay from, refuses to start.
+5. **An unexpected exception stops the node.** An exception other than `RegistryError`, raised inside `FinalizeBlock`, stops the node, records nothing as rejected and writes nothing from the block.
+6. **A censoring proposer cannot cause a missed deadline.** With n simulated validators in rotation, one of which leaves out a node's checkpoint whenever it proposes, the checkpoint is recorded before the deadline. A `deadline` below n blocks is refused at registration.
+
+With CometBFT (§5.1 step 2): item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others.
+
+These items join step 1 of §9's build order (the split and the new clock). Item 6's validator rotation is simulated there; the CometBFT step repeats it with real proposers.
