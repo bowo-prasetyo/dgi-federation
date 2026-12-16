@@ -2,7 +2,7 @@
 
 [ADR 0006](../decisions/0006-synthesis-substance.md) makes the registry recompute every synthesis record from the contents its nodes signed, and refuse any record that does not follow from them. This page records the check ADR 0006 §6 fixed before it ran.
 
-**Status: all three conditions met.** Run 2026-12-16.
+**Status: all three conditions met; ADR 0006 and its amendment accepted by the owner.** Run 2026-12-16.
 
 ## 1. The forgeries
 

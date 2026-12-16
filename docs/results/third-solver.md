@@ -2,7 +2,7 @@
 
 [ADR 0005](../decisions/0005-third-independent-solver.md) lets `high_stakes` accept an agreed answer only when a third independent solver, blind to both answers, agrees. This page records the test ADR 0005 §5 fixed before it ran.
 
-**Status: all three conditions met.** `high_stakes` keeps `agreed: third_agrees`. Run 2026-12-16.
+**Status: all three conditions met; ADR 0005 accepted by the owner.** `high_stakes` keeps `agreed: third_agrees`. Run 2026-12-16.
 
 ## Runs
 
