@@ -2,7 +2,7 @@
 
 [ADR 0003 §7](../decisions/0003-status-and-acceptance.md#7-amendment-1-risk-based-acceptance-profiles) adds risk-based acceptance profiles (`default`, `reviewed`, `strict`, `high_stakes`) and fixes, before it ran, a test of whether a third independent solver would make agreement safer. This page records both, from three replays of existing recordings.
 
-**Status: the third-solver test met both conditions, narrowly.** A rule for a third independent solver is worth building; it gets its own ADR. Run 2026-12-16.
+**Status: the third-solver test met both conditions, narrowly.** A rule for a third independent solver is worth building; it gets its own ADR. Run 2026-12-16. Since then [ADR 0005](../decisions/0005-third-independent-solver.md) built it, and `high_stakes` became `agreed: third_agrees` after its own test ([third-solver.md](../results/third-solver.md)); the `high_stakes` rows below are from before that.
 
 ## Runs
 
