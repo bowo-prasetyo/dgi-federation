@@ -343,7 +343,8 @@ def test_any_member_can_reproduce_the_synthesis_and_it_is_recorded_once(pool_con
 
     records_before = copy.deepcopy(fed.registry.state.records)
     other_env = build_synthesis(fed.registry.network_id, r.workflow_id, again["inputs"], again["record"],
-                                {**env, "dependencies": {**env["dependencies"], "sympy": "0.0-other"}})
+                                {**env, "dependencies": {**env["dependencies"], "sympy": "0.0-other"}},
+                                again["contents"])
     fed.registry.submit_synthesis(other_env)
     assert len(wf.syntheses) == 2  # recorded, environment named
     assert fed.registry.state.records == records_before  # but not counted twice

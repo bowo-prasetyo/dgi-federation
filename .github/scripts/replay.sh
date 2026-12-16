@@ -121,7 +121,7 @@ if [ "$SEALED" = true ]; then
   dgi calibration score --state-dir "$state" --network-id "$network"  # before the reveal: nothing to score
   dgi calibration reveal --state-dir "$state" --network-id "$network" --secret "$secret"
   dgi calibration score --state-dir "$state" --network-id "$network"
-  dgi verify-ledger --state-dir "$state" --network-id "$network"
+  dgi verify-ledger --state-dir "$state" --network-id "$network" --tasks "$tasks" $([ "$CODE" = true ] && echo --code-execution)
   dgi calibration audit --state-dir "$state" --network-id "$network" --tasks "$tasks" --set-id "$SET" \
     --out "$OUT/sealed" > /dev/null || sealed_status=$?
 fi

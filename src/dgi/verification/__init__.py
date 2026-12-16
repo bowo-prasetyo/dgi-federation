@@ -7,6 +7,8 @@ is never an objective check: tasks with ``type = "none"`` return
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..tasks import Task
 from . import answers, math_sympy
 from .base import CheckResult
@@ -51,6 +53,22 @@ def _check(task: Task, answer: str | None, *, allow_code_execution: bool) -> Che
     if vtype == "none":
         return CheckResult("not_applicable", "none", "no objective verification method for this task")
     return CheckResult("error", vtype, f"unknown verifier type {vtype!r}")
+
+
+# The verifier fields answer comparison reads (``_equivalent``, ``answers.canonical``): how to compare
+# two answers, never what the right one is. A workflow registers them (ADR 0006), so the registry can
+# recompute agreement without the reference answer or hidden tests.
+COMPARISON_KEYS = ("type", "variable", "answer_type", "choices")
+
+
+def comparison_spec(task: Task) -> dict[str, Any]:
+    """How two answers to ``task`` are compared: the verifier's comparison fields only (ADR 0006)."""
+    return {k: task.verifier[k] for k in COMPARISON_KEYS if k in task.verifier}
+
+
+def comparison_task(task_id: str, kind: str, spec: dict[str, Any]) -> Task:
+    """A stand-in task that compares answers as the registered spec says, and can do nothing else."""
+    return Task(task_id=task_id, kind=kind, prompt="", answer_format="", verifier=dict(spec))
 
 
 def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:

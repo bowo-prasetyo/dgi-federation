@@ -42,6 +42,7 @@ from .canonical import content_hash, hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
 from .tasks import Task
+from .verification import COMPARISON_KEYS, CheckResult, comparison_task
 
 GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
@@ -196,8 +197,12 @@ def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
 
 def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_type: str, task_id: str,
                                 task_hash: str, requirements: dict[str, Any], seed_delay: int,
-                                requester_id: str, requester_key: KeyPair) -> dict[str, Any]:
+                                requester_id: str, requester_key: KeyPair,
+                                comparison: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``comparison``: how two answers to the task are compared (``verification.comparison_spec``),
+    fixed before any answer exists, so the registry can recompute agreement (ADR 0006)."""
     body = {
+        "comparison": {"type": "none"} if comparison is None else dict(comparison),
         "network_id": network_id,
         "requester_id": requester_id,
         "requester_public_key": requester_key.public,
@@ -758,8 +763,8 @@ class LocalRegistry:
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
         body = payload.get("body")
-        keys = {"network_id", "requester_id", "requester_public_key", "requirements", "seed_delay", "task_hash",
-                "task_id", "workflow_id", "workflow_type"}
+        keys = {"comparison", "network_id", "requester_id", "requester_public_key", "requirements", "seed_delay",
+                "task_hash", "task_id", "workflow_id", "workflow_type"}
         if not isinstance(body, dict) or set(body) != keys or set(payload) != {"operation", "body",
                                                                               "requester_signature"}:
             raise RegistryError("malformed workflow registration")
@@ -782,6 +787,10 @@ class LocalRegistry:
         if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_SEED_DELAY:
             raise RegistryError(f"seed_delay must be an integer in 1..{MAX_SEED_DELAY}")
         _check_requirements(body["requirements"])
+        comparison = body["comparison"]
+        if not isinstance(comparison, dict) or not set(comparison) <= set(COMPARISON_KEYS) \
+                or not isinstance(comparison.get("type"), str):
+            raise RegistryError(f"comparison names how answers are compared: a 'type', and only {COMPARISON_KEYS}")
         pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
@@ -1022,6 +1031,46 @@ class LocalRegistry:
 
         return commit
 
+    def _check_substance(self, wf: WorkflowState, payload: dict[str, Any]) -> None:
+        """The record must follow from what the nodes signed (ADR 0006).
+
+        The payload carries the content of every input. Each must be the content its node signed
+        (its checkpoint's content hash), and the record must be exactly what synthesis computes from
+        them: answers, agreement, the effective review verdict, the third solver's answer and
+        agreement, the status and the acceptance decision. Only the objective check outcomes are
+        taken from the record: running a check needs the reference answer or hidden tests, and a
+        named checker environment. They can be reproduced by anyone who has the tasks
+        (:func:`dgi.workflow.reproduce_checks`).
+        """
+        from .workflow import (
+            synthesis_from_contents,  # synthesis is deterministic code, not a model call
+        )
+
+        inputs, contents = payload["inputs"], payload["contents"]
+        if not isinstance(contents, dict) or set(contents) != set(inputs):
+            raise RegistryError("synthesis contents must give the content of every input")
+        parsed = {}
+        for role, text in contents.items():
+            if not isinstance(text, str) or content_hash(text.encode("utf-8")) != inputs[role]["content_hash"]:
+                raise RegistryError(f"the {role} content is not the one its node signed")
+            try:
+                parsed[role] = json.loads(text)
+            except ValueError as e:
+                raise RegistryError(f"the {role} content is not JSON") from e
+        record = payload["record"]
+        try:
+            checks = {c["subject"]: CheckResult(outcome=c["outcome"], method=c["method"], detail=c.get("detail", ""),
+                                                complete=bool(c.get("complete", False)))
+                      for c in record["objective_checks"]}
+            task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
+            expected = synthesis_from_contents(self, wf, task, parsed, checks["hypothesis"], checks["derivation"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise RegistryError(f"synthesis cannot be recomputed from its inputs: {e}") from e
+        if expected != record:
+            diff = sorted(k for k in set(expected) | set(record) if expected.get(k) != record.get(k))
+            raise RegistryError("the synthesis record does not follow from the signed contents (ADR 0006): "
+                                + ", ".join(diff))
+
     def _validate_withdrawal(self, payload: dict[str, Any]):
         if set(payload) != {"body", "signature", "result", "grants"}:
             raise RegistryError("malformed withdrawal")
@@ -1091,7 +1140,7 @@ class LocalRegistry:
         return commit
 
     def _validate_synthesis(self, payload: dict[str, Any]):
-        keys = {"network_id", "workflow_id", "inputs", "record", "record_hash", "checker_environment",
+        keys = {"network_id", "workflow_id", "inputs", "contents", "record", "record_hash", "checker_environment",
                 "method_reference"}
         if set(payload) != keys:
             raise RegistryError("malformed synthesis record")
@@ -1138,6 +1187,7 @@ class LocalRegistry:
                 raise RegistryError(f"{role} input content hash does not match its checkpoint")
             holders[role] = p["node_id"]
         holders.pop(selection.CORROBORATION, None)  # the third solver enters no quality record (ADR 0005)
+        self._check_substance(wf, payload)
 
         def commit() -> None:
             first = not wf.syntheses
