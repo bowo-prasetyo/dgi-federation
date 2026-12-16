@@ -461,7 +461,7 @@ A new federation, or a new kind of task, starts with empty records. F then works
 
 ## 15. Amendment 2: withdrawals in the paired record
 
-- **Status:** Accepted (2026-12-15), merged by the owner. Answers §10 item 4 for the solving roles, and §14.8.6 item 4.
+- **Status:** **Replaced** by [ADR 0004](0004-liveness.md) (2026-12-16, proposed): a withdrawal is a liveness event and no longer counts as a lost pair; the liveness gate takes over this rule's job. Before that: accepted (2026-12-15), merged by the owner; it answered §10 item 4 for the solving roles, and §14.8.6 item 4.
 
 ### 15.1 Context
 

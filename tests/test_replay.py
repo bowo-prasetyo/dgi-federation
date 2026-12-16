@@ -140,11 +140,12 @@ def test_recorded_failures_replay_as_the_same_failure(pool_config, hard_tasks, t
     with pytest.raises(ProviderError, match="no JSON"):
         providers["node-a"].solve(tasks[1])
     assert providers["node-a"].solve(tasks[0])["answer"] == "x"
-    # The workflow sees the failure exactly as it would live: an answer of None, with the error recorded.
+    # The workflow sees the failure exactly as it would live: the holder replies 'no answer' and its
+    # role moves on to the next node of the same draw (ADR 0004).
     fed = build_federation(pool_config, tasks, providers=providers)
     r = fed.workflow.run(tasks[1])
-    assert r.hypothesis_answer is None
-    assert any("provider error: model returned no JSON" in lim for lim in r.record["limitations"])
+    wf = fed.registry.workflow(r.workflow_id)
+    assert r.withdrawals >= 1 and {w["reason"] for w in wf.withdrawals} == {"no_answer"}
 
 
 # ---------------------------------------------------------------------------

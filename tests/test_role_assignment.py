@@ -230,26 +230,30 @@ def test_checkpoints_need_a_matching_unused_grant(pool_config, math_tasks):
 # Withdrawal and replacement
 # ---------------------------------------------------------------------------
 
-def test_unavailable_node_is_replaced_deterministically_and_recorded(pool_config, math_tasks):
+def test_an_offline_node_misses_its_deadline_and_is_replaced_deterministically(pool_config, math_tasks):
+    """ADR 0004: no reply is a missed deadline once the grant expires, checked by the registry against its
+    own height; the requester's word is not needed and no longer accepted."""
+    cfg = replace(pool_config, selection=replace(pool_config.selection, deadline=8))
     task = math_tasks[3]
-    probe = build_federation(pool_config, [task])
+    probe = build_federation(cfg, [task])
     probe.workflow.run(task)
     first = probe.registry.workflow(f"wf-{task.task_id}-1")
     down = first.holder("derivation")
 
-    fed = build_federation(pool_config, [task])
+    fed = build_federation(cfg, [task])
     del fed.bus._handlers[down["node_id"]]  # the node is offline
     r = fed.workflow.run(task)
     wf = fed.registry.workflow(r.workflow_id)
     assert r.ran and r.withdrawals == 1
     assert wf.withdrawals[0] | {"height": 0} == {"role": "derivation", "node_id": down["node_id"],
-                                               "operator_id": down["operator_id"], "reason": "unavailable",
-                                               "signer_kind": "requester", "height": 0, "outcome": "assigned"}
+                                               "operator_id": down["operator_id"], "reason": "missed_deadline",
+                                               "signer_kind": "ledger", "height": 0, "outcome": "assigned"}
     expected = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                      wf.assignment["assignments"], "derivation", {down["operator_id"]})
     assert r.roles["derivation"] == expected["assignments"][1]["node_id"]
     assert r.roles["derivation"] != down["node_id"]
     assert fed.registry.state.withdrawals_by_operator == {down["operator_id"]: 1}
+    assert fed.registry.state.records["liveness"][down["node_id"]]["missed_deadline"] == 1
     assert r.record["role_assignment"]["withdrawals"] == 1
     revoked = [g for g, s in wf.grant_status.items() if s == "revoked"]
     assert len(revoked) == 1 and wf.grants[revoked[0]]["subject"]["node_id"] == down["node_id"]
@@ -263,12 +267,13 @@ def test_withdrawal_signatures(pool_config, math_tasks):
     wf = fed.registry.workflow(wid)
     holder = wf.holder("review")
     reg = fed.registry
-    # The requester may only claim unavailability, not a withdrawal by the operator.
-    req = build_withdrawal_request(reg.network_id, workflow_id=wid, role="review", node_id=holder["node_id"],
-                                   reason="withdrawn", signer_kind="requester",
-                                   signer_id=fed.requester.requester_id, key=fed.requester.key)
-    with pytest.raises(RegistryError, match="signed by the node's operator"):
-        reg.record_withdrawal(reg.prepare_withdrawal(req))
+    # The requester can neither withdraw for the operator nor claim the node is unavailable (ADR 0004).
+    for reason in ("withdrawn", "unavailable"):
+        req = build_withdrawal_request(reg.network_id, workflow_id=wid, role="review", node_id=holder["node_id"],
+                                       reason=reason, signer_kind="requester",
+                                       signer_id=fed.requester.requester_id, key=fed.requester.key)
+        with pytest.raises(RegistryError, match="signed by the node's operator|reason must be one of"):
+            reg.record_withdrawal(reg.prepare_withdrawal(req))
     # A key that is not the operator's cannot withdraw for it.
     stranger = build_withdrawal_request(reg.network_id, workflow_id=wid, role="review", node_id=holder["node_id"],
                                         reason="withdrawn", signer_kind="operator", signer_id=holder["operator_id"],

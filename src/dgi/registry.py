@@ -47,7 +47,15 @@ GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
 GRANT_TTL = 10_000  # ledger heights a role grant stays valid (protocol-defined expiry, ADR 0001 §5)
 MAX_SEED_DELAY = 16
-WITHDRAWAL_REASONS = ("withdrawn", "unavailable")
+# Why a role moved on without the holder's contribution (ADR 0004). Each is a liveness
+# event, never an epistemic result, and each names who may record it:
+#   withdrawn        the node's operator, signed with the operator's key;
+#   no_answer        the node itself, signed with its key: it replied without an answer or
+#                    a verdict (for example its model failed);
+#   missed_deadline  anyone, unsigned: the registry checks it against its own height (the
+#                    grant expired with nothing recorded). A requester's claim that a node
+#                    was unavailable is no longer accepted: it could swap a role holder.
+WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline")
 
 
 class RegistryError(ValueError):
@@ -94,6 +102,7 @@ class WorkflowState:
     withdrawals: list[dict[str, Any]] = field(default_factory=list)
     grants: dict[str, dict[str, Any]] = field(default_factory=dict)
     grant_status: dict[str, str] = field(default_factory=dict)  # grant_id -> active | used | revoked
+    contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
     syntheses: list[dict[str, Any]] = field(default_factory=list)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
     sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
@@ -203,11 +212,21 @@ def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_t
 
 
 def build_withdrawal_request(network_id: str, *, workflow_id: str, role: str, node_id: str, reason: str,
-                             signer_kind: str, signer_id: str, key: KeyPair) -> dict[str, Any]:
-    """The signed part of a withdrawal; the registry fills in the replacement."""
+                             signer_kind: str, signer_id: str, key: KeyPair | None) -> dict[str, Any]:
+    """The signed part of a withdrawal; the registry fills in the replacement.
+
+    A missed deadline (ADR 0004) is unsigned: pass ``signer_kind="ledger"``, ``signer_id=""``
+    and ``key=None``, or use :func:`build_missed_deadline`.
+    """
     body = {"network_id": network_id, "node_id": node_id, "reason": reason, "role": role,
             "signer_id": signer_id, "signer_kind": signer_kind, "workflow_id": workflow_id}
-    return {"body": body, "signature": key.sign(network_id, "recordWithdrawal", body)}
+    return {"body": body, "signature": "" if key is None else key.sign(network_id, "recordWithdrawal", body)}
+
+
+def build_missed_deadline(network_id: str, *, workflow_id: str, role: str, node_id: str) -> dict[str, Any]:
+    """A missed deadline (ADR 0004): anyone may submit it once the holder's grant has expired."""
+    return build_withdrawal_request(network_id, workflow_id=workflow_id, role=role, node_id=node_id,
+                                    reason="missed_deadline", signer_kind="ledger", signer_id="", key=None)
 
 
 def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
@@ -607,6 +626,7 @@ class LocalRegistry:
             self.state.signer_sequences.update(cp["signer_sequences"])
             if wf_state is not None:
                 wf_state.grant_status[grant_id] = "used"
+                wf_state.contributed[cp["participants"][0]["role"]] = self.state.height + 1
 
         return commit
 
@@ -629,6 +649,29 @@ class LocalRegistry:
         height = self.state.height + 1
         if not grant["constraints"]["valid_from"] <= height <= grant["constraints"]["expires_at"]:
             raise RegistryError(f"grant {grant_id} is not valid at height {height}")
+        deadline = self.role_deadline(wf, p["role"], p["node_id"])
+        if deadline is not None and height > deadline:  # ADR 0004: a late answer is never recorded
+            raise RegistryError(f"the deadline for {p['role']} passed at height {deadline}: too late")
+
+    def role_deadline(self, wf: WorkflowState, role: str, node_id: str) -> int | None:
+        """The last height at which the holder of ``role`` may contribute (ADR 0004), or None
+        if it holds no active grant for it.
+
+        A role's turn starts when its grant is issued, and the review's not before both
+        answers are recorded, as the review is asked for only then. The deadline is the
+        workflow's ``deadline`` (ledger heights) after that, and never beyond the grant's
+        expiry. Without a ``deadline`` the grant's expiry is the deadline, as before ADR 0004.
+        """
+        gid = self.active_grant(wf, role, node_id)
+        if gid is None:
+            return None
+        constraints = wf.grants[gid]["constraints"]
+        if "deadline" not in wf.requirements:
+            return constraints["expires_at"]
+        start = constraints["valid_from"]
+        if role == "review":
+            start = max([start] + [wf.contributed[r] for r in ("hypothesis", "derivation") if r in wf.contributed])
+        return min(start + wf.requirements["deadline"], constraints["expires_at"])
 
     def _issue(self, wf: WorkflowState, assignments: list[dict[str, str]], proof: str,
                suffix: str) -> tuple[list[dict[str, Any]], int]:
@@ -675,15 +718,15 @@ class LocalRegistry:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
             pairing = self.state.records.get("pairing", {})
-            withdrawn = self.state.records.get("withdrawal", {})
             for entry in pool:
                 entry["pairing_records"] = json.loads(json.dumps(pairing.get(entry["node_id"], {})))
-                # Withdrawals by the node's own operator from a solving role (ADR 0001 §15). Added
-                # only where there are some, so pools without them are unchanged.
-                for kind, counts in withdrawn.get(entry["node_id"], {}).items():
-                    if counts["withdrawn"]:
-                        entry["pairing_records"].setdefault(kind, {"pairs": 0, "won": 0, "lost": 0})[
-                            "withdrawn"] = counts["withdrawn"]
+        # The liveness gate's evidence (ADR 0004), in every mode. Added only to nodes that have a
+        # liveness event, so pools (and hashes) without any are unchanged.
+        liveness = self.state.records.get("liveness", {})
+        for entry in pool:
+            rec = liveness.get(entry["node_id"], {})
+            if any(rec.get(k, 0) for k in records.LIVENESS_EVENTS):
+                entry["liveness_records"] = dict(rec)
         if requirements["mode"] in selection.CO_FAILURE_MODES:
             # Configuration G only (ADR 0001 §16): which pairs failed together.
             co = self.state.records.get("co_failure", {})
@@ -915,6 +958,7 @@ class LocalRegistry:
         for g in grants:
             wf.grants[g["grant_id"]] = g
             wf.grant_status[g["grant_id"]] = "active"
+            records.apply_assigned(self.state.records, node_id=g["subject"]["node_id"])
         self.state.issuer_sequence += len(grants)
 
     def _operator_of(self, wf: WorkflowState, body: dict[str, Any]) -> str:
@@ -947,16 +991,23 @@ class LocalRegistry:
         grant_id = self.active_grant(wf, body["role"], body["node_id"])
         if grant_id is None:
             raise RegistryError("the role was already contributed (or its grant revoked); it cannot be withdrawn")
-        if body["signer_kind"] == "operator" and body["signer_id"] == operator:
-            key = self.state.operators[operator]
-        elif body["signer_kind"] == "requester" and body["signer_id"] == wf.body["requester_id"] \
-                and body["reason"] == "unavailable":
-            key = wf.body["requester_public_key"]
+        signers = {"withdrawn": ("operator", operator), "no_answer": ("node", body["node_id"]),
+                   "missed_deadline": ("ledger", "")}
+        if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
+            raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' by the node itself; "
+                                "'missed_deadline' by no one (signer_kind 'ledger', empty signer_id), as the "
+                                "registry checks it against the grant's expiry")
+        if body["reason"] == "missed_deadline":
+            expires = self.role_deadline(wf, body["role"], body["node_id"])
+            if self.state.height + 1 <= expires:
+                raise RegistryError(f"the deadline has not passed: the role is open until height {expires}")
+            if payload["signature"] != "":
+                raise RegistryError("a missed deadline carries no signature")
         else:
-            raise RegistryError("a withdrawal is signed by the node's operator, or (reason 'unavailable') "
-                                "by the workflow's requester")
-        if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
-            raise RegistryError("invalid withdrawal signature")
+            key = self.state.operators[operator] if body["reason"] == "withdrawn" \
+                else self.state.nodes[body["node_id"]].public_key
+            if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
+                raise RegistryError("invalid withdrawal signature")
         if payload != self.prepare_withdrawal({"body": body, "signature": payload["signature"]}):
             raise RegistryError("withdrawal replacement does not match the one recomputed from the ledger")
         self._validate_grants(payload["grants"])
@@ -969,8 +1020,7 @@ class LocalRegistry:
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
                                    "height": self.state.height + 1, "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
-            records.apply_withdrawal(self.state.records, task_kind=wf.requirements["task_kind"],
-                                     node_id=body["node_id"], role=body["role"], signer_kind=body["signer_kind"])
+            records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
             if result["outcome"] == "insufficient":
                 wf.outcome = "insufficient"
                 wf.current = [a for a in wf.current if a["role"] != body["role"]]
@@ -1043,7 +1093,8 @@ def _check_requirements(req: Any) -> None:
     if not isinstance(req, dict):
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
-               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "pair_rescue", "acceptance"}
+               "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "pair_rescue", "acceptance",
+               "deadline", "liveness"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -1057,6 +1108,16 @@ def _check_requirements(req: Any) -> None:
             raise RegistryError(f"requirements.acceptance: {e}") from e
         if req["acceptance"] == acceptance.DEFAULT:
             raise RegistryError("requirements.acceptance names the default policy; leave it out instead")
+    # ADR 0004: both are left out at their defaults.
+    if "deadline" in req and (not isinstance(req["deadline"], int) or isinstance(req["deadline"], bool)
+                              or not 1 <= req["deadline"] <= GRANT_TTL):
+        raise RegistryError(f"requirements.deadline must be an integer from 1 to {GRANT_TTL} ledger heights")
+    lv = req.get("liveness")
+    if lv is not None and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
+                           or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in lv.values())
+                           or lv["max_missed_permille"] > 1000 or lv == selection.LIVENESS_DEFAULT):
+        raise RegistryError("requirements.liveness needs integers min_assigned and max_missed_permille "
+                            "(permille: 0..1000), and is left out at its default")
     if (req["mode"] == "fixed") != ("fixed_roles" in req):
         raise RegistryError("fixed_roles is required for, and only for, mode 'fixed'")
     if "fixed_roles" in req and (not isinstance(req["fixed_roles"], dict)

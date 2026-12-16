@@ -79,11 +79,19 @@ def test_partial_coverage_is_disclosed(mock_config, tasks, task_map):
     assert any("partial coverage" in lim for lim in result.record["limitations"])  # ...which is disclosed
 
 
-def test_provider_failure_is_recorded_not_hidden(mock_config, tasks, task_map):
+def test_provider_failure_is_a_liveness_event_not_a_wrong_answer(mock_config, tasks, task_map):
+    """ADR 0004: a node whose model fails replies 'no answer'. Nothing is checked or scored; the role
+    would move on, and a fixed assignment has no one to move it to, so the workflow does not run."""
     fed, _ = scripted_fed(mock_config, tasks, hyp=None, der="[2, 3]", fail=True)
     result = fed.workflow.run(task_map["math-005"])
-    assert result.status == "refuted" and result.record["accepted_from"] == "derivation"
-    assert any("provider error" in lim for lim in result.record["limitations"])
+    assert result.status == "insufficient_participants" and result.accepted_answer is None
+    assert result.record["unmet"] == ["hypothesis: no replacement for node-a (no_answer)"]
+    wf = fed.registry.workflow(result.workflow_id)
+    assert [(w["node_id"], w["reason"], w["signer_kind"]) for w in wf.withdrawals] == [("node-a", "no_answer", "node")]
+    records = fed.registry.state.records
+    assert records["liveness"]["node-a"]["no_answer"] == 1
+    assert "contribution" not in records and "pairing" not in records  # never counted as a wrong answer
+    fed.registry.verify_log()
 
 
 def test_served_model_mismatch_is_flagged(mock_config, tasks, task_map):

@@ -80,6 +80,11 @@ C_PAIR_RESCUES = "derivation_not_shown_to_rescue_hypothesis_worse"
 C_CONTRIBUTOR_POOL = "contributor_pool"
 
 STRUCTURAL = (C_CAPABILITY, C_DISTINCT_NODES)  # never weakened
+# The liveness gate (ADR 0004): a node whose roles moved on without its answer in more
+# than ``max_missed_permille`` of its role grants, once it has ``min_assigned`` of them, is
+# not drawn. Content-blind: every kind of task and every role counts the same.
+LIVENESS_DEFAULT = {"min_assigned": 20, "max_missed_permille": 250}
+MIN_LIVE_OPERATORS = 3  # one per role: below this the gate re-admits nodes
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,9 @@ class SelectionConfig:
     rescue_max_p_permille: int = 50
     fixed_roles: dict[str, str] = field(default_factory=dict)  # role -> node_id; mode "fixed" only
     acceptance: str = "default"  # the acceptance policy, by name (ADR 0003, dgi.acceptance.POLICIES)
+    deadline: int | None = None  # ledger heights a role holder has to contribute (ADR 0004); None: GRANT_TTL
+    liveness_min_assigned: int = LIVENESS_DEFAULT["min_assigned"]
+    liveness_max_missed_permille: int = LIVENESS_DEFAULT["max_missed_permille"]
 
     def __post_init__(self) -> None:
         for name, value, options in (("mode", self.mode, MODES), ("independence", self.independence,
@@ -133,6 +141,8 @@ class SelectionConfig:
         from . import acceptance
 
         acceptance.named(self.acceptance)  # raises on an unknown policy
+        if self.deadline is not None and self.deadline < 1:
+            raise ValueError("selection.deadline must be at least 1 ledger height")
         if self.mode == "fixed" and set(self.fixed_roles) != set(ROLES):
             raise ValueError("selection mode 'fixed' needs one node per role "
                              "(nodes with role = hypothesis, review and derivation/synthesis)")
@@ -169,6 +179,14 @@ class SelectionConfig:
             from . import acceptance
 
             req["acceptance"] = acceptance.named(self.acceptance)
+        # ADR 0004. Both are left out at their defaults, so registrations (and their hashes)
+        # written before it are unchanged.
+        if self.deadline is not None:
+            req["deadline"] = self.deadline
+        liveness = {"min_assigned": self.liveness_min_assigned,
+                    "max_missed_permille": self.liveness_max_missed_permille}
+        if liveness != LIVENESS_DEFAULT:
+            req["liveness"] = liveness
         return req
 
 
@@ -303,11 +321,12 @@ def paired_record(entry: dict[str, Any], task_kind: str) -> tuple[int, int]:
     difficulty cancels out: a run of hard tasks lowers every node's share of right
     answers, but not its record against the node it was paired with.
 
-    A withdrawal by the node's own operator from a solving role counts as a lost pair
-    (ADR 0001 §15): withdrawing from a task the node expects to lose gains it nothing.
+    Withdrawals, answers not given and missed deadlines never count here: they are
+    liveness events, not results (ADR 0004, which replaces ADR 0001 §15's lost pair).
+    The liveness gate (:func:`live_pool`) is what keeps them from paying off.
     """
     rec = entry.get("pairing_records", {}).get(task_kind, {})
-    return rec.get("won", 0), rec.get("lost", 0) + rec.get("withdrawn", 0)
+    return rec.get("won", 0), rec.get("lost", 0)
 
 
 def sign_test_p(won: int, lost: int) -> Fraction:
@@ -487,6 +506,46 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
 # The draw
 # ---------------------------------------------------------------------------
 
+def liveness_rate(entry: dict[str, Any]) -> tuple[int, int]:
+    """(missed, assigned): the node's liveness events and role grants (ADR 0004, :mod:`dgi.records`)."""
+    rec = entry.get("liveness_records", {})
+    return sum(rec.get(k, 0) for k in ("withdrawn", "no_answer", "missed_deadline")), rec.get("assigned", 0)
+
+
+def live_excluded(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
+    rules = requirements.get("liveness", LIVENESS_DEFAULT)
+    missed, assigned = liveness_rate(entry)
+    return assigned >= rules["min_assigned"] and missed * 1000 > rules["max_missed_permille"] * assigned
+
+
+def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """The liveness gate (ADR 0004): the pool to draw from, the node ids left out, and those re-admitted.
+
+    A published threshold on how often a node's roles moved on without its answer, not a
+    judgement of its answers. If fewer than ``MIN_LIVE_OPERATORS`` operators are left, left-out
+    nodes are re-admitted, the lowest share of missed roles first (then node id), until the
+    minimum is met. A fixed assignment is never gated: it has no draw to keep a node out of.
+    """
+    if requirements["mode"] == "fixed":
+        return pool, [], []
+    out = {e["node_id"] for e in pool if live_excluded(e, requirements)}
+    readmitted: list[str] = []
+    if out:
+        def operators() -> set[str]:
+            return {e["operator_id"] for e in pool if e["node_id"] not in out}
+
+        waiting = sorted((e for e in pool if e["node_id"] in out),
+                         key=lambda e: (Fraction(*liveness_rate(e)), e["node_id"]))
+        for e in waiting:
+            if len(operators()) >= MIN_LIVE_OPERATORS:
+                break
+            if e["operator_id"] in operators():
+                continue
+            out.discard(e["node_id"])
+            readmitted.append(e["node_id"])
+    return [e for e in pool if e["node_id"] not in out], sorted(out), readmitted
+
+
 def rankings(pool: list[dict[str, Any]], seed: str, workflow_id: str) -> dict[str, list[str]]:
     """Per role: operators in rank order (lowest hash first). Also the replacement order."""
     operators = sorted({e["operator_id"] for e in pool})
@@ -560,6 +619,9 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
+    # The liveness gate first, so that F's minimum pool and re-admission count only nodes
+    # that can be drawn (ADR 0004).
+    pool = _gate(pool, requirements, result)
     pool, readmitted = _annotate(pool, requirements)
     if readmitted is not None:
         result["readmitted"] = readmitted
@@ -588,6 +650,16 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
         broken = pool_broken + broken
 
     return _finish(result, chosen, broken, requirements)
+
+
+def _gate(pool: list[dict[str, Any]], requirements: dict[str, Any], result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Apply the liveness gate; record it in ``result`` only when it left a node out or re-admitted one,
+    so draws over pools without liveness events are unchanged (ADR 0004)."""
+    live, out, back = live_pool(pool, requirements)
+    if out or back:
+        result["liveness_excluded"] = out
+        result["liveness_readmitted"] = back
+    return live
 
 
 def _annotate(pool: list[dict[str, Any]],
@@ -642,15 +714,17 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     """Deterministic replacement for ``role`` (ADR 0001 §4.3).
 
     The next operator in the role's ranking that satisfies the constraints given
-    the other roles; withdrawn operators are excluded from the whole workflow.
+    the other roles. The operator of a node whose role moved on (a withdrawal, no answer or a
+    missed deadline, ADR 0004) is excluded from the whole workflow.
     """
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
-    pool, _ = _annotate(pool, requirements)
-    by_id = {e["node_id"]: e for e in pool}
-    fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "weakened": [], "unmet": []}
+    # The current holders keep their roles even if the gate would leave them out now.
+    by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
+    fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
+    pool, _ = _annotate(_gate(pool, requirements, result), requirements)
     if requirements["mode"] == "fixed":
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
         return {**result, "outcome": "insufficient", "assignments": [],

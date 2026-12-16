@@ -3,6 +3,7 @@
 - **Status:** **Accepted** (2026-12-15), by the owner, after its test on real recordings. Built. On four replays of real recordings (both no-check sets under `strict`; partial-easier-confirm under `default` and `strict`), the policy changed what was accepted and nothing else, and nothing was accepted above the default ([results](../results/acceptance-policy.md#results)).
 - **Date:** 2026-12-15
 - **Spec sections:** §4.5 (verification), §4.7 (statuses)
+- **Amended by:** [ADR 0004](0004-liveness.md) §3 item 6: a review with no verdict is no review, so an `agreed` answer without one is never accepted, under any policy.
 - **Related:** [ADR 0002](0002-what-the-review-is-for.md) Part B (the *agreed* status), [ADR 0001](0001-task-scoped-role-assignment.md) §6 (records), [Phase 1 design §4](../phase1/PHASE1_DESIGN.md#4-status-rules-spec-47)
 
 ## 1. Context

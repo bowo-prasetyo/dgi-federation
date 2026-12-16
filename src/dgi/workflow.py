@@ -53,7 +53,7 @@ from .artifacts import ArtifactStore, SignedArtifact
 from .canonical import hash_value
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
-from .registry import LocalRegistry, build_withdrawal_request, build_workflow_registration
+from .registry import LocalRegistry, build_missed_deadline, build_workflow_registration
 from .tasks import Task
 from .transport import LocalBus, TransportError
 from .verification import CheckResult, answers_equivalent, check
@@ -367,7 +367,14 @@ class Workflow:
         self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
 
     def _contribute(self, wid: str, role: str, kind: str, payload: dict[str, Any]) -> tuple[SignedArtifact, str] | None:
-        """Request the role's contribution from its holder; replace holders that cannot be reached."""
+        """Request the role's contribution from its holder; move the role on when it gets none (ADR 0004).
+
+        Silence is a liveness event, not an epistemic result. A holder that replies without an
+        answer signs a ``no_answer``; a holder that does not reply is recorded as a missed
+        deadline once its grant has expired, which the registry checks against its own height,
+        not against the requester's word. Either way the next node in the same draw takes the
+        role, and nothing is checked or scored for the silent node.
+        """
         wf = self.registry.workflow(wid)
         while True:
             holder = wf.holder(role)
@@ -379,18 +386,27 @@ class Workflow:
                 rep = self.requester.request(node_id, kind, {**payload, "workflow_id": wid, "role": role,
                                                              "grant_id": grant_id})
             except TransportError:
-                request = build_withdrawal_request(self.registry.network_id, workflow_id=wid, role=role,
-                                                   node_id=node_id, reason="unavailable", signer_kind="requester",
-                                                   signer_id=self.requester.requester_id, key=self.requester.key)
+                self._wait_out(wf, role, node_id)
+                request = build_missed_deadline(self.registry.network_id, workflow_id=wid, role=role, node_id=node_id)
                 self.registry.record_withdrawal(self.registry.prepare_withdrawal(request))
+                continue
+            if "no_answer" in rep:
+                self.registry.record_withdrawal(self.registry.prepare_withdrawal(rep["no_answer"]))
                 continue
             self.registry.record_checkpoint(rep["checkpoint"])
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
 
+    def _wait_out(self, wf: Any, role: str, node_id: str) -> None:
+        """Let the ledger pass the holder's deadline. Phase 1 has no clock but the ledger height,
+        which only operations advance: beacon rounds stand in for the passing of time."""
+        expires = self.registry.role_deadline(wf, role, node_id)
+        while self.registry.height <= expires:
+            self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
+
     def _not_run(self, task: Task, wid: str, calls: int) -> WorkflowResult:
         wf = self.registry.workflow(wid)
         unmet = list(wf.assignment["unmet"]) if wf.assignment["outcome"] == "insufficient" else \
-            [f"{w['role']}: no replacement for withdrawn {w['node_id']}" for w in wf.withdrawals
+            [f"{w['role']}: no replacement for {w['node_id']} ({w['reason']})" for w in wf.withdrawals
              if w["outcome"] == "insufficient"]
         policy = wf.requirements["insufficient_policy"]
         status = "pending" if policy == "wait" else "insufficient_participants"

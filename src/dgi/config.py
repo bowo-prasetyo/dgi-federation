@@ -97,7 +97,7 @@ def _selection(raw: dict[str, Any], nodes: list[NodeConfig]) -> SelectionConfig:
                             "contributor_min_operators", "contributor_paired_min_discordant",
                             "contributor_paired_max_p_permille", "pair_min_pairs", "pair_max_p_permille",
                             "rescue_min_failures", "rescue_max_p_permille",
-                            "acceptance"}
+                            "acceptance", "deadline", "liveness_min_assigned", "liveness_max_missed_permille"}
     if unknown:
         raise ValueError(f"unknown [selection] keys: {', '.join(sorted(unknown))}")
     by_role: dict[str, list[str]] = {}

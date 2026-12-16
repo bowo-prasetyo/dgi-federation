@@ -32,8 +32,9 @@ def test_a_complete_check_is_accepted_under_every_policy():
         assert d["route"] == "complete_check" and d["accepted"]
 
 
+# "none": no review was given. Silence is never read as "no rejection" (ADR 0004).
 @pytest.mark.parametrize(("verdict", "default", "strict"), [
-    ("accept", True, True), ("unclear", True, False), ("none", True, False)])
+    ("accept", True, True), ("unclear", True, False), ("none", False, False)])
 def test_agreed_is_accepted_by_the_default_and_only_with_an_accept_verdict_under_strict(verdict, default, strict):
     args = {"status": "agreed", "candidate_from": "hypothesis", "checks": _checks("not_applicable", False),
             "verdict": verdict}

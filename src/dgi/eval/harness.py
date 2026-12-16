@@ -194,6 +194,7 @@ def _run_task(fed: Federation, task: Task, scorer: Scorer, base: ModelProvider, 
         "roles": result.roles,
         "assignment_outcome": result.assignment_outcome,
         "withdrawals": result.withdrawals,
+        "weakened": list(result.record.get("role_assignment", {}).get("weakened", [])),
         "review_verdict": result.record["review"]["verdict"],
         "answers": {arm: arms[arm][0] for arm in ARMS},
         # What each node itself answered, before review and verification, so node-level
@@ -315,9 +316,13 @@ def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, 
         "assignment_outcomes": dict(sorted(Counter(r.get("assignment_outcome") or "not recorded"
                                                    for r in rows).items())),
         "withdrawals": sum(r.get("withdrawals", 0) for r in rows),
+        "weakened": dict(sorted(Counter(c for r in rows for c in r.get("weakened", [])).items())),
         "roles_held": {n: dict(sorted(c.items())) for n, c in sorted(held.items())},
         "records": fed.registry.state.records,
         "withdrawals_by_operator": dict(sorted(fed.registry.state.withdrawals_by_operator.items())),
+        "roles_moved_on": dict(sorted(Counter(w["reason"] for wid in {r.get("workflow_id") for r in rows}
+                                              if wid in fed.registry.state.workflows
+                                              for w in fed.registry.workflow(wid).withdrawals).items())),
     }
 
 

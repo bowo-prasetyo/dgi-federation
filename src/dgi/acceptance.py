@@ -18,7 +18,8 @@ A candidate reaches acceptance by one of three routes:
 For the last two the policy names a rule:
 
 * ``always``: accept;
-* ``no_rejection``: accept unless the reviewer's verdict on the hypothesis is reject;
+* ``no_rejection``: accept unless the reviewer's verdict on the hypothesis is reject; a
+  review with no verdict is no review, so it never passes this rule (ADR 0004);
 * ``reviewer_accepts``: accept only if the reviewer's verdict is accept;
 * ``never``: do not accept.
 
@@ -36,6 +37,7 @@ from __future__ import annotations
 from typing import Any
 
 RULES = ("always", "no_rejection", "reviewer_accepts", "never")
+VERDICTS = ("accept", "reject", "unclear")  # what a review that was given can say
 ROUTES = ("complete_check", "partial_check", "agreed")
 POLICY_KEYS = ("partial_check", "agreed")
 
@@ -102,14 +104,18 @@ def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, c
         return {"route": route, "accepted": True, "reason": "a complete objective check settles correctness"}
     if route == "agreed" and verdict == "reject":  # 'agreed' excludes a rejection; such a record is inconsistent
         return {"route": route, "accepted": False, "reason": "agreed, but the reviewer rejected it: not agreed"}
+    if route == "agreed" and verdict not in VERDICTS:  # ADR 0004: silence is not a review, under any rule
+        return {"route": route, "accepted": False, "reason": "agreed, but not reviewed: silence is not agreement"}
     rule = policy[route]
-    accepted = _rule_allows(rule, verdict, reviewed=candidate_from == "hypothesis")
+    # A review with no verdict is no review (ADR 0004): silence is never read as "no rejection".
+    reviewed = candidate_from == "hypothesis" and verdict in VERDICTS
+    accepted = _rule_allows(rule, verdict, reviewed=reviewed)
     why = {"always": "the policy accepts it",
            "never": "the policy does not accept it",
            "no_rejection": "the reviewer did not reject it" if accepted else
-           ("the reviewer rejected it" if candidate_from == "hypothesis" else "it was not reviewed"),
+           ("the reviewer rejected it" if reviewed else "it was not reviewed"),
            "reviewer_accepts": "the reviewer accepted it" if accepted else
-           ("the reviewer's verdict was not accept" if candidate_from == "hypothesis" else "it was not reviewed")}[rule]
+           ("the reviewer's verdict was not accept" if reviewed else "it was not reviewed")}[rule]
     return {"route": route, "accepted": accepted, "reason": f"{route}, rule {rule}: {why}"}
 
 
