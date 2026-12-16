@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
-- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised once (Revision 1, §10.6).
+- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised twice (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -242,7 +242,7 @@ Each step's conditions are fixed here, before any code is written. A step that d
 The build comes in this order, each step in its own pull request:
 1. the split and the new clock: items 1, 2 and 6, and §10.8 items 1 to 6;
 2. commit and reveal: items 5 and 7;
-3. CometBFT: items 3 and 4, and §10.8's repeats with real processes (items 3 and 6.1).
+3. CometBFT: items 3 and 4, and §10.8's repeats with real processes (items 3, 6.1 and 6.8) and item 6.9.
 
 ## 10. Amendment 1: application lifecycle and crash recovery
 
@@ -290,7 +290,7 @@ Nothing from a block reaches disk until its `Commit`, and nothing from a block i
    - it names this network;
    - the operations and the block are within the size limits.
 
-   It also checks **forced inclusion** (§10.6): the inclusion reports are valid, and every operation they force is in the block or already committed. That check reads only the proposal, the validator set and the operation ids in committed state.
+   It also checks **forced inclusion** (§10.6): the inclusion reports are valid, and every operation they force is in the block or already committed. That check follows §10.6.6. It reads only the proposal, what committed state records (the operation ids, the block hash for h, the validator set at each height) and the commit round for h, which CometBFT has already checked. (Revised with §10.6 Revision 2.)
 
    It does **not** check whether operations are valid against state. An operation valid when it reached the mempool can be invalid by its turn in the block, after the operations before it are applied; §3.4 keeps it, marked rejected. Validators must also accept and reject a proposal identically, or the chain can stall. Checks that depend only on the proposal and on committed state guarantee that. It changes no state, and may be called several times for blocks that are never decided.
 4. **Vote extensions carry inclusion reports, and nothing else** (§10.6). `ExtendVote` returns the validator's report; `VerifyVoteExtension` checks only its form (a list of operation ids within the size limit). (Revised with §10.6 Revision 1; the first version turned vote extensions off.) The beacon ADR (§8) may add validators' shares of a threshold beacon to them.
@@ -315,7 +315,8 @@ Inside `FinalizeBlock` there are two kinds of failure, and they are handled diff
 
 ### 10.6 Deadlines and the proposer (amends ADR 0004 §6)
 
-- **Revision 1** (2026-12-16), after the owner's review. It replaces the first version of this section, which is kept at the end of it.
+- **Revision 1** (2026-12-16), after the owner's review. It replaces the first version of this section, which is kept in §10.6.5.
+- **Revision 2** (2026-12-16), after the owner's review. It adds §10.6.6: how `ProcessProposal` establishes that the reports belong to the commit for h. Revision 1 checked the extensions' signatures against the validator set at h, which a proposer can satisfy with extensions from a round that did not commit. Items 3 and 4 of §10.6.3 and the guarantee of §10.6.4 now point to §10.6.6.
 
 #### 10.6.1 The problem
 
@@ -341,11 +342,11 @@ What can force an operation in is that **honest validators refuse a block that l
    - a `no_answer` or `withdrawn` event (ADR 0004 §3 item 1) for a live grant.
 
    Every other operation is ordered as before.
-2. **Validators report what they hold.** When a validator precommits at height h, its vote extension (§10.3 item 4) lists the operation ids of the deadline-sensitive operations it holds in its mempool and that pass `CheckTx` against its committed state, oldest first, up to a size limit.
-3. **The next proposer must include them.** The proposer at h + 1 receives the signed extensions of the commit for h. Its block must start with an `inclusionReports` operation that carries those extensions. The extensions must be signed by validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them: an operation is forced if extensions signed by **more than a third** of the voting power report it, unless it is already committed.
+2. **Validators report what they hold.** Each time a validator precommits for a block at height h, in any round, its vote extension (§10.3 item 4) lists the operation ids of the deadline-sensitive operations it holds in its mempool and that pass `CheckTx` against its committed state, oldest first, up to a size limit.
+3. **The next proposer must include them.** The proposer at h + 1 receives the extended votes of the commit for h. Its block must start with an `inclusionReports` operation that carries them as **full extended votes** (§10.6.6 item 3). The votes that pass §10.6.6 must come from validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them: an operation is forced if extensions signed by **more than a third** of the voting power report it, unless it is already committed.
 4. **`ProcessProposal` enforces it.**
-   - It checks each extension's signature against the validator set at h.
-   - It checks that the extensions carry more than two thirds of the voting power.
+   - It verifies every vote by §10.6.6, which binds each one to the commit for h.
+   - It checks that the votes that pass carry more than two thirds of the voting power at h.
    - It checks that every forced operation is in the block.
 
    A block that fails any of these is rejected, and the height goes to another round and another proposer. Each round's proposal is checked the same way.
@@ -358,7 +359,7 @@ What can force an operation in is that **honest validators refuse a block that l
 
 #### 10.6.4 What it guarantees, and what it does not
 
-> **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for a deadline-sensitive operation that every honest validator held in its mempool before precommitting at height *deadline − 1*, while forced operations stay within the quota.
+> **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for a deadline-sensitive operation that every honest validator held in its mempool before its **first** precommit at height *deadline − 1*, while forced operations stay within the quota. The reports that count are bound to the commit for that height by §10.6.6. (Revision 2: "before precommitting" became "before its first precommit": a validator can precommit in several rounds of one height, and only the commit round's extension counts.)
 
 The guarantee does not cover:
 
@@ -378,6 +379,50 @@ ABCI++ gives the proposer the vote extensions of the last commit in `PrepareProp
 > 1. **A deadline spans at least n blocks**, where n is the number of validators. With equal voting power, every validator then proposes at least once within it. Since at most f of them are Byzantine, an honest proposer gets at least one turn.
 > 2. **A workflow's `deadline` below that minimum is refused at registration.** The minimum is computed from the validator set at the workflow's height.
 > 3. With one validator (step 1 of §5.1), the minimum is one block, and Phase 1 replays are unchanged.
+
+
+#### 10.6.6 Verifying the reports (Revision 2)
+
+##### What Revision 1 left open
+
+A CometBFT vote extension is signed separately from the precommit it rides on. As we understand ABCI++, the extension's signature covers the extension, the height, the round and the chain id, but **not the block id**; only the precommit's signature covers the block id. The build spike confirms this (§5.4). A validator can precommit in several rounds of one height, with a new extension each time. So signatures checked against the validator set at h, as Revision 1 said, do not show that an extension belongs to the commit for h.
+
+**The round attack.** At height h, round 0 fails. An honest validator receives an operation, then precommits in round 1, which commits. A Byzantine proposer at h + 1 presents each honest validator's **round 0** extension, which does not list the operation. Every signature verifies, the two-thirds threshold is met, and the operation is not forced. Nothing is forged, and the guarantee of §10.6.4 fails.
+
+##### The procedure
+
+`ProcessProposal` at h + 1 runs these steps on the `inclusionReports` operation, and `FinalizeBlock` runs the same steps again (item 7).
+
+1. **Committed state records what was committed.**
+   - At `FinalizeBlock` for each height, the state machine records the block hash for that height.
+   - It keeps the validator set for each height, with public keys and voting power. A validator update returned at `FinalizeBlock` for height H applies from height H + 2, as CometBFT applies it; the state machine keeps the same lag, so that it checks against the set that actually voted.
+2. **The commit round comes from CometBFT, not from the proposer.** It is the round of the block's last commit, as CometBFT gives it in the `ProcessProposal` and `FinalizeBlock` requests. CometBFT checks that commit's signatures against the validator set before the application sees the block. The spike confirms that ordering (§5.4). Item 4 checks the precommit signatures again, so the binding to the committed block does not rest on it.
+3. **The proposer includes full extended votes**, not bare extensions. Each carries:
+   - the vote type, height, round, block id and timestamp;
+   - the validator address;
+   - the precommit signature;
+   - the extension and its signature.
+4. **Each vote must pass every check, or the proposal is rejected:**
+   1. its type is precommit, its height is h, and its round is the commit round of item 2;
+   2. its block id names the block hash recorded for h;
+   3. its validator is in the set at h, and no validator appears twice;
+   4. its **precommit signature** verifies, with that validator's key, over CometBFT's canonical precommit sign bytes for these fields and this chain id. This binds the vote to the committed block;
+   5. its **extension signature** verifies, with the same key, over CometBFT's canonical vote-extension sign bytes for this extension, height h, the commit round and this chain id;
+   6. its extension is well formed: a list of operation ids within the size limit (§10.3 item 4).
+5. **Count the power.** The voting power of the votes that pass, taken from the set at h, must be more than two thirds of that set's total. Only then are reports counted against the more-than-a-third threshold of §10.6.3 item 3.
+6. **The rest of §10.6.3 applies to these votes only.** Forced operations are those that votes carrying more than a third of the voting power at h report.
+7. **`FinalizeBlock` checks again.** It repeats items 4 to 6 on the decided block's `inclusionReports`. Under the assumptions of §5.2 this cannot fail, since validators with more than two thirds of the power accepted the block. If it does fail, the operation is marked rejected (§3.4) and nothing is forced, deterministically on every validator.
+
+##### Why it is enough
+
+In the commit round, every honest validator's non-nil precommit is for the committed block: two blocks cannot both gather prevotes from more than two thirds of the voting power while Byzantine validators hold less than a third. Each honest validator precommits at most once per round, so its extension in the commit round is unique, and it was made at or after its first precommit at h. Item 4.2 also turns away a Byzantine validator's vote for any other block. So the honest votes that pass carry more than a third of the power, and each lists every operation its validator held before its first precommit at h. §10.6.3 item 5's argument then holds as written.
+
+##### Details
+
+- **Sign bytes.** The canonical precommit and vote-extension sign bytes must match CometBFT's encoding byte for byte. The build tests them against votes and extensions produced by a real CometBFT node of the pinned version, not against our own reading of the format.
+- **Signature rules.** Ed25519 libraries differ on some edge-case signatures. Every validator runs the same pinned library (§5.4), so validators agree with each other. A difference from CometBFT's own rules can change only which votes count, never whether validators agree.
+- **No forcing at the first height**, or at the first height after vote extensions are turned on: there is no extended commit before it. Once the chain is running, the minimum deadline of 3 blocks (§10.6.3 item 9) is unaffected.
+- **Size.** Full extended votes add a few hundred bytes per validator to each block, on top of the extensions themselves. They count against the block's size limit; the build measures how much room they take.
 
 ### 10.7 The single-validator orderer uses the same lifecycle
 
@@ -406,11 +451,24 @@ In tests, on the single-validator orderer:
    5. **The quota.** With more forced operations than the quota, the block holds exactly the quota's worth, those with the lowest operation ids, and is accepted.
    6. **The minimum deadline.** A `deadline` below 3 blocks is refused at registration.
    7. **One validator.** On the single-validator orderer, no `inclusionReports` operation appears, and §9 item 1 still holds.
+   8. **Verifying the reports** (§10.6.6). Each of these proposals is rejected:
+      - **the round attack:** honest validators' extensions from round 0 when the commit was in round 1, where the round 0 extensions leave out an operation that the round 1 extensions report;
+      - **wrong height or chain id:** a vote from another height, or with another chain id;
+      - **a vote for another block:** a valid extension on a precommit for a block other than the one recorded for h;
+      - **a broken precommit:** a valid extension whose precommit signature does not verify;
+      - **a broken extension:** a valid precommit whose extension signature does not verify;
+      - **duplicates:** the same validator twice;
+      - **the wrong validator set:** a vote from a validator not in the set at h, tested across a validator update so that the H + 2 lag is exercised.
 
-   (Revised with §10.6 Revision 1. The first version tested n simulated validators in rotation against a deadline of n blocks.)
+      And the honest proposal, with the commit round's votes, is accepted.
+   9. **Sign bytes.** The canonical precommit and vote-extension sign bytes reproduce test vectors taken from a real CometBFT node of the pinned version. This is tested in the CometBFT step, when the node is available.
+
+   (Revised with §10.6 Revision 1; the first version tested n simulated validators in rotation against a deadline of n blocks. Items 8 and 9 added with Revision 2.)
 
 With CometBFT (§5.1 step 2):
 - item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others;
-- item 6.1 is repeated with real proposers: a validator modified to leave out a reported checkpoint does not stop it being recorded before the deadline.
+- item 6.1 is repeated with real proposers: a validator modified to leave out a reported checkpoint does not stop it being recorded before the deadline;
+- item 6.8's round attack is repeated with real votes, from a height that committed in a later round;
+- item 6.9 runs.
 
-These items join step 1 of §9's build order (the split and the new clock). Item 6 uses the simulated network there; the CometBFT step repeats items 3 and 6.1 with real processes.
+These items join step 1 of §9's build order (the split and the new clock). Item 6 uses the simulated network there; the CometBFT step repeats items 3, 6.1 and 6.8 with real processes and runs item 6.9.
