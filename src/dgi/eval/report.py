@@ -26,7 +26,9 @@ def _selection_section(sel: dict[str, Any] | None) -> list[str]:
              "who knows its beacon seed can compute future rounds, so it is not manipulation-resistant). Operator independence is "
              f"**{sel['independence_evidence']}** only: one person may run every operator in a local pool.", "",
              "Assignment outcomes: " + ", ".join(f"{k} {v}" for k, v in sel["assignment_outcomes"].items())
-             + f"; withdrawals: {sel['withdrawals']}.", ""]
+             + f"; roles moved on without an answer (ADR 0004): {sel['withdrawals']}"
+             + (" (" + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in sel.get("roles_moved_on", {}).items()) + ")"
+                if sel.get("roles_moved_on") else "") + ".", ""]
     if sel["roles_held"]:
         lines += ["| Node | Hypothesis | Derivation | Review |", "|---|---|---|---|"]
         for node_id, c in sel["roles_held"].items():

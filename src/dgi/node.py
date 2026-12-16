@@ -22,7 +22,7 @@ from .canonical import canonical_bytes
 from .keys import KeyPair
 from .provenance import NodeSpec
 from .providers import ModelProvider, ProviderError
-from .registry import FINALITY_STATUS, LocalRegistry, RegistryError, checkpoint_signing_body
+from .registry import FINALITY_STATUS, LocalRegistry, RegistryError, build_withdrawal_request, checkpoint_signing_body
 from .tasks import Task
 from .transport import LocalBus
 
@@ -55,6 +55,18 @@ def solution_content(task: Task, provider: ModelProvider, default_model: str, *,
     except ProviderError as e:
         return {"task_id": task.task_id, "answer": None, "rationale": "", "served_model": default_model,
                 "error": str(e)}
+
+
+class NoAnswer(Exception):
+    """The node has no answer or verdict to give for a role it holds (ADR 0004).
+
+    It replies with a signed ``no_answer`` withdrawal instead of an artifact: a liveness
+    event, so the role moves on and nothing is checked, scored or counted as wrong.
+    """
+
+    def __init__(self, request: dict[str, Any], error: str) -> None:
+        super().__init__(error)
+        self.request = request
 
 
 @dataclass
@@ -157,6 +169,8 @@ class FederationNode:
               grant_id: str | None = None) -> Produced:
         self.check_grant(workflow_id, role, grant_id)
         content = solution_content(task, self.provider, self.spec.model.model_id)
+        if content["error"] is not None:
+            self._no_answer(workflow_id, role, content["error"])
         return self.produce(workflow_id=workflow_id, artifact_type=artifact_type, content=content,
                             sequence=sequence, parents=[], role=role, grant_id=grant_id)
 
@@ -174,6 +188,7 @@ class FederationNode:
                        "own_answer": result.get("own_answer", ""),
                        "served_model": result.get("served_model", self.spec.model.model_id), "error": None}
         except ProviderError as e:
+            self._no_answer(workflow_id, "review", str(e))
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,
                        "verdict": "unclear", "concerns": [], "own_answer": "",
                        "served_model": self.spec.model.model_id,
@@ -181,19 +196,32 @@ class FederationNode:
         return self.produce(workflow_id=workflow_id, artifact_type="adversarial_review", content=content,
                             sequence=sequence, parents=[parent], role="review", grant_id=grant_id)
 
+    def _no_answer(self, workflow_id: str, role: str, error: str) -> None:
+        """Raise :class:`NoAnswer` for a registered workflow. Ledgers written before ADR 0001
+        have no grants to withdraw from: there the error stays in the artifact, as before."""
+        if workflow_id not in self.registry.state.workflows:
+            return
+        raise NoAnswer(build_withdrawal_request(self.network_id, workflow_id=workflow_id, role=role,
+                                                node_id=self.node_id, reason="no_answer", signer_kind="node",
+                                                signer_id=self.node_id, key=self.key), error)
+
     # -- message handling ----------------------------------------------------------
     def _handle(self, body: dict[str, Any]) -> dict[str, Any]:
         p = body["payload"]
         task = self.tasks[p["task_id"]]
-        if body["kind"] == "solve":
-            out = self.solve(task, p["workflow_id"], p["sequence"], p["artifact_type"],
-                             role=p.get("role", "hypothesis"), grant_id=p.get("grant_id"))
-        elif body["kind"] == "review":
-            art = SignedArtifact(**p["artifact"])
-            out = self.review(task, art, p["workflow_id"], p["sequence"], p["parent"], grant_id=p.get("grant_id"))
-        else:
-            raise ValueError(f"unsupported request kind {body['kind']!r}")
-        reply = {"artifact": out.artifact.to_dict(), "checkpoint": out.checkpoint}
+        try:
+            if body["kind"] == "solve":
+                out = self.solve(task, p["workflow_id"], p["sequence"], p["artifact_type"],
+                                 role=p.get("role", "hypothesis"), grant_id=p.get("grant_id"))
+            elif body["kind"] == "review":
+                art = SignedArtifact(**p["artifact"])
+                out = self.review(task, art, p["workflow_id"], p["sequence"], p["parent"],
+                                  grant_id=p.get("grant_id"))
+            else:
+                raise ValueError(f"unsupported request kind {body['kind']!r}")
+            reply: dict[str, Any] = {"artifact": out.artifact.to_dict(), "checkpoint": out.checkpoint}
+        except NoAnswer as e:
+            reply = {"no_answer": e.request, "error": str(e)}
         return LocalBus.envelope(self.network_id, self.key, self.node_id, body["sender"], body["kind"] + ".reply",
                                  reply, self.clock())
 

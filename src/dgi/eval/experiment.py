@@ -44,7 +44,7 @@ CONFIGURATIONS = {"A": "fixed", "B": "random", "C": "constrained", "D": "eligibl
                   "F": "paired_contributors", "G": "complementary_pairs", "H": "rescue_pairs"}
 BASELINE_ARMS = ("verified_best_of_3", "single")
 MEASURES = ("accuracy", "wrong_accepted", "abstained", "insufficient", "contributor_pool_short",
-            "contributor_readmitted", "pair_preference_active", "reproduced", "agreed", "agreed_wrong",
+            "contributor_readmitted", "pair_preference_active", "roles_moved_on", "liveness_gated", "reproduced", "agreed", "agreed_wrong",
             "rescue_rate",
             "error_phi", "reviewer_recall", "reviewer_false_rejections", "independent_pairs", "same_operator_pairs",
             "model_calls")
@@ -88,7 +88,10 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
                      "contributor_readmitted": bool((fed.registry.workflow(r.workflow_id).assignment or {})
                                                     .get("readmitted")),
                      "pair_preference_active": _pair_preference_active(fed.registry.workflow(r.workflow_id).assignment,
-                                                                       r.roles)})
+                                                                       r.roles),
+                     "roles_moved_on": r.withdrawals,
+                     "liveness_gated": bool((fed.registry.workflow(r.workflow_id).assignment or {})
+                                            .get("liveness_excluded"))})
     fed.registry.verify_log()
 
     ran = [x for x in rows if x["ran"] and x["hypothesis_correct"] is not None]
@@ -102,6 +105,8 @@ def run_once(cfg: FederationConfig, tasks: list[Task], *, label: str,
         "contributor_pool_short": sum(1 for x in rows if x["contributor_pool_short"]),
         "contributor_readmitted": sum(1 for x in rows if x["contributor_readmitted"]),
         "pair_preference_active": sum(1 for x in rows if x["pair_preference_active"]),
+        "roles_moved_on": sum(x["roles_moved_on"] for x in rows),
+        "liveness_gated": sum(1 for x in rows if x["liveness_gated"]),
         "reproduced": sum(1 for x in rows if x["status"] == "reproduced"),
         # Accepted on agreement alone, where the task has no check (ADR 0002 Part B). Also counted in
         # accuracy and wrong_accepted; shown apart because no check stands behind them.
@@ -348,6 +353,8 @@ _LABELS = {
     "contributor_pool_short": "Too few eligible solvers (contributor threshold not applied)",
     "contributor_readmitted": "Excluded solvers re-admitted to keep the minimum pool (F, G, H)",
     "pair_preference_active": "Workflows where the pair test set aside a partner of the drawn hypothesis node (G, H)",
+    "roles_moved_on": "Roles moved on without an answer (no answer, missed deadline, withdrawal; ADR 0004)",
+    "liveness_gated": "Workflows whose draw left out a node by the liveness gate (ADR 0004)",
     "reproduced": "Reproduced",
     "agreed": "Agreed (no check; accepted on independent agreement)",
     "agreed_wrong": "Agreed but wrong",

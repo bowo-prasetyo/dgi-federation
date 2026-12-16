@@ -318,6 +318,9 @@ def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, 
         "roles_held": {n: dict(sorted(c.items())) for n, c in sorted(held.items())},
         "records": fed.registry.state.records,
         "withdrawals_by_operator": dict(sorted(fed.registry.state.withdrawals_by_operator.items())),
+        "roles_moved_on": dict(sorted(Counter(w["reason"] for wid in {r.get("workflow_id") for r in rows}
+                                              if wid in fed.registry.state.workflows
+                                              for w in fed.registry.workflow(wid).withdrawals).items())),
     }
 
 
