@@ -2,7 +2,9 @@
 
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
-- **Amended by:** §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised three times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11).
+- **Amended by:**
+  - §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised three times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11);
+  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does.
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -50,11 +52,11 @@ The state machine applies one ordered operation to the state:
 apply(state, operation, context) -> result
 ```
 
-- **`context`** is what ordering supplies: the block height, the operation's position in the block, and the network id. Nothing else from outside reaches the state machine.
+- **`context`** is what ordering supplies: the block height, the operation's position in the block, and the network id; and, once per block, the block's hash and the round of its last commit, which §10.6.6 needs. Nothing else from outside reaches the state machine, and no time. (Amendment 2, §11.6 item 6.)
 - **`result`** is either *applied*, with the state changed, or *rejected*, with a fixed error code and the state unchanged.
 - **It is deterministic.** Two validators with the same state, operation and context get the same result and the same state. It does no I/O and reads no clock, environment or randomness.
 - **It keeps everything the handlers keep today:** nodes, workflows, grants, checkpoints, records, signer sequences, operation ids, beacon rounds and calibration sets.
-- **It produces a state hash at the end of each block** (the "app hash" in ABCI terms). It is the hash chain of the operations applied so far, as `head_hash` is today, so it adds nothing a Phase 1 replay does not already compute.
+- **It produces a state hash at the end of each block** (the "app hash" in ABCI terms). It commits to two things: the hash chain of the operations applied so far, as `head_hash` is today, and a canonical hash of the whole committed state at the end of the block. (Amendment 2, §11.6 item 5. The first version used the hash chain alone, which misses a difference in state that no applied operation shows.)
 
 All of the following moves into the state machine unchanged: the handler table, the op_id duplicate check, signer sequences, every `_validate_*` and its commit.
 
@@ -94,7 +96,7 @@ The applied operations, in order, written in the Phase 1 entry format, make a lo
 
 1. **The clock is block height.** Every rule that counts ledger heights counts blocks: grant `valid_from` and `expires_at`, `seed_delay`, the ADR 0004 deadlines, and the height at which a contribution was recorded.
 2. **Operations in the same block share its height.** Where a rule says "the next height" (`height + 1` in today's code), it means the height of the block being executed.
-3. **Empty blocks move time forward.** The engine makes blocks at a set interval even when no operation is waiting. A deadline then passes without anyone submitting anything, and a missed deadline is recorded against a height every validator agrees on (ADR 0004 §5).
+3. **Empty blocks move time forward.** The engine makes blocks at a set interval even when no operation is waiting. A deadline then passes without anyone submitting anything, and a missed deadline is recorded against a height every validator agrees on (ADR 0004 §5). The first build step also keeps a replay mode without empty blocks (Amendment 2, §11.6 item 2).
 4. **One operation per block reproduces Phase 1.** With one operation in each block, block height equals entry count, so every Phase 1 ledger gives the same draws, deadlines and records. This is the first test condition (§9).
 5. **Deadlines will mean something different once blocks hold several operations.** Counted in blocks, they are closer to wall time than counted in entries. Every recorded result was replayed with one operation per entry and is unaffected. Values for real latency are still open (ADR 0004 §6).
 
@@ -145,7 +147,7 @@ Final says that every validator recorded the operation in the same place, with t
 |---|---|---|---|
 | **Authorization and lifecycle** | `registerNode`, `activateNode`, `updateProvenance`; later `rotateKey`, `grantCapability`, `revokeCapability`, `suspendNode`, `reinstateNode`, `exitNode` | its block commits. A revocation or suspension takes effect at its position in the block: a later operation in the same block that depends on the revoked capability is rejected. | Nothing may be acted on. These are *strict* in spec §8.12, and a gateway must not downgrade them (§10). |
 | **Coordination** | `registerWorkflow`, `roleAssignment`, `recordCheckpoint`, `recordWithdrawal` (all three liveness events), `assignCorroboration` | its block commits | A node works on a grant only once the grant is final. A checkpoint may refer only to final heights and epochs: its `ledger_height` must be at most the last committed height, and its `finality_status` is `finalized` (today `local_mock`). |
-| **Time and randomness** | blocks; `beaconRound` | its block commits | A draw uses only a final beacon round. The rule "the first round at or after h + k" already ensures that. |
+| **Time and randomness** | blocks; `beaconRound` | its block commits | A draw uses only a final beacon round. The rule "the first round at or after h + k" already ensures that. It does not stop a proposer choosing when a round is included, and so which round a workflow gets; the beacon ADR must fix that (Amendment 2, §11.6 item 1). |
 | **Epistemic records** | `recordSynthesis`, `revealChecks` (§7), `attestChecks` (§7), `commitCalibration`, `revealCalibration`, `scoreCalibration` | its block commits | As for coordination. In addition, a synthesis record states how its check outcomes were reached (§6.3). |
 
 ### 6.3 Settled outcomes
@@ -167,13 +169,13 @@ Acceptance policies (ADR 0003) may require a particular kind. Nothing changes fo
 1. **Commit.** When a workflow is registered for a task with a real check, the registration carries a salted hash of the task's checks: the reference answers, or the hidden tests. The requester, or the supplier of the task, keeps the checks and the salt.
 2. **Reveal.** `revealChecks` carries the checks and the salt. The state machine accepts it only if:
    - it matches the commitment;
-   - every solving role of the workflow (hypothesis, derivation and, if drawn, the third solver) has either recorded its contribution or reached a liveness event (ADR 0004).
+   - **no solving role of the workflow is open** (§10.6.3 item 11): every grant issued for the hypothesis or the derivation has led to a contribution or a liveness event. (Amendment 2, §11.3. The first version said "every solving role has recorded its contribution or reached a liveness event", which a role whose replacement is still answering meets.)
 
    Nothing can then leak to a node that is still answering. The ledger enforces this, as it does for calibration reveals (§17.2 item 4).
 3. **Check.** How the outcomes are reached depends on the kind of check (§7.3, §7.4).
 4. **Synthesize.** A synthesis is accepted only after its outcomes are settled. The record is recomputed exactly as today (ADR 0006 §2).
 
-A requester who never reveals leaves the workflow without a synthesis. That is a liveness event for the requester, not an outcome. The reveal gets a deadline, in blocks, set in the workflow's requirements, and a workflow past it ends with no status. The default value is left to the build.
+A requester who never reveals leaves the workflow without a synthesis. That is a liveness event for the requester, not an outcome. The reveal gets a deadline, in blocks, set in the workflow's requirements, and a workflow past it ends with no status. The default value is left to the build. A requester can use this selectively; §11.4 records it and limits it.
 
 ### 7.2 Why not the alternatives
 
@@ -190,14 +192,14 @@ This closes ADR 0006 §3's remaining gap for these tasks: a record built on a fo
 Two conditions, because the comparison now runs inside consensus:
 
 - **The libraries are pinned.** sympy is part of the application's version (§5.4).
-- **The work is bounded, deterministically.** A comparison has a limit counted in work done, not time taken, and gives the same result on every validator when it reaches the limit (the outcome `inconclusive`). A wall-clock timeout is not allowed in the state machine: validators on machines of different speeds would disagree.
+- **The work is bounded, deterministically.** A comparison has a limit counted in work done, not time taken, and gives the same result on every validator when it reaches the limit. A wall-clock timeout is not allowed in the state machine: validators on machines of different speeds would disagree. The comparison the state machine runs is a bounded one, not today's `check`, and a check it cannot settle within its limit is attested as an executed check is (Amendment 2, §11.5). The first version made it `inconclusive`.
 
 ### 7.4 Executed checks: attested by checkers
 
 Executed checks run code: hidden tests in a sandbox. They do not run in the state machine: their results depend on the environment and on timeouts, so validators could disagree.
 
 1. After the reveal the hidden tests are public. Any registered **checker** may run them and sign `attestChecks`: the outcomes and the named checker environment.
-2. A synthesis on an executed check needs attestations from at least two checkers, from different operators, that agree. Different outcomes leave the check `inconclusive`. The numbers go in the workflow's requirements; these are the defaults.
+2. A synthesis on an executed check needs attestations from at least two checkers, from different operators, that agree, and that outnumber the attestations of any other outcome; a differing attestation is kept in the record. Otherwise the check is not settled. The numbers go in the workflow's requirements; these are the defaults. (Revised by Amendment 2, §11.6 item 8. The first version made any differing attestation leave the check `inconclusive`, which one checker could cause.)
 3. A checker's operator may not hold a solving role in the same workflow.
 4. The record's outcomes are `attested`. Anyone can reproduce them (ADR 0006 §2 item 5), now from the ledger alone, since the tests are in it.
 
@@ -205,11 +207,11 @@ Executed checks run code: hidden tests in a sandbox. They do not run in the stat
 
 - It does not show that a reference answer is right (§7.3).
 - It does not stop a supplier leaking checks outside the ledger before the reveal (ADR 0001 §17.3).
-- Revealed checks are public, so a task cannot be used as a hidden task twice. Calibration sets already work this way.
+- Revealed checks are public, so a task cannot be used as a hidden task twice. Calibration sets already work this way. The replays of §9 run the same tasks under 20 seeds; that is sound only because their answers are recorded before any reveal (Amendment 2, §11.6 item 9).
 
 ## 8. Not decided here
 
-- **The real beacon** (START_HERE §3 item 4). It needs its own ADR: a threshold beacon run by validators, or an external one such as drand, to disclose under spec §16.2. Until then the stand-in stays, behind an interface, and is known to be predictable by anyone with its seed.
+- **The real beacon** (START_HERE §3 item 4). It needs its own ADR: a threshold beacon run by validators, or an external one such as drand, to disclose under spec §16.2. Until then the stand-in stays, behind an interface, and is known to be predictable by anyone with its seed. That ADR must also meet §11.6 item 1: the round a workflow uses is fixed by its registration, not by when a proposer includes a round.
 - **Attested operator independence** (START_HERE §3 item 8; ADR 0001 §7, §10).
 - **Key rotation, suspension, reinstatement and exit.** They are state-machine operations under §3, and come after this ADR.
 - **Validator admission criteria** (spec §9.3, §9.4). The prototype uses a genesis file. The criteria are governance, not mechanism.
@@ -224,7 +226,7 @@ Each step's conditions are fixed here, before any code is written. A step that d
 1. **The split changes nothing** (step 1 of §5.1). On the single-validator orderer, with one operation per block:
    - `python -m pytest -q` passes, and `ruff check src` findings do not grow;
    - math-confirm3 (configurations A, F and H, 20 seeds, the math-confirm warm-up, `default`) and nocheck-targeted (configuration F, 20 seeds, `high_stakes`, sealed answers) are replayed on the branch and on `main` with the same inputs. Every experiment table and evaluation result must be identical, and so must the applied-operations log of §3.5.
-2. **Validators agree.** In a test, four copies of the state machine fed the same blocks reach the same state hash after every block. In a test, two copies fed the same operations in different blocks, one with one operation per block and one with several, give the same applied-operations order.
+2. **Validators agree.** In a test, four copies of the state machine fed the same blocks reach the same state hash after every block. (Amendment 2, §11.7 item 1, replaces a second test that was here: "two copies fed the same operations in different blocks give the same applied-operations order". Operations whose effects depend on height cannot meet it.)
 3. **Four CometBFT validators** (step 2 of §5.1). The two replays of item 1, run through four validators:
    - give the same tables as item 1, with one operation per block;
    - every validator reaches the same state hash at every height.
@@ -241,9 +243,9 @@ Each step's conditions are fixed here, before any code is written. A step that d
 7. **Commit and reveal keeps honest results.** Commit and reveal changes registrations and adds operations, so the ledger cannot stay identical. The two replays of item 1, run once commit and reveal is built, must give identical experiment tables and evaluation results to item 1, and checks run again must differ in 0 recorded outcomes.
 
 The build comes in this order, each step in its own pull request:
-1. the split and the new clock: items 1, 2 and 6, and §10.8 items 1 to 6;
-2. commit and reveal: items 5 and 7;
-3. CometBFT: items 3 and 4, and §10.8's repeats with real processes (items 3, 6.1 and 6.8) and item 6.9.
+1. the split and the new clock: items 1, 2 and 6, §10.8 items 1 to 6, and §11.7 items 1 to 4;
+2. commit and reveal: items 5 and 7, and §11.7 items 5 to 9;
+3. CometBFT: items 3 and 4, §10.8's repeats with real processes (items 3, 6.1 and 6.8) and item 6.9, and §11.7 item 10.
 
 ## 10. Amendment 1: application lifecycle and crash recovery
 
@@ -303,7 +305,7 @@ Nothing from a block reaches disk until its `Commit`, and nothing from a block i
 1. **What `Commit` writes.** For each block, in one atomic append: its height, its operations with their results (applied, or rejected with a code), and the app hash. Atomic means a temporary file that is flushed to disk and then renamed into place, or one database transaction. Heights on disk have no gaps and no partial blocks.
 2. **The applied operations are the Phase 1 log** (§3.5), so the same file serves `dgi verify-ledger`.
 3. **Starting up.** CometBFT calls `Info`, and the application answers with its last committed height and app hash. CometBFT then replays from its own block store any block the application lacks, through `FinalizeBlock` and `Commit`.
-4. **Two gaps are allowed.** At start, the application is at CometBFT's height, or one block behind it (it stopped between `FinalizeBlock` and `Commit`, or while writing). In any other case, ahead of CometBFT or behind by more than CometBFT can replay, the node refuses to start. It never guesses.
+4. **Two cases are allowed.** At start, the application is at CometBFT's height, or one block behind it (it stopped between `FinalizeBlock` and `Commit`, or while writing). In any other case, ahead of CometBFT or behind it by more than one block, the node refuses to start. It never guesses. (Amendment 2, §11.6 item 7: the first version also said "behind by more than CometBFT can replay", which contradicted the one-block rule.)
 5. **Replaying a block gives the same result.** Applying block H to committed state H − 1 a second time gives the same results and the same app hash. This follows from determinism; §10.8 tests it directly.
 6. **State on restart** is rebuilt by applying the written operations from genesis, as `verify_log` does today. Snapshots and state sync are left for later: a new validator replays from genesis.
 
@@ -434,6 +436,8 @@ A CometBFT vote extension is signed separately from the precommit it rides on. A
    4. its **precommit signature** verifies, with that validator's key, over CometBFT's canonical precommit sign bytes for these fields and this chain id. This binds the vote to the committed block;
    5. its **extension signature** verifies, with the same key, over CometBFT's canonical vote-extension sign bytes for this extension, height h, the commit round and this chain id;
    6. its extension is well formed: a list of operation ids within the size limit (§10.3 item 4).
+
+   Items 4.2 and 4.4 need the precommit's signature, timestamp and block id. ABCI may not pass them to the application. If the spike finds that it does not, items 4.2 and 4.4 are dropped, and the binding rests on items 4.1 and 4.5 (Amendment 2, §11.6 item 4).
 5. **Count the power.** The voting power of the votes that pass, taken from the set at h, must be more than two thirds of that set's total. Only then are reports counted against the more-than-a-third threshold of §10.6.3 item 3.
 6. **The rest of §10.6.3 applies to these votes only.** Forced operations are those that votes carrying more than a third of the voting power at h report.
 7. **`FinalizeBlock` checks again.** It repeats items 4 to 6 on the decided block's `inclusionReports`. Under the assumptions of §5.2 this cannot fail, since validators with more than two thirds of the power accepted the block. If it does fail, the operation is marked rejected (§3.4) and nothing is forced, deterministically on every validator.
@@ -466,7 +470,7 @@ In tests, on the single-validator orderer:
    - after `Commit`.
 
    In every case the node restarts, catches up, and reaches the same height and app hash as a node that never stopped, with no partial block on disk.
-4. **Unrecoverable gaps are refused.** A node whose written state is ahead of the engine, or behind by more than one block with nothing to replay from, refuses to start.
+4. **Unrecoverable gaps are refused.** A node whose written state is ahead of the engine, or behind it by more than one block, refuses to start. (Amendment 2, §11.6 item 7.)
 5. **An unexpected exception stops the node.** An exception other than `RegistryError`, raised inside `FinalizeBlock`, stops the node, records nothing as rejected and writes nothing from the block.
 6. **Forced inclusion** (§10.6, Revision 1). On a simulated network of four validators with equal voting power, one of them Byzantine. The network is simulated in process: a proposer per round in rotation, and a proposal committed only if validators with more than two thirds of the power accept it in `ProcessProposal`. It is not a consensus protocol; it exercises the application's side.
    1. **A censoring proposer.** The Byzantine validator, whenever it proposes, leaves out a checkpoint that every honest validator reports. Its block is rejected by the honest validators, and the checkpoint is recorded before the deadline.
@@ -504,3 +508,112 @@ With CometBFT (§5.1 step 2):
 - item 6.9 runs.
 
 These items join step 1 of §9's build order (the split and the new clock). Item 6 uses the simulated network there; the CometBFT step repeats items 3, 6.1 and 6.8 with real processes and runs item 6.9.
+
+## 11. Amendment 2: blocks with several operations, the reveal, and determinism
+
+- **Status:** Proposed (2026-12-16), from a review of §3 to §10 against the registry code. To be accepted together with this ADR. Nothing is built yet. Its check (§11.7) is fixed here, before any code is written.
+
+### 11.1 Context
+
+The first build step runs one operation per block (§5.1), and under that condition the design reproduces Phase 1. A review of the design against `src/dgi/registry.py` found that several of its rules fail only once blocks hold several operations, and that the commit and reveal rules of §7 leave three gaps. Under the build order of §9, none of these would show until the CometBFT step. The findings, in order of weight:
+
+1. **Some operations cannot be prepared for a block with other operations in it.** `roleAssignment`, `recordWithdrawal` and `assignCorroboration` carry the grants they issue. Each grant holds `valid_from` (the next height), `issuer_sequence` and `previous_state_hash` (the head hash just before the operation) (`_issue`). The registry recomputes the whole payload and refuses it unless it matches exactly. A client prepares the payload against committed state, so it is valid only if it is the first such operation in the very next block. Placed after another operation in the same block, or one block later, it is rejected, and preparing it again gives it a new operation id. This breaks:
+   - forced inclusion (§10.6): `no_answer` and `withdrawn` are forced operations, two of them cannot both apply in one block, and an operation that is prepared again gets a new id, so the condition of §10.6.4 fails even for an honest node;
+   - the second test of §9 item 2;
+   - §4 item 2, which says that operations in a block share its height, while the head hash and the issuer sequence still change at every position.
+2. **A requester can withhold the reveal selectively.** The requester sees the answers before it decides whether to reveal. A workflow without a reveal ends with no status and updates no records (§7.1). A requester working with a node can reveal only when the outcome helps that node, and so steer the paired records (configuration F) that decide eligibility in later draws. Requester keys are bound on first use (`_validate_workflow_registration`), so a rule that counts per requester id can be avoided with a new key.
+3. **The reveal condition can leak the reference.** §7.1 allowed a reveal once every solving role "has recorded its contribution or reached a liveness event". After a liveness event, the role moves on to a replacement, who can still be answering.
+4. **The comparison check has no deterministic bound.** The comparison checks call `sympy.simplify` (`verification/math_sympy.py`). It has no work counter, so §7.3's limit counted in work done does not exist yet. A node can submit an answer built to make it run for a long time, inside `FinalizeBlock`, on every validator. sympy's results can also depend on set iteration order, which depends on `PYTHONHASHSEED`.
+
+Smaller findings are in §11.6.
+
+### 11.2 Operations carry the request; the state machine works out the effects
+
+1. **The request is the operation.** These operations carry only what their submitter decides:
+
+   | Operation | Carries | Worked out by the state machine |
+   |---|---|---|
+   | `roleAssignment` | `network_id`, `workflow_id` | the draw, its proof and the grants |
+   | `recordWithdrawal` | the withdrawal `body` and its `signature` (empty for a missed deadline) | the replacement and its grant |
+   | `assignCorroboration` | `network_id`, `workflow_id`, `contents` | the third solver and its grant |
+
+   The state machine computes the effects when it applies the operation, from the state at the operation's position in the block, with the code that recomputes them today (`prepare_role_assignment`, `prepare_withdrawal`, `prepare_corroboration`). It records them in the state and as the operation's result.
+2. **Grant fields at the block's height.** `valid_from` is the height of the block being executed (§4 item 2). `previous_state_hash` is the head of the operation hash chain at the end of the previous block, not at the previous position. `issuer_sequence` is still counted per position; the state machine counts it, so no submitter has to predict it.
+3. **The operation id is the request's.** The ordering layer, the duplicate check and the inclusion reports (§10.6.3 item 2) use it. Two copies of one request are the same operation, whenever and by whomever they were submitted. A signed `no_answer` or `withdrawn` keeps one id from the moment its holder signs it, so the condition of §10.6.4 holds for an honest node.
+4. **Only applied operations count as used.** A rejected operation stays in its block with its code (§3.4), but its id does not enter the set of used ids. A request refused at the open-role cap (§10.6.3 item 11), or a draw submitted before its seed exists, can be submitted again unchanged. A signed request is valid only while its signer holds the role it names, so this gives a replay nothing its signer did not sign for.
+5. **The Phase 1 log is unchanged.** The applied-operations log of §3.5 writes each of these operations with its full payload, request and effects together, in the Phase 1 entry format. With one operation per block, `valid_from` is `height + 1` and the previous block's chain head is today's `head_hash`, so the log is identical to Phase 1's and §9 item 1 still holds.
+6. **Clients.** The `prepare_*` functions stay as queries that show what a request would produce against committed state. Nothing requires a client to call them before submitting.
+
+Checkpoints, registrations, calibration operations and syntheses need no change. Their validity does not depend on their position, apart from deadlines and signer sequences, which are meant to.
+
+**Considered and not chosen.**
+- **Proposers complete the payloads.** The proposer knows the positions, so it could fill in the effects. But then the operation id that validators report (§10.6) is not known until a proposer has placed the operation, and forced inclusion has nothing stable to report.
+- **One such operation per block.** It keeps today's payloads, but a block could then hold one forced withdrawal, while §10.6.3 item 6 guarantees room for every forced operation.
+
+### 11.3 The reveal waits until no solving role is open
+
+§7.1 item 2 now reads: the reveal is accepted only if **no solving role of the workflow is open**, as §10.6.3 item 11 defines an open role. A role whose holder missed its deadline is not open, but its replacement's role is, so the reveal waits for the replacement too.
+
+Once the reveal is accepted, no solving role can open again in that workflow:
+- every solving role has a contribution or a liveness event, so there is nothing to replace;
+- a third solver is never drawn on a task with an objective check (ADR 0006 §7; `_check_agreed` refuses it), and only those tasks have a reveal.
+
+### 11.4 A requester who does not reveal
+
+The leak cannot be closed without taking the reveal out of the requester's hands (see the last item). This amendment makes withholding public and limits it.
+
+1. **A missed reveal is recorded.** Once a workflow's reveal deadline has passed without a reveal, anyone may submit `missedReveal` (unsigned and recomputed, like a missed deadline). The state machine checks it against the height. It ends the workflow with no status and adds one to the requester's operator's count of missed reveals. The solving nodes' contributions are not liveness events: they answered.
+2. **Requesters of checked work are tied to an operator.** A workflow with a real check (§7.1 item 1) may be registered only by a requester that a registered operator has registered with a signed `registerRequester` operation. Workflows without a check keep today's rule.
+3. **A gate on missed reveals.** Once the requesters of an operator have 20 workflows with a real check past their reveal deadline, an operator with more than 10% of them missed may not register new workflows with a real check until the share falls to 10% or less. This works like ADR 0004's liveness gate, and its numbers are fixed here in the same way: a published threshold that the owner may change with data. Revealing more later is how the share falls; a missed reveal is never removed.
+4. **What it leaves.** Below the gate, an operator can still withhold one reveal in ten, and choose which. Its missed reveals are public, with the workflows they concern. Removing the choice needs a reveal that happens without the requester: the checks encrypted at registration so that the network can decrypt them once no solving role is open, for example by a threshold of validators. That depends on the beacon ADR (§8), which may bring the threshold keys, and is left to it.
+
+### 11.5 Comparison checks inside consensus
+
+1. **The state machine runs a bounded comparison, not today's `check`.** The build writes it, under these rules:
+   - **Input limits before parsing.** Today's limits stay: 400 characters, and the character and identifier allow-lists of `safe_parse`. Parsing does not evaluate: integers and exponents above a fixed size, and expression trees above a fixed number of nodes, stop the comparison.
+   - **No call without a bound.** The bounded comparison calls none of `simplify`, `nsimplify`, `solve` or any other function whose running time has no bound.
+   - **A step counter.** The comparison counts its own steps, and stops at a fixed limit. The same input stops at the same step on every validator.
+   - **Exact or not at all.** It never decides equality from floating-point arithmetic. Two rational expressions are compared exactly, at points derived from the reveal's salt, which no node knows when it answers; the range of the points makes a false match less likely than 2⁻⁶⁴.
+2. **What it cannot settle is attested.** If the bounded comparison stops, or does not cover a kind of check (an antiderivative, say), the check is settled as an executed check is: by checker attestations of today's comparison (§7.4). The record's `outcomes` is then `attested`, not `recomputed`. This replaces the `inconclusive` of §7.3's first version: a hard expression is a reason for slower settlement, not for a different outcome.
+3. **The environment is part of the application's version** (§5.4): the Python version, the versions of sympy and mpmath, and `PYTHONHASHSEED=0`. A validator whose process differs in any of them refuses to start.
+4. **Measured, not assumed.** §9 item 7 now also reports how many comparison checks were `recomputed` and how many fell back to `attested`. It sets no threshold for the share. Outcomes must still differ in 0 cases.
+
+### 11.6 Smaller changes
+
+1. **The beacon round must not be steerable by the proposer.** `seed_for` takes the first round included at or after h + k. With a public beacon, a proposer knows a round's value before it decides whether to include it before or after h + k, and so chooses between two seeds: ADR 0001 §4.3's "decline to redraw", through block contents. The stand-in is predictable anyway, so nothing changes now. The beacon ADR (§8) must fix the round a workflow uses when the workflow is registered, by number, not by when a round is included.
+2. **The first build step has two modes.** In **replay mode**, the single-validator orderer makes no empty blocks and the runner advances heights with beacon rounds, as today (`workflow.py`, `_assign` and `_wait_out`). Only in that mode can §9 item 1 come out identical: moving to empty blocks changes the heights of the beacon rounds, and so the draws. In **clock mode**, empty blocks advance time and no beacon round is submitted for the purpose; §9 item 6 runs in it. The CometBFT replays of §9 item 3 run in replay mode, with empty blocks turned off and one operation per block.
+3. **A forced operation that the proposer does not hold.** Extensions carry operation ids. If more than a third of the voting power reports an operation that the next proposer has not received, that proposer cannot build a block that passes §10.6.3 item 4, and the round fails. The validators that reported the operation hold it, and CometBFT's mempool gossips it on, so a later round's proposer has it. Deadlines count blocks, and a failed round makes none, so no deadline is missed. The cost is a slower height, which a client that sends to only some validators, or a Byzantine validator working with one, can cause on purpose, once per operation. It is accepted, and tested (§11.7 item 4).
+4. **What ABCI gives the application.** As far as this review can tell from ABCI 2.0, `PrepareProposal` receives each extended vote's extension, extension signature and validator, but not the precommit's signature, timestamp or block id. The spike checks this. If they are not given, items 4.2 and 4.4 of §10.6.6 are dropped, rather than fetched from CometBFT outside ABCI. They are not needed:
+   - item 4.5 binds the extension to height h, the commit round and the chain id;
+   - CometBFT extends only non-nil precommits, and in the commit round every honest validator's non-nil precommit is for the committed block;
+   - Byzantine validators' votes count toward the two-thirds total whether or not they name the committed block, and alone they carry less than a third.
+
+   §10.8 item 6.8 then drops "a vote for another block" and "a broken precommit"; the round attack must still be rejected.
+5. **The app hash covers the whole state** (§3.1). The hash chain of applied operations leaves out what is not an applied operation, such as `inclusionReports`, the block hashes and validator sets of §10.6.6 item 1, and anything derived from the log, such as records. A divergence there would not be "found one height later" (§10.3 item 5). The app hash is the hash of the chain head together with a canonical hash of the whole committed state. The build measures its cost per block in step 1 and records it here.
+6. **The context** (§3.1) includes the block's hash and its last commit's round, which §10.6.6 already needed.
+7. **Crash recovery** (§10.4 item 4, §10.8 item 4). One rule: at CometBFT's height or one block behind; otherwise the node refuses to start.
+8. **Checkers who disagree** (§7.4 item 2). A single checker could make any executed check `inconclusive` by attesting a different outcome. The outcome is now settled when attestations from at least two operators agree on it, and they outnumber the attestations of any other outcome. A differing attestation is kept in the record. `high_stakes` (ADR 0003 §7) does not accept an outcome with a differing attestation; other policies are unchanged.
+9. **Hidden tasks used twice** (§7.5). The replays of §9 run the same tasks under 20 seeds, each with its own commitment and salt. A reveal makes a task's checks public, so a live run could not do this. The replays can, because every answer was recorded before any reveal. A live federation draws fresh tasks.
+
+### 11.7 Check, fixed before the build
+
+In tests, on the single-validator orderer, which may hold several operations in one block for these tests:
+
+1. **Requests at any position** (§11.2). A role assignment, a third-solver draw and a `no_answer`, for three different workflows, each submitted against the same committed state, are all applied when they share one block, in each of the six orders. Each gives the same assignments as when it is alone in a block; only `valid_from`, `issuer_sequence` and `previous_state_hash` differ, as §11.2 item 2 says. This test fails on the code before this amendment, where the second operation's payload no longer matches.
+2. **Resubmission** (§11.2 item 4). A role assignment refused at the open-role cap is applied later, submitted again with the same operation id.
+3. **Two forced withdrawals.** On the simulated network of §10.8 item 6, two `no_answer` operations for different open roles, forced into one block, are both applied.
+4. **A proposer without a forced operation** (§11.6 item 3). On the simulated network, a proposer that lacks a forced operation's contents makes a proposal that is rejected, a later round includes the operation, and the role's deadline is met.
+5. **The reveal waits** (§11.3). A reveal is refused while a replacement holds an open solving role, and accepted once it has contributed or reached a liveness event.
+6. **Missed reveals** (§11.4).
+   - Past the reveal deadline, a `missedReveal` is applied and the workflow ends with no status. Before it, it is refused.
+   - A workflow with a real check from a requester no operator registered is refused; one without a check is accepted.
+   - An operator over the gate may not register a workflow with a real check, and may again once its share is 10% or less.
+7. **The bounded comparison** (§11.5).
+   - An answer built to run long, within the input limits, stops at the same step count in two copies of the state machine, and the check falls back to attestation.
+   - The state machine's comparison calls no unbounded function: the test replaces `sympy.simplify` with one that fails, and the comparison still settles what it covers.
+   - A validator started with a different `PYTHONHASHSEED` refuses to start.
+8. **The app hash covers state** (§11.6 item 5). Two copies of the state machine that differ only in one record value give different app hashes after the next block.
+9. **Checkers who disagree** (§11.6 item 8). Two agreeing attestations from different operators and one differing attestation settle the outcome, and the record keeps the differing one; `high_stakes` does not accept it. One attestation against one is not settled.
+10. **ABCI fields** (§11.6 item 4). The spike records which fields `PrepareProposal` gives. If items 4.2 and 4.4 of §10.6.6 are dropped, the round attack of §10.8 item 6.8 is still rejected, with real votes.
+
+Items 1 to 4 join step 1 of §9's build order, items 5 to 9 join step 2, and item 10 joins step 3. §9 item 7 now also reports how many comparison checks were `recomputed` and how many `attested` (§11.5 item 4).
