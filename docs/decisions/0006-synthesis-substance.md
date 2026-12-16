@@ -1,6 +1,6 @@
 # ADR 0006: The registry recomputes every synthesis from what the nodes signed
 
-- **Status:** **Proposed** (2026-12-16). Built. Its check (§6) **met all three conditions**: every forgery is refused (the forged third-solver agreement was accepted on the code before), real recordings replay with identical results, and checks run again differ in 0 recorded outcomes ([synthesis-substance.md](../results/synthesis-substance.md)).
+- **Status:** **Accepted** (2026-12-16), by the owner, after its check. Built. Its check (§6) **met all three conditions**: every forgery is refused (the forged third-solver agreement was accepted on the code before), real recordings replay with identical results, and checks run again differ in 0 recorded outcomes ([synthesis-substance.md](../results/synthesis-substance.md)).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.5 (verification), §4.7 (statuses), §8 (the ledger)
 - **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) §8 (synthesis as a computation anyone can submit) and §18 (sealed scores, which already work this way), [ADR 0003](0003-status-and-acceptance.md) (acceptance), [ADR 0005](0005-third-independent-solver.md) (the third solver, whose gap the owner found)
@@ -61,7 +61,7 @@ The last row is the remaining gap, stated rather than hidden. In Phase 2 each va
 - **Registrations carry `comparison`.**
 - **Ledgers written before this ADR do not replay.** No ledger behind a recorded result is affected: results are replayed from recordings.
 - **Statuses and acceptance are unchanged.** The record is computed by the same code as before. The workflow now compares answers through the registered comparison fields, which are the only verifier fields comparison ever read.
-- **ADR 0005 can be accepted once this is in.** Until then its rule rests on a field the registry trusted.
+- **ADR 0005 could be accepted once this was in;** it was, with this ADR. Before this ADR its rule rested on a field the registry trusted.
 
 ## 6. Check, fixed before it runs
 
@@ -80,7 +80,7 @@ The last row is the remaining gap, stated rather than hidden. In Phase 2 each va
 
 ## 7. Amendment 1: a third solver only for established agreement
 
-- **Status:** **Proposed** (2026-12-16), from the owner's finding. Built. Its check (§7.4) **met all three conditions**: a forced draw without agreement is refused (it was accepted before, and let a missed deadline be charged to a node never asked), honest replays are unchanged, and checks run again differ in 0 outcomes ([synthesis-substance.md](../results/synthesis-substance.md#amendment-1)).
+- **Status:** **Accepted** (2026-12-16), by the owner, after its check. From the owner's finding. Built. Its check (§7.4) **met all three conditions**: a forced draw without agreement is refused (it was accepted before, and let a missed deadline be charged to a node never asked), honest replays are unchanged, and checks run again differ in 0 outcomes ([synthesis-substance.md](../results/synthesis-substance.md#amendment-1)).
 
 ### 7.1 Context
 
