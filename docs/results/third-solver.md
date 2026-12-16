@@ -42,7 +42,7 @@ Condition 1 holds with little margin, as in the analysis that led to it (ADR 000
 | `high_stakes`: right / wrong accepted per seed | 17.46 / 1.3 | 164.2 / 0.2 |
 | Wrong share: default → `high_stakes` | 14.9% → 6.9% | 0.57% → 0.12% |
 | Model calls per seed: 600 for three roles → | 635.65 (+6%) | 773.95 (+29%) |
-| Third solvers whose role moved on (ADR 0004), per seed | about 5.8 roles moved on in all | about 0.55 |
+| Roles moved on without an answer (all roles, ADR 0004), per seed | 5.8 | 0.55 |
 | Replay verified | yes | yes |
 
 - **The third solver removes about three wrong answers in four** on the hard set (5.3 to 1.3 per seed) and four in five on the easy set, at the cost of four right answers in ten on the hard set and one in twenty on the easy one.
