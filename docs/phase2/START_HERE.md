@@ -66,6 +66,8 @@ These are requirements the Phase 1 decisions already assume a real ledger will m
 - state what finality means for each operation class;
 - decide where the reference answers for real checks live (item 2 above).
 
+Proposed as [ADR 0007](../decisions/0007-consensus-boundary.md).
+
 The first build would run the existing test suite and replays unchanged through a single-validator engine, then several validators. Fix the test conditions before the run, as every Phase 1 change did.
 
 ## 5. How this repository works
