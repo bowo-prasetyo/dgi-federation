@@ -76,7 +76,7 @@ Phase 1 has two named policies (`dgi.acceptance.POLICIES`): `default`, and **`st
 
 ## 7. Amendment 1: risk-based acceptance profiles
 
-- **Status:** **Proposed** (2026-12-16), from the owner's proposal. The two new policies are built; the third-solver test in §7.4 is fixed and recorded in [acceptance-profiles.md](../results/acceptance-profiles.md).
+- **Status:** **Proposed** (2026-12-16), from the owner's proposal. The two new policies are built. The third-solver test in §7.4 **met both conditions, narrowly**: on the hard factual set, three-way agreement was wrong 9.5% of the time against 20.2% for two-way, and kept 53.3% of the right agreements ([acceptance-profiles.md](../results/acceptance-profiles.md)). A rule for it is the next ADR.
 
 ### 7.1 Principle
 
@@ -101,7 +101,7 @@ Four named policies. `default` and `strict` are unchanged; `reviewed` and `high_
 
 - **`reviewer_accepts` is a filter, not critical review.** The reviewer is another small model. On the no-check recordings, requiring its accept verdict changed nothing ([acceptance-policy.md](../results/acceptance-policy.md)): on the hard factual questions about one agreed answer in seven was wrong, and the reviewer accepted those too. It shares the errors of the nodes that agreed. On math-confirm3 the reviewers caught 30–66% of wrong answers.
 - **So `high_stakes` does not accept `agreed` at all.** Agreement plus one more small model's opinion is still federation agreement alone. The federation still reports `agreed` as evidence; it does not accept the answer.
-- **A strict rule on partial checks is costly.** On the partial-check recording, `never` gave up 67 answers to avoid 4 wrong ones. `reviewed` asks for the reviewer's accept instead; its cost is measured in [acceptance-profiles.md](../results/acceptance-profiles.md).
+- **A strict rule on partial checks is costly.** On the partial-check recording, `never` gives up all 71 answers to avoid 7 wrong ones. `reviewed` asks for the reviewer's accept instead: it gives up 27 answers to avoid 4 wrong ones ([acceptance-profiles.md](../results/acceptance-profiles.md); with ADR 0004, so the numbers differ slightly from [acceptance-policy.md](../results/acceptance-policy.md)).
 - **Human review is not part of the protocol.** It cannot be checked against the ledger, and it brings back the trusted authority the federation exists to avoid. A requester may add one outside the protocol; the protocol never counts it.
 
 ### 7.4 The intended stronger rule: a third independent solver, tested first
@@ -114,3 +114,5 @@ Before anything is built, the existing recordings answer how much it would help:
 2. three-way agreement keeps **at least half** of the right two-way agreements.
 
 The easy factual set (`nocheck-confirm`) is described, not tested. If the rule is worth building, it gets its own ADR: the third solver is drawn only when the workflow's policy needs it, so other workflows keep three model calls. Until then `high_stakes` accepts no `agreed` answer.
+
+**Result:** both conditions met, narrowly (0.47 of the two-way wrong share; 53.3% of right agreements kept). A third solver caught about four in five shared errors on all three recordings. The margin is small and the analysis weighs every pair the same, so the rule's own ADR should test it on a workflow replay before `high_stakes` relies on it ([acceptance-profiles.md](../results/acceptance-profiles.md)).
