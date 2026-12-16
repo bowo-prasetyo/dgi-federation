@@ -78,7 +78,7 @@ def test_records_carried_over_replay_the_warm_up_first(recordings):
     ({"RECORDING": "../elsewhere"}, "must be a folder name"),
     ({"CODE": "yes"}, "CODE must be true or false"),
     ({"SEALED": "yes"}, "SEALED must be true or false"),
-    ({"ACCEPTANCE": "lenient"}, "ACCEPTANCE must be default or strict"),
+    ({"ACCEPTANCE": "lenient"}, "ACCEPTANCE must be one of: default strict reviewed high_stakes"),
     ({"PAIR_CEILING": "yes"}, "PAIR_CEILING must be true or false"),
     ({"SET": "no-such-set"}, "no task set"),
 ])
@@ -117,3 +117,16 @@ def test_the_pair_ceiling_learns_from_the_warm_up_recording(recordings):
     assert result["learn_tasks"] == 2 and set(acc) >= {"uniform", "h_rule", "hindsight_best", "oracle"}
     assert acc["uniform"] <= acc["hindsight_best"] <= acc["oracle"] and acc["best_pair"] <= acc["oracle"]
     assert "# Pair ceiling" in r.stdout
+
+
+def test_a_high_stakes_replay_runs_the_experiment_with_a_third_solver(recordings):
+    """ADR 0005: every named policy is accepted by the script (found when the first runs refused
+    high_stakes), and the experiment registers it, asks a third solver and scores the default beside it."""
+    r = _run(recordings, "high", RECORDING="pool-cache-nocheck", SET="nocheck", ACCEPTANCE="high_stakes",
+             CONFIGURATIONS="F", SEEDS="2")
+    assert r.returncode == 0, r.stdout + r.stderr
+    exp = json.loads((recordings / "high" / "experiment" / "experiment.json").read_text())
+    measures = exp["configurations"]["F"]["measures"]
+    assert {"third_asked", "third_agreed", "default_right", "default_wrong"} <= set(measures)
+    report = json.loads((recordings / "high" / "eval" / "report.json").read_text())
+    assert report["acceptance"]["policy_name"] == "high_stakes" and report["acceptance"]["above_default"] == 0
