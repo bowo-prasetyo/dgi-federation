@@ -42,7 +42,13 @@ from .canonical import content_hash, hash_value
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
 from .tasks import Task
-from .verification import COMPARISON_KEYS, CheckResult, comparison_task
+from .verification import (
+    COMPARISON_KEYS,
+    CheckResult,
+    check,
+    check_is_derivable,
+    comparison_task,
+)
 
 GENESIS_HASH = "sha256:" + "0" * 64
 FINALITY_STATUS = "local_mock"
@@ -379,15 +385,19 @@ class LocalRegistry:
     def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("recordWithdrawal", payload)
 
-    def prepare_corroboration(self, workflow_id: str) -> dict[str, Any]:
+    def prepare_corroboration(self, workflow_id: str, contents: dict[str, str]) -> dict[str, Any]:
         """The ``assignCorroboration`` record: the third independent solver for an agreed answer
-        (ADR 0005), computed from the ledger alone. Anyone can call it; the registry recomputes it."""
+        (ADR 0005), computed from the ledger alone. Anyone can call it; the registry recomputes it.
+
+        ``contents`` is the signed content of the hypothesis, derivation and review: the registry
+        draws a third solver only if they establish agreement (ADR 0006 §7)."""
         wf = self.workflow(workflow_id)
         if wf.assignment is None:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
         result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                         wf.current, wf.withdrawn_operators)
-        body = {"network_id": self.network_id, "workflow_id": workflow_id, "result": result}
+        body = {"network_id": self.network_id, "workflow_id": workflow_id, "contents": dict(contents),
+                "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
         return {**body, "grants": grants}
 
@@ -1005,7 +1015,8 @@ class LocalRegistry:
                     None)
 
     def _validate_corroboration(self, payload: dict[str, Any]):
-        if not isinstance(payload, dict) or set(payload) != {"network_id", "workflow_id", "result", "grants"}:
+        if not isinstance(payload, dict) or set(payload) != {"network_id", "workflow_id", "contents", "result",
+                                                             "grants"}:
             raise RegistryError("malformed corroboration assignment")
         if payload["network_id"] != self.network_id:
             raise RegistryError("corroboration assignment for a different network")
@@ -1020,7 +1031,8 @@ class LocalRegistry:
             raise RegistryError("the workflow already has its synthesis")
         if not {"hypothesis", "derivation", "review"} <= set(wf.contributed):
             raise RegistryError("a third solver is drawn only after the hypothesis, derivation and review are recorded")
-        if payload != self.prepare_corroboration(wf.workflow_id):
+        self._check_agreed(wf, payload["contents"])
+        if payload != self.prepare_corroboration(wf.workflow_id, payload["contents"]):
             raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
         self._validate_grants(payload["grants"])
 
@@ -1059,10 +1071,15 @@ class LocalRegistry:
                 raise RegistryError(f"the {role} content is not JSON") from e
         record = payload["record"]
         try:
-            checks = {c["subject"]: CheckResult(outcome=c["outcome"], method=c["method"], detail=c.get("detail", ""),
-                                                complete=bool(c.get("complete", False)))
-                      for c in record["objective_checks"]}
             task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
+            if check_is_derivable(wf.body["comparison"]):
+                # No objective check: the outcomes follow from the answers alone, so they are worked
+                # out here, not taken from the record (ADR 0006 §7).
+                checks = self._derived_checks(task, parsed)
+            else:
+                checks = {c["subject"]: CheckResult(outcome=c["outcome"], method=c["method"],
+                                                    detail=c.get("detail", ""), complete=bool(c.get("complete", False)))
+                          for c in record["objective_checks"]}
             expected = synthesis_from_contents(self, wf, task, parsed, checks["hypothesis"], checks["derivation"])
         except (KeyError, TypeError, ValueError) as e:
             raise RegistryError(f"synthesis cannot be recomputed from its inputs: {e}") from e
@@ -1070,6 +1087,60 @@ class LocalRegistry:
             diff = sorted(k for k in set(expected) | set(record) if expected.get(k) != record.get(k))
             raise RegistryError("the synthesis record does not follow from the signed contents (ADR 0006): "
                                 + ", ".join(diff))
+
+    @staticmethod
+    def _derived_checks(task: Task, parsed: dict[str, dict[str, Any]]) -> dict[str, CheckResult]:
+        """Check outcomes for a task without an objective check, from the answers alone: exactly what
+        ``verification.check`` returns for it, with no reference answer involved."""
+        return {role: check(task, parsed[role].get("answer"), allow_code_execution=False)
+                for role in ("hypothesis", "derivation")}
+
+    def _role_checkpoint(self, wf: WorkflowState, role: str) -> dict[str, Any]:
+        """The checkpoint the current holder of ``role`` recorded in ``wf``."""
+        holder = wf.holder(role)
+        for cp in self.state.checkpoints.values():
+            p = cp["participants"][0]
+            if cp["workflow"]["workflow_id"] == wf.workflow_id and holder is not None \
+                    and p["role"] == role and p["node_id"] == holder["node_id"]:
+                return cp
+        raise RegistryError(f"no {role} contribution recorded by its holder in workflow {wf.workflow_id}")
+
+    def _check_agreed(self, wf: WorkflowState, contents: Any) -> None:
+        """A third solver is drawn only for an agreed answer, and the registry establishes it (ADR 0006 §7).
+
+        Agreement is possible only where the task has no objective check; there the check outcomes
+        follow from the answers alone. So the registry recomputes the synthesis the workflow would
+        record without a third solver, from the signed contents, and requires its status to be
+        ``agreed``. Nothing is taken on trust.
+        """
+        from .workflow import synthesis_from_contents
+
+        roles = ("hypothesis", "derivation", "review")
+        if not isinstance(contents, dict) or set(contents) != set(roles):
+            raise RegistryError("a corroboration assignment carries the hypothesis, derivation and review contents")
+        if not check_is_derivable(wf.body["comparison"]):
+            raise RegistryError("the task has an objective check: its answers cannot be 'agreed', so no third "
+                                "solver is drawn")
+        parsed = {}
+        for role in roles:
+            text = contents[role]
+            if not isinstance(text, str) or \
+                    content_hash(text.encode("utf-8")) != self._role_checkpoint(wf, role)["artifact"]["content_hash"]:
+                raise RegistryError(f"the {role} content is not the one its node signed")
+            try:
+                parsed[role] = json.loads(text)
+            except ValueError as e:
+                raise RegistryError(f"the {role} content is not JSON") from e
+        task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
+        checks = self._derived_checks(task, parsed)
+        try:
+            status = synthesis_from_contents(self, wf, task, parsed, checks["hypothesis"],
+                                             checks["derivation"])["status"]
+        except (KeyError, TypeError, ValueError) as e:
+            raise RegistryError(f"agreement cannot be established from the contents: {e}") from e
+        if status != "agreed":
+            raise RegistryError(f"the signed contents do not establish agreement (status {status!r}): no third "
+                                "solver is drawn")
 
     def _validate_withdrawal(self, payload: dict[str, Any]):
         if set(payload) != {"body", "signature", "result", "grants"}:

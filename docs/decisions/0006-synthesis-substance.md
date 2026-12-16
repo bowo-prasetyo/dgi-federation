@@ -77,3 +77,46 @@ The last row is the remaining gap, stated rather than hidden. In Phase 2 each va
 
    The experiment tables and the evaluation results must be identical, apart from the new line on checks run again.
 3. **Every replay verifies,** and checks run again differ in 0 recorded outcomes: in the evaluation reports, and in `verify-ledger --tasks` on the sealed ledger.
+
+## 7. Amendment 1: a third solver only for established agreement
+
+- **Status:** **Proposed** (2026-12-16), from the owner's finding. Built. Its check is fixed in §7.4 and recorded in [synthesis-substance.md](../results/synthesis-substance.md#amendment-1).
+
+### 7.1 Context
+
+The workflow asks for a third independent solver only when its synthesis is `agreed` (ADR 0005). The registry did not check that. `assignCorroboration` is unsigned and anyone may submit it, and the registry only checked:
+- the policy asks for a third solver;
+- the three roles are recorded;
+- none was drawn yet.
+
+So a direct caller could force a draw on any finished workflow under `high_stakes`. It did not reopen the acceptance forgery: §2 recomputes the final record, and `third_agrees` matters only on the `agreed` route. But it could manufacture liveness events. The node drawn holds a grant it is never asked to use. Once its deadline passes, anyone can record a missed deadline against it, and that counts in its liveness record (ADR 0004).
+
+Reproduced on the code before this amendment: a forced draw on a workflow whose nodes all disagreed was accepted. A missed deadline was then recorded against the drawn node (`node-c`), which was never asked to answer.
+
+### 7.2 Decision
+
+1. **`assignCorroboration` carries the signed contents** of the hypothesis, derivation and review. Each must be the content its role's holder signed (its checkpoint's content hash).
+2. **The registry draws a third solver only if those contents establish agreement.**
+   - The task must have no objective check (registered comparison type `none`). Only then can answers be `agreed`.
+   - The registry works out both check outcomes from the answers alone, recomputes the synthesis the workflow would record without a third solver, and requires its status to be `agreed`.
+   - Otherwise the draw is refused, and no grant is issued.
+3. **Tasks without a check: the registry works out the check outcomes in synthesis too, never taking them from the record.** Without an objective check, the outcome is `not_applicable` (or `failed` for an empty answer). It follows from the answer alone and needs no reference answer. This closes §3's remaining gap for these tasks: a record built on a forged outcome is refused. Tasks without a check are where `agreed`, and so the third-solver route, apply. That route now rests on nothing taken on trust.
+4. **Check outcomes stay recorded only where a real check exists.** There, reproduction covers them (§2 item 5).
+
+### 7.3 Consequences
+
+- Correct draws behave as before: the workflow already asked only for agreed answers.
+- `assignCorroboration` payloads grow by three contents.
+- Ledgers written before this amendment do not replay. Recorded results are unaffected.
+
+### 7.4 Check, fixed before it runs
+
+1. **The new rules hold in tests.** In `tests/test_synthesis_substance.py`:
+   - a forced draw on a workflow that is not agreed is refused, and no node is charged;
+   - a draw with tampered or missing contents is refused, and the honest draw is accepted;
+   - a draw on a task with an objective check is refused;
+   - a record built on a forged check outcome, for a task without a check, is refused.
+
+   The forced draw is shown to be accepted on the code before this amendment.
+2. **Honest results are unchanged.** nocheck-targeted is replayed on this amendment's code and on main with the same inputs: configuration F, 20 seeds, `high_stakes`, sealed answers. nocheck-confirm is replayed the same way under `default`. Every table must be identical.
+3. **Every replay verifies,** and checks run again differ in 0 recorded outcomes.

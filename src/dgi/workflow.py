@@ -512,7 +512,7 @@ class Workflow:
         if record["status"] == "agreed" and acceptance.needs_third(acceptance.policy_of(wf.requirements)):
             # ADR 0005: the policy accepts agreement only if a third independent solver confirms it.
             # It is drawn now, from the ledger, and solves the task without seeing either answer.
-            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid))
+            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, input_contents(self.store, inputs)))
             third = self._contribute(wid, selection.CORROBORATION, "solve",
                                      {"task_id": task.task_id, "sequence": 4, "artifact_type": "corroboration"})
             if third is not None:

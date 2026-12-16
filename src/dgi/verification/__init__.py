@@ -71,6 +71,16 @@ def comparison_task(task_id: str, kind: str, spec: dict[str, Any]) -> Task:
     return Task(task_id=task_id, kind=kind, prompt="", answer_format="", verifier=dict(spec))
 
 
+def check_is_derivable(spec: dict[str, Any]) -> bool:
+    """Can a check's outcome be worked out from the registered comparison spec alone (ADR 0006 §7)?
+
+    Only where the task has no objective check (type ``none``): the outcome is then
+    ``not_applicable``, or ``failed`` for an empty answer, and needs no reference answer. Every
+    other check needs the reference answer or hidden tests.
+    """
+    return spec.get("type", "none") == "none"
+
+
 def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
     """Whether two candidate answers agree. ``None`` means agreement cannot be determined.
 
