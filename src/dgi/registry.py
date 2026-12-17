@@ -1528,12 +1528,7 @@ class LocalRegistry:
         """Submit an operation and wait until its block is final; return its result."""
         from .orderer import encode_operation
 
-        tx = encode_operation(self.network_id, operation, payload)
-        checked = self.orderer.submit(tx)
-        if not checked.applied:
-            return checked
-        block, results = self.orderer.make_block()
-        return results[block.txs.index(tx)]
+        return self.orderer.execute(encode_operation(self.network_id, operation, payload))
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("registerNode", payload)
