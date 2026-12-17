@@ -766,6 +766,111 @@ def test_a_precommit_with_an_invalid_extension_is_left_out_of_the_extended_commi
     assert len(reports_of(nxt)["votes"]) == 3
 
 
+# -- Unequal voting power (§14.6) ------------------------------------------------------------
+#
+# Powers 2, 2, 1, 1: a total of 6, so two thirds (4) and a third (2) are exact. Every case below
+# comes out differently under a rule that counts validators instead of summing their power.
+
+POWERS = [2, 2, 1, 1]
+
+
+@pytest.mark.parametrize("broken, rounds", [
+    ((0,), [(6, 4, False), (6, 6, True)]),     # 1, 2, 3 valid: three of four, but 4 of 6: no block
+    ((2, 3), [(6, 4, False), (6, 6, True)]),   # 0, 1 valid: two of four, 4 of 6: no block
+    ((3,), [(6, 5, True)]),                    # 0, 1, 2 valid: 5 of 6: committed
+])
+def test_a_block_commits_on_more_than_two_thirds_of_the_power_not_of_the_validators(cfg, tasks, broken, rounds):
+    s = Scenario(cfg, tasks, powers=POWERS)
+    h = s.net.height
+    for i in broken:
+        s.net.validators[i].extend = _broken(1)
+    s.net.proposer_for = lambda height, round_: 1
+    block = s.net.step()
+    assert block.height == h + 1
+    assert [(r.accepted_power, r.valid_power, r.committed) for r in s.net.rounds if r.height == h + 1] == rounds
+    voters = sorted(v["validator"] for v in s.net.validators[1].last_commit["votes"])
+    expected = [i for i in range(4) if i not in broken] if len(rounds) == 1 else range(4)
+    assert voters == sorted(s.net.validators[i].address for i in expected)
+
+
+def test_inclusion_reports_need_more_than_two_thirds_of_the_power(cfg, tasks):
+    s = Scenario(cfg, tasks, powers=POWERS)
+    block = s.net.validators[1].proposal(s.net.height + 1, 0, s.net.commit_round)
+    payload = reports_of(block)
+    by_address = {v["validator"]: v for v in payload["votes"]}
+    assert len(by_address) == 4
+
+    def votes(*indices):
+        return [by_address[s.net.validators[i].address] for i in indices]
+
+    assert accepted_by(s.net, _with_reports(s, block, {**payload, "votes": votes(1, 2, 3)})) == []  # 4 of 6
+    assert accepted_by(s.net, _with_reports(s, block, {**payload, "votes": votes(0, 1)})) == []  # 4 of 6
+    assert accepted_by(s.net, _with_reports(s, block, {**payload, "votes": votes(0, 1, 2)})) == [0, 1, 2, 3]  # 5
+
+
+@pytest.mark.parametrize("holders, forced", [
+    ([2, 3], False),  # two of four validators, but 2 of 6: exactly a third
+    ([0], False),     # one validator with 2 of 6: exactly a third
+    ([0, 2], True),   # 3 of 6: just above a third
+])
+def test_forcing_needs_more_than_a_third_of_the_power(cfg, tasks, holders, forced):
+    s = Scenario(cfg, tasks, powers=POWERS)
+    cp = s.checkpoint(s.wids[0], "hypothesis")
+    s.net.submit(cp, to=holders)
+    s.net.validators[3].propose = without(cp)
+    s.net.proposer_for = lambda height, round_: 3
+    s.net.step()
+    h = s.net.height + 1
+    reports = s.net.validators[1].proposal(h, 0, s.net.commit_round).txs[0]
+    reporting = [base64.b64decode(v["extension"])[32:] != b"" for v in json.loads(reports)["payload"]["votes"]]
+    assert sum(reporting) == len(holders)
+    without_it = rebuild(s.net, h, 0, 1, [reports])
+    with_it = rebuild(s.net, h, 0, 1, [reports, cp])
+    assert accepted_by(s.net, without_it) == ([] if forced else [0, 1, 2, 3])
+    assert accepted_by(s.net, with_it) == [0, 1, 2, 3]
+
+
+def test_a_split_with_unequal_power_forces_only_the_operation_with_more_than_a_third(cfg, tasks):
+    """The holder submits A and B for its role. A has the lower op_id and is held by validators 2
+    and 3: half of the validators, but 2 of 6 power, exactly a third. Validators 0 and 1 (4 of 6)
+    hold B. Counting validators would force A; summing power forces B."""
+    s = Scenario(cfg, tasks, powers=POWERS)
+    wid = s.wids[0]
+    a, b = sorted((s.checkpoint(wid, "hypothesis"), s.checkpoint(wid, "hypothesis")), key=op_id)
+    s.net.submit(a, to=[2, 3])
+    s.net.submit(b, to=[0, 1])
+    s.net.validators[3].propose = without(a, b)
+    s.net.proposer_for = lambda height, round_: 3
+    s.net.step()
+    h = s.net.height + 1
+    honest = s.net.validators[1].proposal(h, 0, s.net.commit_round)
+    reports = honest.txs[0]
+    assert honest.txs[1] == b
+    assert accepted_by(s.net, rebuild(s.net, h, 0, 1, [reports, b])) == [0, 1, 2, 3]
+    assert accepted_by(s.net, rebuild(s.net, h, 0, 1, [reports, a])) == []
+    assert accepted_by(s.net, rebuild(s.net, h, 0, 1, [reports])) == []
+
+
+def test_candidates_sum_voting_power():
+    from dgi.consensus import VerifiedVote, candidates
+    vals = [Validator(public_bytes(private_key(bytes([i]))), p) for i, p in enumerate(POWERS)]
+    key, other = b"\x01" * 32, b"\x02" * 32
+    low, high = "sha256:" + "11" * 32, "sha256:" + "22" * 32
+
+    def votes(reports):
+        return [VerifiedVote(vals[i], tuple(entries)) for i, entries in reports.items()]
+
+    assert candidates(votes({2: [(key, low)], 3: [(key, low)]}), 6) == {}  # 2 of 6
+    assert candidates(votes({0: [(key, low)]}), 6) == {}  # 2 of 6
+    assert candidates(votes({0: [(key, low)], 2: [(key, low)]}), 6) == {key: low}  # 3 of 6
+    # Both above a third: the lower op_id. Only one above: that one, whatever its id.
+    assert candidates(votes({0: [(key, high)], 1: [(key, low)], 2: [(key, high)], 3: [(key, low)]}), 6) == \
+        {key: low}
+    assert candidates(votes({0: [(key, low)], 1: [(key, high)], 2: [(key, high)], 3: [(key, high)]}), 6) == \
+        {key: high}
+    assert candidates(votes({0: [(key, low), (other, high)], 1: [(other, high)]}), 6) == {other: high}
+
+
 # -- §11.7 items 3 and 4 --------------------------------------------------------------------
 
 def test_two_forced_withdrawals_in_one_block_are_both_applied(cfg, tasks):
