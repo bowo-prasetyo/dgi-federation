@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,10 @@ from dgi.config import build_federation, load_config
 from dgi.tasks import load_tasks
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# Every block of every test checks its incremental app hash against a full hash of the state
+# (ADR 0007 §11.6 item 5, dgi.orderer.StateHasher).
+os.environ.setdefault("DGI_CHECK_APP_HASH", "1")
 
 
 @pytest.fixture(scope="session")

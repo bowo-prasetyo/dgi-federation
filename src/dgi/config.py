@@ -256,14 +256,18 @@ def checker_environment(cfg: FederationConfig) -> dict[str, Any]:
 
 def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Path | None = None,
                      providers: dict[str, ModelProvider] | None = None,
-                     accept_provenance_change: bool = False, run_label: str = "") -> Federation:
+                     accept_provenance_change: bool = False, run_label: str = "",
+                     clock: bool = False) -> Federation:
     """Assemble the federation.
 
     A node whose provenance (declared or derived) differs from its registered
     version is refused unless ``accept_provenance_change``; then the change is
     recorded in the ledger as a new provenance version, signed by the operator.
+
+    ``clock``: run the ledger in clock mode, where empty blocks let time pass (ADR 0007 §11.6
+    item 2). The default, replay mode, reproduces Phase 1.
     """
-    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None)
+    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock)
     store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
     bus = LocalBus(registry)
     clock = LogicalClock()

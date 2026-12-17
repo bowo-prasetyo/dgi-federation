@@ -463,11 +463,10 @@ class Workflow:
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
 
     def _wait_out(self, wf: Any, role: str, node_id: str) -> None:
-        """Let the ledger pass the holder's deadline. Phase 1 has no clock but the ledger height,
-        which only operations advance: beacon rounds stand in for the passing of time."""
-        expires = self.registry.role_deadline(wf, role, node_id)
-        while self.registry.height <= expires:
-            self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
+        """Let the ledger pass the holder's deadline. In replay mode beacon rounds stand in for the
+        passing of time, as in Phase 1; in clock mode empty blocks pass it (ADR 0007 §4, §11.6 item 2)."""
+        self.registry.wait_past(self.registry.role_deadline(wf, role, node_id),
+                                self.selection.beacon_seed or self.registry.network_id)
 
     def _not_run(self, task: Task, wid: str, calls: int) -> WorkflowResult:
         wf = self.registry.workflow(wid)
