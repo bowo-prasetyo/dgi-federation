@@ -58,7 +58,7 @@ apply(state, operation, context) -> result
 - **It keeps everything the handlers keep today:** nodes, workflows, grants, checkpoints, records, signer sequences, operation ids, beacon rounds and calibration sets.
 - **It produces a state hash at the end of each block** (the "app hash" in ABCI terms). It commits to two things: the hash chain of the operations applied so far, as `head_hash` is today, and a canonical hash of the whole committed state at the end of the block. (Amendment 2, §11.6 item 5. The first version used the hash chain alone, which misses a difference in state that no applied operation shows.)
 
-All of the following moves into the state machine unchanged: the handler table, the op_id duplicate check, signer sequences, every `_validate_*` and its commit.
+All of the following moves into the state machine unchanged: the handler table, the op_id duplicate check, signer sequences, every `_validate_*` and its commit. One exception: deadline-sensitive operations carry no signer sequence (§10.6.3 item 13, §10.6 Revision 5).
 
 ### 3.2 The ordering layer
 
@@ -331,6 +331,7 @@ Inside `FinalizeBlock` there are two kinds of failure, and they are handled diff
 - **Revision 5** (2026-12-17), after the owner's review: two things the guarantee needs, and did not state.
   - **Included is not applied.** The guarantee ended at inclusion, but an included operation can still be rejected when it is applied (§3.4). Signer sequences show it: a checkpoint is valid only if each signer's sequence is higher than the last one applied (`registry.py`, `_validate_checkpoint`). A node holding two open roles submits checkpoints with sequences 5 and 6. A proposer forcing both puts 6 first, and 5 is rejected as stale. Or 6 is not forced, and a proposer includes it at h while leaving out 5; at h + 1, 5 is forced and included, and rejected as stale. Either way the proposer satisfied the rules and the node missed its deadline. Revision 5 fixes the position and order of forced operations (item 12), removes signer sequences from deadline-sensitive operations (item 13), shows that nothing earlier can invalidate a forced operation (item 14), and states the guarantee as **applied** before the deadline (§10.6.4).
   - **The last extended commit after a restart.** Forcing at h + 1 rests on the extended commit for h, which exists only in CometBFT's store until block h + 1 records it. §10.4 covered the application's state and not this. §10.6.7 adds the recovery rule.
+  - **A wording correction** (2026-12-17), after the owner's review. §3.1 and §11.2 still described signer sequences as unchanged for every operation, and checkpoints' validity as depending on them. Both now point to item 13. No rule changed.
 
 #### 10.6.1 The problem
 
@@ -614,7 +615,7 @@ Smaller findings are in §11.6.
 5. **The Phase 1 log is unchanged.** The applied-operations log of §3.5 writes each of these operations with its full payload, request and effects together, in the Phase 1 entry format. With one operation per block, `valid_from` is `height + 1` and the previous block's chain head is today's `head_hash`, so the log is identical to Phase 1's and §9 item 1 still holds.
 6. **Clients.** The `prepare_*` functions stay as queries that show what a request would produce against committed state. Nothing requires a client to call them before submitting.
 
-Checkpoints, registrations, calibration operations and syntheses need no change. Their validity does not depend on their position, apart from deadlines and signer sequences, which are meant to.
+Checkpoints, registrations, calibration operations and syntheses need no change. Their validity does not depend on their position, apart from deadlines and signer sequences, which are meant to. A checkpoint for a role is deadline-sensitive and carries no signer sequence (§10.6.3 item 13), so for it only the deadline counts.
 
 **Considered and not chosen.**
 - **Proposers complete the payloads.** The proposer knows the positions, so it could fill in the effects. But then the operation id that validators report (§10.6) is not known until a proposer has placed the operation, and forced inclusion has nothing stable to report.
