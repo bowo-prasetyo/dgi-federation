@@ -990,7 +990,7 @@ Built in part 2 (§14), with their checks:
 
 ### 14.3 Checks
 
-On the simulated network of four validators with equal power, validator 0 Byzantine where a test has one (`tests/test_forced_inclusion.py`), and on the single-validator application with several operations per block (`tests/test_requests.py`).
+On the simulated network of four validators with equal power (unequal in §14.6), validator 0 Byzantine where a test has one (`tests/test_forced_inclusion.py`), and on the single-validator application with several operations per block (`tests/test_requests.py`).
 
 | Check | Test or run | Result |
 |---|---|---|
@@ -1008,6 +1008,7 @@ On the simulated network of four validators with equal power, validator 0 Byzant
 | §10.8 item 6.14 | `test_every_validator_is_rebuilt_from_disk_between_two_heights_and_the_next_block_still_forces` (every validator discarded and rebuilt from its directory; the client sends the operation again, as mempools are not kept); `test_a_validator_stopped_while_committing_recovers_the_block_and_its_extended_commit`, stopped after the decided block is written and after `FinalizeBlock`; `test_only_one_validator_holds_the_extended_commit` (removed from three validators' stores on disk; rounds with their proposals make none, and their votes still count). Corrected after review (§14.5 item 1) | passes |
 | Valid precommits (§14.5 item 2) | `test_a_block_without_a_quorum_of_valid_extensions_is_not_committed`, `test_a_precommit_with_an_invalid_extension_is_left_out_of_the_extended_commit` | passes |
 | Exact integers (§14.5 item 3) | `test_report_height_and_round_must_be_integers` | passes |
+| Unequal voting power (§14.6) | `test_a_block_commits_on_more_than_two_thirds_of_the_power_not_of_the_validators`, `test_inclusion_reports_need_more_than_two_thirds_of_the_power`, `test_forcing_needs_more_than_a_third_of_the_power`, `test_a_split_with_unequal_power_forces_only_the_operation_with_more_than_a_third`, `test_candidates_sum_voting_power`; powers 2, 2, 1, 1 | passes; each fails when the simulator ignores the powers it is given, and the unit test fails when `candidates` counts votes |
 | §11.7 item 1 | `test_requests_are_applied_at_any_position_with_the_effects_they_have_alone`, all six orders; `test_full_payloads_prepared_against_committed_state_conflict_in_one_block` shows the conflict the requests remove | passes |
 | §11.7 item 2 | `test_a_request_refused_at_the_cap_is_applied_later_with_the_same_id` | passes |
 | §11.7 item 3 | `test_two_forced_withdrawals_in_one_block_are_both_applied` | passes |
@@ -1015,7 +1016,7 @@ On the simulated network of four validators with equal power, validator 0 Byzant
 | §12.3 item 1 | `test_an_extension_that_names_another_block_is_rejected` | passes |
 | §12.3 item 2 | `test_the_genesis_invariant_and_the_extension_bound`, `test_extend_vote_never_returns_more_than_e_max_at_g_max_roles` | passes |
 | Sign bytes | `test_sign_bytes_match_cometbfts_protobuf_encoding`: the hand encoding against the spike's classes generated from CometBFT v0.40.1 | passes |
-| §9 item 1: the suite | `python -m pytest -q`, every block checking its app hash | passes: 917 tests, 33 of them new (884 on `main`), in 6 min 3 s; 922 after review (§14.5) |
+| §9 item 1: the suite | `python -m pytest -q`, every block checking its app hash | passes: 917 tests, 33 of them new (884 on `main`), in 6 min 3 s; 922 after review (§14.5); 931 with §14.6 |
 | §9 item 1: lint | `ruff check src` | 50 findings, as on `main` |
 | §9 item 1: CI's mock runs | every output of `ci.yml`'s mock steps, on this branch and on `main`, the source hash pinned | all 33 output files byte for byte identical. The SQLite stores beside the two persisted logs hold the same blocks, operations and results; their app hashes differ, and so the block hashes that name them (§14.2 item 8) |
 | §9 item 1: the real replays | math-confirm3 and nocheck-targeted, through `replay.yml` | **to run** (the owner dispatches them) |
@@ -1035,3 +1036,16 @@ On the simulated network of four validators with equal power, validator 0 Byzant
 2. **The simulator could commit without a quorum of valid extensions.** The first version decided on the power that accepted the proposal, then dropped the precommits whose extensions failed verification, and committed the block anyway, so a block could be committed with two thirds of the power or less behind it, and the next `inclusionReports` would fail §10.6.6 item 5. A precommit now counts only with a valid extension, and the block is committed only if those carry more than two thirds of the power. Both tests fail on the first version.
 3. **Report height and round must be integers.** `verify_reports` compared them with `!=` and excluded booleans, so a float such as `1.0` passed. It now requires `int` exactly. A block could not carry a float, since canonical JSON refuses them, but the function is also given the proposer's own payload.
 
+### 14.6 Unequal voting power (added after review)
+
+The checks in §14.3 ran on four validators of equal power, where counting validators and summing their power give the same answers. The code sums power (`_precommits` and `step` in the simulator, `verify_reports` and `candidates` in `consensus.py`), but no test showed it. These tests run four validators with powers 2, 2, 1 and 1, a total of 6, so that two thirds (4) and one third (2) are exact, and each case where the two rules disagree is chosen so that the right one is shown:
+
+1. **Commit.** Precommits with valid extensions from validators 1, 2 and 3 (three of four validators, but 4 of 6 power) do not commit the block, and a later round does; with validators 0 and 1 (4 of 6), no block either; with 0, 1 and 2 (5 of 6), the block is committed, and its extended commit holds exactly those three votes.
+2. **Reports.** `inclusionReports` with the votes of validators 1, 2 and 3, or of 0 and 1 (4 of 6 each), are rejected by every validator; with 0, 1 and 2 (5 of 6), accepted.
+3. **Forcing.** A checkpoint held by validators 2 and 3 (half of the validators, 2 of 6 power) or by validator 0 alone (2 of 6) is not forced, and a block without it is accepted; held by 0 and 2 (3 of 6), it is forced, and a block without it is rejected.
+4. **A split.** The holder of one role submits A and B. A has the lower operation id and is held by validators 2 and 3 (2 of 6); B by 0 and 1 (4 of 6). Only B is forced: counting validators would force A.
+5. **`candidates`**, called directly with the same powers, for the cases above and for both operations of a split above a third.
+
+To show the tests depend on the powers, the simulator was changed to give every validator power 1 whatever it was given: every simulated-network test above failed, and passed again when the change was reverted. Changing `candidates` to count votes made test 5 fail. Neither change is committed.
+
+The simulator's proposers rotate by index, while CometBFT gives each validator turns in proportion to its power. No rule here depends on who proposes, and these tests fix the proposer.
