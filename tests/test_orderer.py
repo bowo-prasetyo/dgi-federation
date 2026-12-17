@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -509,3 +510,97 @@ def test_a_full_mempool_refuses_and_nothing_of_it_reaches_a_block(run, txs, limi
     assert list(block.txs) == registrations[:2] and all(r.applied for r in results)
     assert all(code != CODE_MEMPOOL_FULL for code, _ in node.app.store.get(block.height)["results"])
     assert node.submit(registrations[2]).applied  # room again
+
+
+# -- one lock for the mempool and blocks (§13.2 item 7) ---------------------------------------------
+
+def _registrations(txs):
+    return [tx for tx in txs if json.loads(tx)["operation"] == "registerNode"]
+
+
+def _slow(monkeypatch, obj, name, seconds=0.05):
+    original = getattr(obj, name)
+
+    def slow(*args, **kwargs):
+        time.sleep(seconds)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(obj, name, slow)
+
+
+def _together(fns):
+    """Run the functions in threads that start at once; return their results or exceptions."""
+    barrier, out = threading.Barrier(len(fns)), [None] * len(fns)
+
+    def run(i, fn):
+        barrier.wait()
+        try:
+            out[i] = fn()
+        except BaseException as e:  # noqa: BLE001 - reported to the test
+            out[i] = e
+    threads = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(fns)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    return out
+
+
+@pytest.mark.parametrize("limit", ["count", "bytes"])
+def test_concurrent_submissions_never_exceed_the_mempool_limits(run, txs, monkeypatch, limit):
+    regs = _registrations(txs)
+    bounds = {"max_mempool_txs": 1} if limit == "count" else {"max_mempool_bytes": max(map(len, regs))}
+    node = SingleValidatorOrderer(run[0].registry.network_id, **bounds)
+    _slow(monkeypatch, node.app, "check_tx")  # widen the window between the room check and the append
+    results = _together([lambda tx=tx: node.submit(tx) for tx in regs])
+    assert len(regs) >= 4
+    assert sorted(r.code for r in results) == [CODE_APPLIED] + [CODE_MEMPOOL_FULL] * (len(regs) - 1)
+    assert len(node.mempool) == 1 and node.mempool_bytes() == len(node.mempool[0])
+
+
+def test_an_operation_submitted_during_a_block_is_not_lost(run, txs, monkeypatch):
+    regs = _registrations(txs)
+    node = SingleValidatorOrderer(run[0].registry.network_id)
+    assert node.submit(regs[0]).applied
+    late: dict[str, object] = {}
+
+    def fault(point):
+        if point == "after_commit" and "thread" not in late:
+            t = threading.Thread(target=lambda: late.__setitem__("result", node.submit(regs[1])))
+            late["thread"] = t
+            t.start()
+            t.join(0.2)
+            late["waited"] = t.is_alive()  # the submission waits for the block, mempool and all
+
+    node.fault = fault
+    _slow(monkeypatch, node.app, "check_tx", 0.1)
+    block, _ = node.make_block()
+    late["thread"].join(10)
+    assert late["waited"] and late["result"].applied
+    assert list(block.txs) == regs[:1] and node.mempool == regs[1:2]
+    assert node.make_block()[0].txs == (regs[1],)
+
+
+def test_two_blocks_made_at_once_are_made_one_after_the_other(run, txs, monkeypatch):
+    regs = _registrations(txs)
+    node = SingleValidatorOrderer(run[0].registry.network_id)
+    _feed(node, regs[:1])
+    for tx in regs[1:3]:
+        assert node.submit(tx).applied
+    _slow(monkeypatch, node.app, "process_proposal", 0.1)
+    out = _together([node.make_block, node.make_block])
+    assert not any(isinstance(o, BaseException) for o in out), out
+    assert sorted(b.height for b, _ in out) == [2, 3] and not node.app.stopped
+    assert [len(b.txs) for b, _ in sorted(out, key=lambda o: o[0].height)] == [2, 0]
+    assert node.app.info()[0] == 3 == node.engine.last_height()
+
+
+def test_concurrent_clients_each_get_their_own_entry(run, txs, monkeypatch):
+    regs = [json.loads(tx) for tx in _registrations(txs)]
+    reg = LocalRegistry(run[0].registry.network_id)
+    _slow(monkeypatch, reg.orderer.app, "check_tx")
+    out = _together([lambda op=op: reg.register_node(op["payload"]) for op in regs])
+    assert not any(isinstance(o, BaseException) for o in out), out
+    assert sorted(e["entry"]["op_id"] for e in out) == sorted(op["op_id"] for op in regs)
+    assert sorted(e["entry"]["height"] for e in out) == list(range(1, len(regs) + 1))
+    assert all(len(b["txs"]) == 1 for b in reg.orderer.engine.records())  # no empty block
+    reg.verify_log()

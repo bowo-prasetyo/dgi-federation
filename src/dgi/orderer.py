@@ -597,6 +597,14 @@ class SingleValidatorOrderer:
                  max_mempool_bytes: int = MAX_MEMPOOL_BYTES) -> None:
         self.network_id, self.path, self.clock, self.fault = network_id, path, clock, fault
         self.max_mempool_txs, self.max_mempool_bytes = max_mempool_txs, max_mempool_bytes
+        # One lock for the mempool and the chain: submit, block making and start-up hold it
+        # throughout. It is always taken before the application's lock, which never takes it.
+        self.lock = threading.RLock()
+        with self.lock:
+            self._start(path)
+
+    def _start(self, path: Path | None) -> None:
+        network_id, fault = self.network_id, self.fault
         engine_path = blocks_path = None
         if path is not None:
             engine_path = path.with_name(path.stem + ".engine.sqlite")
@@ -604,7 +612,9 @@ class SingleValidatorOrderer:
         legacy = path is not None and path.exists() and not blocks_path.exists() and not engine_path.exists()
         self.engine = BlockStore(engine_path, network_id, "engine")
         self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault)
-        self.mempool: list[str] = []
+        self.mempool: list[str] = []  # in arrival order; change it only through _set_mempool
+        self._mempool_set: set[str] = set()
+        self._mempool_bytes = 0
         self.app.init_chain(network_id)
         if legacy:
             self._import()
@@ -658,27 +668,51 @@ class SingleValidatorOrderer:
     # -- clients (§3.3) ------------------------------------------------------------------
     def submit(self, tx: str) -> Result:
         """CheckTx, then into the mempool. A rejected operation is not kept (no block is made).
-        A full mempool refuses a new operation before CheckTx, with CODE_MEMPOOL_FULL."""
-        if tx not in self.mempool and (
-                len(self.mempool) >= self.max_mempool_txs or
-                self.mempool_bytes() + len(tx.encode("utf-8")) > self.max_mempool_bytes):
-            return Result(CODE_MEMPOOL_FULL, f"mempool full ({len(self.mempool)} operations, "
-                                             f"{self.mempool_bytes()} bytes); submit again later")
-        result = self.app.check_tx(tx)
-        if result.applied and tx not in self.mempool:
-            self.mempool.append(tx)
-        return result
+        A full mempool refuses a new operation before CheckTx, with CODE_MEMPOOL_FULL. The room
+        check, CheckTx and the append are one step under the orderer's lock."""
+        with self.lock:
+            size = len(tx.encode("utf-8"))
+            if tx not in self._mempool_set and (
+                    len(self.mempool) >= self.max_mempool_txs or
+                    self._mempool_bytes + size > self.max_mempool_bytes):
+                return Result(CODE_MEMPOOL_FULL, f"mempool full ({len(self.mempool)} operations, "
+                                                 f"{self._mempool_bytes} bytes); submit again later")
+            result = self.app.check_tx(tx)
+            if result.applied and tx not in self._mempool_set:
+                self.mempool.append(tx)
+                self._mempool_set.add(tx)
+                self._mempool_bytes += size
+            return result
 
     def mempool_bytes(self) -> int:
-        return sum(len(tx.encode("utf-8")) for tx in self.mempool)
+        with self.lock:
+            return self._mempool_bytes
+
+    def execute(self, tx: str) -> Result:
+        """Submit an operation and wait for the block that holds it: its result in that block.
+        One hold of the lock, so no other caller makes that block in between."""
+        with self.lock:
+            checked = self.submit(tx)
+            if not checked.applied:
+                return checked
+            while True:  # blocks take the mempool in arrival order, so this ends
+                block, results = self.make_block()
+                if tx in block.txs:
+                    return results[block.txs.index(tx)]
 
     def make_block(self) -> tuple[Block, list[Result]]:
-        """Make the next block from the mempool and run it to Commit."""
-        txs = self.app.prepare_proposal(list(self.mempool), self.app.info()[0] + 1)
-        block, results = self._make(txs)
-        included = set(block.txs)
-        self.mempool = [tx for tx in self.mempool if tx not in included and self.app.check_tx(tx).applied]
-        return block, results
+        """Make the next block from the mempool and run it to Commit, then recheck the mempool."""
+        with self.lock:
+            txs = self.app.prepare_proposal(list(self.mempool), self.app.info()[0] + 1)
+            block, results = self._make(txs)
+            included = set(block.txs)
+            self._set_mempool([tx for tx in self.mempool if tx not in included and self.app.check_tx(tx).applied])
+            return block, results
+
+    def _set_mempool(self, txs: list[str]) -> None:
+        self.mempool = txs
+        self._mempool_set = set(txs)
+        self._mempool_bytes = sum(len(tx.encode("utf-8")) for tx in txs)
 
     def advance(self, blocks: int = 1) -> None:
         """Let time pass: clock mode only (§4 item 3, §11.6 item 2)."""
@@ -688,6 +722,10 @@ class SingleValidatorOrderer:
             self.make_block()
 
     def _make(self, txs: list[str]) -> tuple[Block, list[Result]]:
+        with self.lock:
+            return self._make_locked(txs)
+
+    def _make_locked(self, txs: list[str]) -> tuple[Block, list[Result]]:
         height, app_hash = self.app.info()
         block = Block(chain_id=self.network_id, height=height + 1, last_block_hash=self.app.last_block_hash,
                       last_app_hash=app_hash, last_commit_round=0, txs=tuple(txs))
