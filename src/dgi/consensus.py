@@ -1,0 +1,322 @@
+"""Forced inclusion through vote extensions (ADR 0007 §10.6, Amendment 3).
+
+This module holds the parts of §10.6 that read no registry state: the consensus
+parameters and their invariant, the validator set, the vote extension's format,
+CometBFT's sign bytes for it, and the check of the inclusion reports (§10.6.6).
+Which roles are open, and which operation is for which role, come from the state
+machine (:class:`dgi.registry.StateMachine`); the application (:mod:`dgi.orderer`)
+puts the two together.
+
+**The extension** (§10.6.3 item 2, Amendment 3 item 1) is bytes: the 32-byte hash
+of the block being precommitted, then one 64-byte entry per role with a deadline,
+the role key (the SHA-256 of the grant id) and the operation id, ordered by the
+role's deadline and then the role key. It is at most ``32 + 64 × G_max`` bytes:
+there are never more roles with a deadline than ``G_max`` (§10.6.3 item 11), so a
+longer extension is malformed. That bound is at most ``E_max`` (Amendment 3 item 2).
+
+**The inclusion reports** travel as the operation ``inclusionReports``, first in
+its block, with payload ``{"height": h, "round": r, "votes": [...]}``; each vote is
+``{"validator": address, "extension": base64, "signature": base64}``. ABCI passes
+no precommit signature or block id to the application, so a vote is bound to the
+committed block by its extension's first 32 bytes and its extension signature
+(§10.6.6 item 4, as Amendment 3 item 1 amends it).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import struct
+from dataclasses import dataclass, field
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+# Defaults for the genesis file's consensus parameters.
+MAX_BLOCK_BYTES = 21 * 1024 * 1024  # the block size limit (§13.2 item 4)
+# The largest deadline-sensitive operation, as it travels (its canonical encoding). Checkpoints
+# in the mock runs are about 1.5 KB; a checkpoint carries hashes, not answers.
+MAX_DEADLINE_OPERATION_BYTES = 16 * 1024
+G_MAX = 1000  # the cap on roles with a deadline (§10.6.3 item 11)
+E_MAX = 1_000_000  # the most an extension may hold (Amendment 3 item 2)
+E_MAX_LIMIT = 1_000_000  # above it, a precommit no longer fits CometBFT's write-ahead log (§12.2 item 2)
+HASH_BYTES = 32
+ENTRY_BYTES = 64  # a role key and an operation id
+# A vote's encoding besides its extension: the field names, the address, the base64 signature.
+VOTE_OVERHEAD_BYTES = 512
+REPORTS_OVERHEAD_BYTES = 1024  # the operation's own fields, height and round
+
+
+class GenesisError(ValueError):
+    """A genesis file, or a change of parameters, that the state machine refuses."""
+
+
+class ReportsError(ValueError):
+    """Inclusion reports that fail a check of §10.6.6: the proposal holding them is rejected."""
+
+
+# ---------------------------------------------------------------------------
+# Parameters and validators
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ConsensusParams:
+    max_block_bytes: int = MAX_BLOCK_BYTES
+    max_deadline_operation_bytes: int = MAX_DEADLINE_OPERATION_BYTES
+    g_max: int = G_MAX
+    e_max: int = E_MAX
+    vote_extensions: bool = False  # on from the first height, or never (§10.6.3 item 10)
+
+    @property
+    def max_extension_bytes(self) -> int:
+        """The longest well-formed extension: one entry per role with a deadline."""
+        return HASH_BYTES + ENTRY_BYTES * self.g_max
+
+
+@dataclass(frozen=True)
+class Validator:
+    public_key: bytes  # raw Ed25519, 32 bytes
+    power: int
+
+    @property
+    def address(self) -> str:
+        """CometBFT's address for an Ed25519 key: the first 20 bytes of its SHA-256."""
+        return hashlib.sha256(self.public_key).digest()[:20].hex().upper()
+
+
+def reports_bound(params: ConsensusParams, validators: int) -> int:
+    """The most an ``inclusionReports`` operation can take in a block."""
+    vote = 4 * -(-params.max_extension_bytes // 3) + VOTE_OVERHEAD_BYTES  # base64
+    return REPORTS_OVERHEAD_BYTES + validators * vote
+
+
+def check_params(params: ConsensusParams, validators: int) -> None:
+    """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
+    parameters, that breaks one is refused (no operation changes them yet)."""
+    for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max"):
+        value = getattr(params, name)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise GenesisError(f"{name} must be a positive integer")
+    if params.e_max > E_MAX_LIMIT:
+        raise GenesisError(f"E_max {params.e_max} is above {E_MAX_LIMIT} bytes, which a precommit cannot carry "
+                           "(ADR 0007 §12.2 item 2)")
+    if params.g_max > (params.e_max - HASH_BYTES) // ENTRY_BYTES:
+        raise GenesisError(f"G_max {params.g_max} is above (E_max - 32) / 64 = "
+                           f"{(params.e_max - HASH_BYTES) // ENTRY_BYTES} (ADR 0007 §12.2 item 2)")
+    reports = reports_bound(params, validators) if params.vote_extensions else 0
+    need = params.g_max * params.max_deadline_operation_bytes + reports
+    if need > params.max_block_bytes:
+        raise GenesisError(f"G_max x the largest deadline-sensitive operation + the inclusion reports is {need} "
+                           f"bytes, above the block size limit of {params.max_block_bytes} "
+                           "(ADR 0007 §10.6.3 item 6)")
+
+
+@dataclass(frozen=True)
+class Genesis:
+    chain_id: str
+    validators: tuple[Validator, ...] = ()
+    params: ConsensusParams = field(default_factory=ConsensusParams)
+
+    def __post_init__(self) -> None:
+        if self.params.vote_extensions and not self.validators:
+            raise GenesisError("vote extensions need a validator set")
+        addresses = [v.address for v in self.validators]
+        if len(set(addresses)) != len(addresses):
+            raise GenesisError("a validator appears twice")
+        if any(not isinstance(v.power, int) or isinstance(v.power, bool) or v.power < 1 for v in self.validators):
+            raise GenesisError("voting power must be a positive integer")
+        check_params(self.params, len(self.validators))
+
+    @property
+    def total_power(self) -> int:
+        return sum(v.power for v in self.validators)
+
+    def validator(self, address: str) -> Validator | None:
+        return next((v for v in self.validators if v.address == address), None)
+
+
+# ---------------------------------------------------------------------------
+# Keys and sign bytes
+# ---------------------------------------------------------------------------
+
+def private_key(seed: bytes) -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.from_private_bytes(hashlib.sha256(seed).digest())
+
+
+def public_bytes(key: Ed25519PrivateKey) -> bytes:
+    return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def _uvarint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def vote_extension_sign_bytes(extension: bytes, height: int, round_: int, chain_id: str) -> bytes:
+    """CometBFT's ``VoteExtensionSignBytes``: a ``CanonicalVoteExtension`` (extension = 1, bytes;
+    height = 2, sfixed64; round = 3, sfixed64; chain_id = 4, string), protobuf-encoded with its
+    zero fields left out, behind its length as a uvarint. It has no block id (§12.2 item 1).
+    Test vectors from a real node of the pinned version are the CometBFT step's (§10.8 item 6.9);
+    the tests compare it with the spike's generated protobuf classes."""
+    body = b""
+    if extension:
+        body += b"\x0a" + _uvarint(len(extension)) + extension
+    if height:
+        body += b"\x11" + struct.pack("<q", height)
+    if round_:
+        body += b"\x19" + struct.pack("<q", round_)
+    if chain_id:
+        cid = chain_id.encode("utf-8")
+        body += b"\x22" + _uvarint(len(cid)) + cid
+    return _uvarint(len(body)) + body
+
+
+# ---------------------------------------------------------------------------
+# Extensions
+# ---------------------------------------------------------------------------
+
+def role_key(grant_id: str) -> bytes:
+    """A role's key in the reports: the hash of its grant id (§10.6.3 item 2)."""
+    return hashlib.sha256(grant_id.encode("utf-8")).digest()
+
+
+def hash_bytes(value: str) -> bytes:
+    """A ``sha256:<hex>`` hash (an op_id, a block hash) as its 32 bytes."""
+    if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 7 + 2 * HASH_BYTES:
+        raise ValueError(f"not a sha256 hash: {value!r}")
+    return bytes.fromhex(value[7:])
+
+
+def hash_text(raw: bytes) -> str:
+    return "sha256:" + raw.hex()
+
+
+def encode_extension(block_hash: str, entries: list[tuple[bytes, str]]) -> bytes:
+    """The extension for a precommit on ``block_hash``: ``entries`` are (role key, op_id), already
+    one per role and in the order of §10.6.3 item 2."""
+    return hash_bytes(block_hash) + b"".join(key + hash_bytes(op_id) for key, op_id in entries)
+
+
+def decode_extension(extension: bytes, params: ConsensusParams) -> tuple[str, list[tuple[bytes, str]]]:
+    """The block hash an extension names and its entries. Raises ``ReportsError`` if it is not well
+    formed: too short or too long, a partial entry, or a role named twice."""
+    if not isinstance(extension, bytes) or len(extension) < HASH_BYTES:
+        raise ReportsError("an extension starts with the 32-byte hash of its block")
+    if len(extension) > params.max_extension_bytes:
+        raise ReportsError(f"an extension holds at most G_max = {params.g_max} entries")
+    if (len(extension) - HASH_BYTES) % ENTRY_BYTES:
+        raise ReportsError("an extension's entries are 64 bytes each")
+    entries, seen = [], set()
+    for i in range(HASH_BYTES, len(extension), ENTRY_BYTES):
+        key, op = extension[i:i + HASH_BYTES], extension[i + HASH_BYTES:i + ENTRY_BYTES]
+        if key in seen:
+            raise ReportsError("an extension names a role twice")
+        seen.add(key)
+        entries.append((key, hash_text(op)))
+    return hash_text(extension[:HASH_BYTES]), entries
+
+
+def sign_extension(key: Ed25519PrivateKey, extension: bytes, height: int, round_: int, chain_id: str) -> bytes:
+    return key.sign(vote_extension_sign_bytes(extension, height, round_, chain_id))
+
+
+def make_vote(key: Ed25519PrivateKey, extension: bytes, height: int, round_: int, chain_id: str) -> dict[str, str]:
+    """A vote as the proposer carries it in ``inclusionReports``."""
+    return {"validator": Validator(public_bytes(key), 1).address,
+            "extension": base64.b64encode(extension).decode("ascii"),
+            "signature": base64.b64encode(sign_extension(key, extension, height, round_, chain_id)).decode("ascii")}
+
+
+def _b64(value: Any, what: str) -> bytes:
+    if not isinstance(value, str):
+        raise ReportsError(f"a vote's {what} is base64 text")
+    try:
+        return base64.b64decode(value.encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError) as e:
+        raise ReportsError(f"a vote's {what} is not base64") from e
+
+
+@dataclass(frozen=True)
+class VerifiedVote:
+    validator: Validator
+    entries: tuple[tuple[bytes, str], ...]
+
+
+def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round: int,
+                   block_hash: str) -> list[VerifiedVote]:
+    """§10.6.6 items 4 and 5 on an ``inclusionReports`` payload made at block ``height + 1``.
+
+    ``height`` is h, ``commit_round`` the round of h's commit as the engine gives it, and
+    ``block_hash`` the hash of block h. Every vote must pass, or the reports are refused: its
+    round is the commit round (4.1); its extension names block h (4.2, Amendment 3); its
+    validator is in the set, once (4.3); its extension signature verifies over the sign bytes
+    for h, the commit round and the chain id (4.5); its extension is well formed (4.6). The votes
+    must then carry more than two thirds of the voting power (5)."""
+    if not isinstance(payload, dict) or set(payload) != {"height", "round", "votes"}:
+        raise ReportsError("inclusion reports have exactly the fields height, round and votes")
+    if payload["height"] != height or isinstance(payload["height"], bool):
+        raise ReportsError(f"inclusion reports for height {payload['height']!r}, not {height}")
+    if payload["round"] != commit_round or isinstance(payload["round"], bool):
+        raise ReportsError(f"inclusion reports from round {payload['round']!r}, not the commit round {commit_round}")
+    votes = payload["votes"]
+    if not isinstance(votes, list):
+        raise ReportsError("the votes are a list")
+    verified, seen = [], set()
+    for vote in votes:
+        if not isinstance(vote, dict) or set(vote) != {"validator", "extension", "signature"}:
+            raise ReportsError("a vote has exactly the fields validator, extension and signature")
+        validator = genesis.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
+        if validator is None:
+            raise ReportsError(f"vote from {vote['validator']!r}, not in the validator set at {height}")
+        if validator.address in seen:
+            raise ReportsError(f"two votes from {validator.address}")
+        seen.add(validator.address)
+        extension, signature = _b64(vote["extension"], "extension"), _b64(vote["signature"], "signature")
+        named, entries = decode_extension(extension, genesis.params)
+        if named != block_hash:
+            raise ReportsError(f"the extension of {validator.address} names block {named}, not {block_hash}")
+        try:
+            Ed25519PublicKey.from_public_bytes(validator.public_key).verify(
+                signature, vote_extension_sign_bytes(extension, height, commit_round, genesis.chain_id))
+        except (InvalidSignature, ValueError) as e:
+            raise ReportsError(f"the extension signature of {validator.address} does not verify") from e
+        verified.append(VerifiedVote(validator, tuple(entries)))
+    power = sum(v.validator.power for v in verified)
+    if 3 * power <= 2 * genesis.total_power:
+        raise ReportsError(f"the votes carry {power} of {genesis.total_power} voting power: not more than two thirds")
+    return verified
+
+
+def candidates(votes: list[VerifiedVote], total_power: int) -> dict[bytes, str]:
+    """For each role, the lowest operation id that votes with more than a third of the voting
+    power report under its key (§10.6.3 item 3, Revision 4)."""
+    power: dict[tuple[bytes, str], int] = {}
+    for vote in votes:
+        for entry in vote.entries:
+            power[entry] = power.get(entry, 0) + vote.validator.power
+    chosen: dict[bytes, str] = {}
+    for (key, op_id), p in power.items():
+        if 3 * p > total_power and (key not in chosen or op_id < chosen[key]):
+            chosen[key] = op_id
+    return chosen
+
+
+__all__ = [
+    "E_MAX", "G_MAX", "MAX_BLOCK_BYTES", "MAX_DEADLINE_OPERATION_BYTES", "ConsensusParams", "Genesis",
+    "GenesisError", "ReportsError", "Validator", "VerifiedVote", "candidates", "check_params",
+    "decode_extension", "encode_extension", "hash_bytes", "make_vote", "private_key", "public_bytes",
+    "reports_bound", "role_key", "sign_extension", "verify_reports", "vote_extension_sign_bytes",
+]

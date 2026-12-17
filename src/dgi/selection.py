@@ -90,6 +90,12 @@ LIVENESS_DEFAULT = {"min_assigned": 20, "max_missed_permille": 250}
 MIN_LIVE_OPERATORS = 3  # one per role: below this the gate re-admits nodes
 
 
+# The shortest deadline a workflow may set (ADR 0007 §10.6.3 item 9): the grant becomes final,
+# the operation reaches the validators before their next precommit, and it is forced into the
+# block after.
+MIN_DEADLINE = 3
+
+
 @dataclass(frozen=True)
 class SelectionConfig:
     """The ``[selection]`` table of a federation config.
@@ -144,8 +150,9 @@ class SelectionConfig:
         from . import acceptance
 
         acceptance.named(self.acceptance)  # raises on an unknown policy
-        if self.deadline is not None and self.deadline < 1:
-            raise ValueError("selection.deadline must be at least 1 ledger height")
+        if self.deadline is not None and self.deadline < MIN_DEADLINE:
+            raise ValueError(f"selection.deadline must be at least {MIN_DEADLINE} ledger heights "
+                             "(ADR 0007 §10.6.3 item 9)")
         if self.mode == "fixed" and set(self.fixed_roles) != set(ROLES):
             raise ValueError("selection mode 'fixed' needs one node per role "
                              "(nodes with role = hypothesis, review and derivation/synthesis)")
