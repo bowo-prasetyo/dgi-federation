@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised four times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6);
-  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does. Its §11.5 is revised four times (Revision 1: the comparison is a probabilistic identity test, specified in §11.5.1; it changes §6.3. Revision 2: the points come from a beacon round fixed after the answers, not from the requester's salt, and there is no identity test under the stand-in beacon; it changes §6.3, §8 and §11.5.1 items 3, 6 and 9. Revision 3: r\* is named from the height of the reveal, not from the close of the last solving role, so the requester decides whether to reveal before the points exist; it changes §8 and §11.5.1 items 3, 6 and 8. Revision 4: a workflow's reveal, settlement and synthesis are separate events, outcomes settle without a synthesis and records update from them, the reveal carries the answers and waits for the review too, and the error bound is stated per workflow and across the federation; it adds §11.5.2 and changes §7.1, §11.3 and §11.5.1 items 3 and 8).
+  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does. Its §11.5 is revised four times (Revision 1: the comparison is a probabilistic identity test, specified in §11.5.1; it changes §6.3. Revision 2: the points come from a beacon round fixed after the answers, not from the requester's salt, and there is no identity test under the stand-in beacon; it changes §6.3, §8 and §11.5.1 items 3, 6 and 9. Revision 3: r\* is named from the height of the reveal, not from the close of the last solving role, so the requester decides whether to reveal before the points exist; it changes §8 and §11.5.1 items 3, 6 and 8. Revision 4: a workflow's reveal, settlement and synthesis are separate events, outcomes settle without a synthesis and records update from them, the reveal carries the answers and waits for the review too, and the error bound is stated per workflow and across the federation; it adds §11.5.2 and changes §7.1, §11.3 and §11.5.1 items 3 and 8. A later wording correction brought the operative rule of §11.3, §11.4 item 4 and the tests of §9 item 5 and §11.7 item 5 into line with it; no rule changed).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -237,7 +237,7 @@ Each step's conditions are fixed here, before any code is written. A step that d
    - With one validator stopped, the chain keeps making blocks, and a workflow finishes.
    - With one validator proposing a block that holds a forged synthesis (ADR 0006's forged third-solver agreement), the forgery is rejected in the block and the three honest validators agree on the state hash.
 5. **Commit and reveal** (§7). In tests:
-   - a reveal before every solving role has contributed or reached a liveness event is refused;
+   - a reveal before every role of the workflow, the review included, has contributed or reached a liveness event is refused (wording corrected with §11.5 Revision 4; it said "every solving role");
    - a reveal that does not match the commitment is refused;
    - a synthesis on a comparison check built on a forged check outcome is refused. This test fails on the code before this ADR, where ADR 0006 §3 accepts it;
    - a synthesis on an executed check with one attestation, or with two from the same operator, is refused.
@@ -564,14 +564,14 @@ Checkpoints, registrations, calibration operations and syntheses need no change.
 - **Proposers complete the payloads.** The proposer knows the positions, so it could fill in the effects. But then the operation id that validators report (§10.6) is not known until a proposer has placed the operation, and forced inclusion has nothing stable to report.
 - **One such operation per block.** It keeps today's payloads, but a block could then hold one forced withdrawal, while §10.6.3 item 6 guarantees room for every forced operation.
 
-### 11.3 The reveal waits until no solving role is open
+### 11.3 The reveal waits until no role is open
 
-(Revised by §11.5 Revision 4: the reveal now waits until no role of the workflow is open, the review included. Revealing while the review is open would show the reviewer the reference and the answers before it reviews, and its calibration (ADR 0002) would measure nothing. The rest of this section stands.)
+(Revised by §11.5 Revision 4: the reveal waits until no role of the workflow is open, the review included, where the first version of this section said "no solving role". Revealing while the review is open would show the reviewer the reference and the answers before it reviews, and its calibration (ADR 0002) would measure nothing. Revision 4 first changed only this note and §7.1; the rule below is now worded to match.)
 
-§7.1 item 2 now reads: the reveal is accepted only if **no solving role of the workflow is open**, as §10.6.3 item 11 defines an open role. A role whose holder missed its deadline is not open, but its replacement's role is, so the reveal waits for the replacement too.
+§7.1 item 2 now reads: the reveal is accepted only if **no role of the workflow is open**, the hypothesis, the derivation and the review alike, as §10.6.3 item 11 defines an open role. A role whose holder missed its deadline is not open, but its replacement's role is, so the reveal waits for the replacement too.
 
-Once the reveal is accepted, no solving role can open again in that workflow:
-- every solving role has a contribution or a liveness event, so there is nothing to replace;
+Once the reveal is accepted, no role can open again in that workflow:
+- every role, the review included, has a contribution or a liveness event, so there is nothing to replace;
 - a third solver is never drawn on a task with an objective check (ADR 0006 §7; `_check_agreed` refuses it), and only those tasks have a reveal.
 
 ### 11.4 A requester who does not reveal
@@ -581,7 +581,7 @@ The leak cannot be closed without taking the reveal out of the requester's hands
 1. **A missed reveal is recorded.** Once a workflow's reveal deadline has passed without a reveal, anyone may submit `missedReveal` (unsigned and recomputed, like a missed deadline). The state machine checks it against the height. It ends the workflow with no status and adds one to the requester's operator's count of missed reveals. The solving nodes' contributions are not liveness events: they answered.
 2. **Requesters of checked work are tied to an operator.** A workflow with a real check (§7.1 item 1) may be registered only by a requester that a registered operator has registered with a signed `registerRequester` operation. Workflows without a check keep today's rule.
 3. **A gate on missed reveals.** Once the requesters of an operator have 20 workflows with a real check past their reveal deadline, an operator with more than 10% of them missed may not register new workflows with a real check until the share falls to 10% or less. This works like ADR 0004's liveness gate, and its numbers are fixed here in the same way: a published threshold that the owner may change with data. Revealing more later is how the share falls; a missed reveal is never removed.
-4. **What it leaves.** Below the gate, an operator can still withhold one reveal in ten, and choose which. Its missed reveals are public, with the workflows they concern. Removing the choice needs a reveal that happens without the requester: the checks encrypted at registration so that the network can decrypt them once no solving role is open, for example by a threshold of validators. That depends on the beacon ADR (§8), which may bring the threshold keys, and is left to it.
+4. **What it leaves.** Below the gate, an operator can still withhold one reveal in ten, and choose which. Its missed reveals are public, with the workflows they concern. Removing the choice needs a reveal that happens without the requester: the checks encrypted at registration so that the network can decrypt them once no role of the workflow is open, the review included (§11.3), for example by a threshold of validators. That depends on the beacon ADR (§8), which may bring the threshold keys, and is left to it.
 
 ### 11.5 Comparison checks inside consensus
 
@@ -711,7 +711,7 @@ In tests, on the single-validator orderer, which may hold several operations in 
 2. **Resubmission** (§11.2 item 4). A role assignment refused at the open-role cap is applied later, submitted again with the same operation id.
 3. **Two forced withdrawals.** On the simulated network of §10.8 item 6, two `no_answer` operations for different open roles, forced into one block, are both applied.
 4. **A proposer without a forced operation** (§11.6 item 3). On the simulated network, a proposer that lacks a forced operation's contents makes a proposal that is rejected, a later round includes the operation, and the role's deadline is met.
-5. **The reveal waits** (§11.3). A reveal is refused while a replacement holds an open solving role, and accepted once it has contributed or reached a liveness event.
+5. **The reveal waits** (§11.3). A reveal is refused while a replacement holds an open solving role, and accepted once it has contributed or reached a liveness event. A reveal is also refused while the review role is open, including a replacement reviewer's, and accepted once the review has been recorded or reached a liveness event.
 6. **Missed reveals** (§11.4).
    - Past the reveal deadline, a `missedReveal` is applied and the workflow ends with no status. Before it, it is refused.
    - A workflow with a real check from a requester no operator registered is refused; one without a check is accepted.
