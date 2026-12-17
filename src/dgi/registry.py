@@ -27,6 +27,13 @@ written before these operations replay unchanged.
 Checkpoints are validated against the provenance version current at their
 position in the log, so checkpoints recorded before an update stay valid on
 replay, and a node cannot sign under provenance it no longer declares.
+
+ADR 0007 splits it in two (§3). :class:`StateMachine` holds the state and every
+rule, and applies one ordered operation at a time. The ordering layer, the
+single-validator orderer of :mod:`dgi.orderer`, puts operations in blocks and
+stores them. :class:`LocalRegistry` is what clients use: it submits an operation
+and waits for its block. The hash-chained log above is kept as a view of the
+applied operations (§3.5).
 """
 
 from __future__ import annotations
@@ -253,16 +260,189 @@ def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
 # Registry
 # ---------------------------------------------------------------------------
 
-class LocalRegistry:
-    def __init__(self, network_id: str, path: Path | None = None) -> None:
+# Result codes (ADR 0007 §3.1, §3.4): an operation is applied, or rejected with a fixed code
+# and no effect. The text of the rejection is kept as a log, outside the app hash.
+CODE_APPLIED = 0
+CODE_REJECTED = 1  # a protocol rule refused it (a RegistryError)
+CODE_DUPLICATE = 2  # its op_id was already applied (§3.4: a duplicate is rejected, not an error)
+
+DUPLICATE_MESSAGE = "duplicate operation (replay)"
+
+
+@dataclass(frozen=True)
+class BlockContext:
+    """What ordering supplies once per block (ADR 0007 §3.1, §11.6 item 6). No time."""
+
+    height: int
+    network_id: str
+    block_hash: str
+    last_commit_round: int
+
+
+@dataclass(frozen=True)
+class Context:
+    """The context of one operation: its block and its position in the block (ADR 0007 §3.1)."""
+
+    block: BlockContext
+    position: int
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    log: str = ""
+    entry: dict[str, Any] | None = None  # the Phase 1 entry of an applied operation (§3.5)
+
+    @property
+    def applied(self) -> bool:
+        return self.code == CODE_APPLIED
+
+
+def operation_id(operation: Any, payload: Any) -> str:
+    return hash_value({"operation": operation, "payload": payload})
+
+
+class StateMachine:
+    """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
+
+    ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
+    knows nothing of blocks on disk, entry hashes or consensus; the ordering layer
+    (:mod:`dgi.orderer`) supplies the order and the context. Operations in one block share
+    its height (§4 item 2): inside a block every rule that said "the next height" reads the
+    block's height, and ``previous_state_hash`` is the chain head at the end of the previous
+    block (§11.2 item 2). Outside a block, the queries and ``prepare_*`` read committed
+    state and assume the next block.
+    """
+
+    def __init__(self, network_id: str) -> None:
         self.network_id = network_id
-        self.path = path
         self.state = RegistryState()
-        self.entries: list[dict[str, Any]] = []
-        if path is not None and path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    self._apply_entry(json.loads(line), persist=False)
+        self.entries: list[dict[str, Any]] = []  # the applied operations, as the Phase 1 log (§3.5)
+        self._block: BlockContext | None = None
+        self._block_head = GENESIS_HASH  # the chain head at the end of the previous block
+        # Keys of state an applied operation may have changed, for the incremental app hash.
+        self.touched: dict[str, set[str]] = {"nodes": set(), "workflows": set(), "calibration_sets": set()}
+        # Validations done by check(), by op_id, with the state they were done against.
+        self._checked: dict[str, tuple[tuple[int, str], Any]] = {}
+
+    # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
+    def begin_block(self, block: BlockContext) -> None:
+        if self._block is not None:
+            raise RuntimeError(f"block {self._block.height} is still open")
+        if block.network_id != self.network_id:
+            raise RuntimeError(f"block for network {block.network_id!r}, not {self.network_id!r}")
+        if block.height != self.state.height + 1:
+            raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
+        self._block, self._block_head = block, self.state.head_hash
+
+    def end_block(self) -> None:
+        if self._block is None:
+            raise RuntimeError("no block is open")
+        self.state.height = self._block.height
+        self._block = None
+        self._checked.clear()
+
+    def skip_to(self, height: int) -> None:
+        """Empty blocks up to ``height``: they change nothing but the height. Used to read a
+        Phase 1 log, which does not show empty blocks or rejected operations (§3.5)."""
+        if self._block is not None or height < self.state.height:
+            raise RuntimeError("cannot skip back, or inside a block")
+        self.state.height = height
+
+    def apply(self, operation: str, payload: Any, context: Context) -> Result:
+        """Apply one operation at its position in the open block.
+
+        A ``RegistryError`` while validating is a rejection: the result carries its code and
+        the state is unchanged. Any other exception, and any exception while the validated
+        change is made, propagates: the node stops and nothing from the block is written
+        (ADR 0007 §10.5).
+        """
+        if self._block is None or context.block != self._block:
+            raise RuntimeError("apply outside its block")
+        op_id = operation_id(operation, payload)
+        if op_id in self.state.op_ids:
+            return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
+        checked = self._checked.pop(op_id, None)
+        if checked is not None and checked[0] == (self.state.height, self.state.head_hash):
+            # check() validated it against this very state: nothing was applied since, in this
+            # block or another. Validating again would give the same change; reuse it.
+            commit = checked[1]
+        else:
+            try:
+                commit = self._handler(operation)(payload)  # validates fully, returns a state mutation
+            except RegistryError as e:
+                return Result(CODE_REJECTED, str(e))
+        commit()
+        self._touch(operation, payload)
+        self.state.op_ids.add(op_id)
+        body = {"height": self._block.height, "network_id": self.network_id, "op_id": op_id,
+                "operation": operation, "payload": payload, "prev_hash": self.state.head_hash}
+        entry = {"entry": body, "entry_hash": hash_value(body)}
+        self.state.head_hash = entry["entry_hash"]
+        self.entries.append(entry)
+        return Result(CODE_APPLIED, entry=entry)
+
+    def check(self, operation: str, payload: Any) -> Result:
+        """Would the operation be applied first in the next block? Changes nothing (CheckTx)."""
+        if self._block is not None:
+            raise RuntimeError("check inside a block")
+        op_id = operation_id(operation, payload)
+        if op_id in self.state.op_ids:
+            return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
+        try:
+            commit = self._handler(operation)(payload)
+        except RegistryError as e:
+            return Result(CODE_REJECTED, str(e))
+        self._checked[op_id] = ((self.state.height, self.state.head_hash), commit)
+        return Result(CODE_APPLIED)
+
+    def _exec_height(self) -> int:
+        """The height an operation is applied at: the open block's, else the next block's (§4 item 2)."""
+        return self._block.height if self._block is not None else self.state.height + 1
+
+    def _block_start_head(self) -> str:
+        """The chain head at the end of the previous block (§11.2 item 2)."""
+        return self._block_head if self._block is not None else self.state.head_hash
+
+    def _handler(self, operation: Any):
+        handler = {
+            "registerNode": self._validate_register,
+            "activateNode": self._validate_activate,
+            "updateProvenance": self._validate_provenance_update,
+            "recordCheckpoint": self._validate_checkpoint,
+            "registerWorkflow": self._validate_workflow_registration,
+            "beaconRound": self._validate_beacon,
+            "roleAssignment": self._validate_role_assignment,
+            "recordWithdrawal": self._validate_withdrawal,
+            "assignCorroboration": self._validate_corroboration,
+            "recordSynthesis": self._validate_synthesis,
+            "commitCalibration": self._validate_calibration_commit,
+            "revealCalibration": self._validate_calibration_reveal,
+            "scoreCalibration": self._validate_calibration_score,
+        }.get(operation) if isinstance(operation, str) else None
+        if handler is None:
+            raise RegistryError(f"unsupported operation {operation!r}")
+        return handler
+
+    def _touch(self, operation: str, payload: dict[str, Any]) -> None:
+        """Record which nodes, workflows and calibration sets an applied operation may have
+        changed. The app hash rehashes only those (:class:`dgi.orderer.StateHasher`); a test
+        compares it with a full hash after every block of the suite."""
+        body = payload.get("body") if isinstance(payload.get("body"), dict) else {}
+        if operation in ("registerNode", "activateNode", "updateProvenance"):
+            self.touched["nodes"].add(body["node_id"])
+        elif operation == "recordCheckpoint":
+            self.touched["workflows"].add(payload["workflow"]["workflow_id"])
+        elif operation == "registerWorkflow" or operation == "recordWithdrawal":
+            self.touched["workflows"].add(body["workflow_id"])
+        elif operation in ("roleAssignment", "assignCorroboration", "recordSynthesis", "scoreCalibration"):
+            self.touched["workflows"].add(payload["workflow_id"])
+        elif operation in ("commitCalibration", "revealCalibration"):
+            sid = body["set_id"]
+            self.touched["calibration_sets"].add(sid)
+            revealed = self.state.calibration_sets[sid]["revealed"]
+            if revealed:
+                self.touched["workflows"].update(revealed["workflows"])
 
     # -- public queries ------------------------------------------------------
     @property
@@ -313,28 +493,13 @@ class LocalRegistry:
         target = wf.height + wf.body["seed_delay"]
         return next((b for b in self.state.beacons if b["height"] >= target), None)
 
-    # -- operations ----------------------------------------------------------
-    def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("registerNode", payload)
-
-    def activate_node(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("activateNode", payload)
-
-    def update_provenance(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("updateProvenance", payload)
-
-    def record_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
-        return self._append("recordCheckpoint", checkpoint)
-
-    def register_workflow(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("registerWorkflow", payload)
-
-    def append_beacon(self, beacon_seed: str) -> dict[str, Any]:
+    def beacon_round(self, beacon_seed: str) -> dict[str, Any]:
+        """The payload of the next stand-in beacon round."""
         round_ = len(self.state.beacons) + 1
-        return self._append("beaconRound", {
-            "beacon_seed": beacon_seed, "network_id": self.network_id, "round": round_,
-            "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, beacon_seed, round_)})
+        return {"beacon_seed": beacon_seed, "network_id": self.network_id, "round": round_,
+                "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, beacon_seed, round_)}
 
+    # -- prepared records: what a request produces against committed state ---------
     def prepare_role_assignment(self, workflow_id: str) -> dict[str, Any]:
         """The ``roleAssignment`` record for a workflow, computed from the ledger alone.
 
@@ -363,9 +528,6 @@ class LocalRegistry:
         grants, _ = self._issue(wf, body["assignments"], proof, suffix="")
         return {**body, "grants": grants}
 
-    def record_role_assignment(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("roleAssignment", payload)
-
     def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
         """Complete a signed withdrawal request with its deterministic replacement and grant."""
         body = request["body"]
@@ -382,9 +544,6 @@ class LocalRegistry:
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
         return {**request, "result": result, "grants": grants}
 
-    def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("recordWithdrawal", payload)
-
     def prepare_corroboration(self, workflow_id: str, contents: dict[str, str]) -> dict[str, Any]:
         """The ``assignCorroboration`` record: the third independent solver for an agreed answer
         (ADR 0005), computed from the ledger alone. Anyone can call it; the registry recomputes it.
@@ -400,94 +559,6 @@ class LocalRegistry:
                 "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
         return {**body, "grants": grants}
-
-    def assign_corroboration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("assignCorroboration", payload)
-
-    def commit_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("commitCalibration", payload)
-
-    def reveal_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("revealCalibration", payload)
-
-    def score_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("scoreCalibration", payload)
-
-    def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Record a synthesis. An identical submission already in the ledger is recorded
-        once (same content, same op_id): returns None and changes nothing."""
-        if hash_value({"operation": "recordSynthesis", "payload": payload}) in self.state.op_ids:
-            return None
-        return self._append("recordSynthesis", payload)
-
-    # -- verification ----------------------------------------------------------
-    def verify_log(self) -> None:
-        """Re-validate the whole log from genesis. Raises RegistryError on any defect."""
-        replica = LocalRegistry(self.network_id)
-        for entry in self.entries:
-            replica._apply_entry(entry, persist=False)
-        if replica.state.head_hash != self.state.head_hash:
-            raise RegistryError("replayed head hash does not match")
-
-    # -- internals -----------------------------------------------------------
-    def _append(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        op_id = hash_value({"operation": operation, "payload": payload})
-        entry_body = {
-            "height": self.state.height + 1,
-            "network_id": self.network_id,
-            "op_id": op_id,
-            "operation": operation,
-            "payload": payload,
-            "prev_hash": self.state.head_hash,
-        }
-        entry = {"entry": entry_body, "entry_hash": hash_value(entry_body)}
-        self._apply_entry(entry, persist=True)
-        return entry
-
-    def _apply_entry(self, entry: dict[str, Any], *, persist: bool) -> None:
-        body = entry.get("entry")
-        if not isinstance(body, dict) or hash_value(body) != entry.get("entry_hash"):
-            raise RegistryError("entry hash mismatch (log tampered or corrupt)")
-        if body.get("prev_hash") != self.state.head_hash:
-            raise RegistryError("entry does not extend the current head")
-        if body.get("height") != self.state.height + 1:
-            raise RegistryError("entry height is not sequential")
-        if body.get("network_id") != self.network_id:
-            raise RegistryError("entry belongs to a different network")
-        operation, payload = body.get("operation"), body.get("payload")
-        if hash_value({"operation": operation, "payload": payload}) != body.get("op_id"):
-            raise RegistryError("op_id does not match payload")
-        if body["op_id"] in self.state.op_ids:
-            raise RegistryError("duplicate operation (replay)")
-
-        handler = {
-            "registerNode": self._validate_register,
-            "activateNode": self._validate_activate,
-            "updateProvenance": self._validate_provenance_update,
-            "recordCheckpoint": self._validate_checkpoint,
-            "registerWorkflow": self._validate_workflow_registration,
-            "beaconRound": self._validate_beacon,
-            "roleAssignment": self._validate_role_assignment,
-            "recordWithdrawal": self._validate_withdrawal,
-            "assignCorroboration": self._validate_corroboration,
-            "recordSynthesis": self._validate_synthesis,
-            "commitCalibration": self._validate_calibration_commit,
-            "revealCalibration": self._validate_calibration_reveal,
-            "scoreCalibration": self._validate_calibration_score,
-        }.get(operation)
-        if handler is None:
-            raise RegistryError(f"unsupported operation {operation!r}")
-        commit = handler(payload)  # validates fully, returns a state mutation
-
-        commit()
-        self.state.op_ids.add(body["op_id"])
-        self.state.height = body["height"]
-        self.state.head_hash = entry["entry_hash"]
-        self.entries.append(entry)
-        if persist and self.path is not None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
 
     def _validate_register(self, payload: dict[str, Any]):
         try:
@@ -527,7 +598,7 @@ class LocalRegistry:
                 runtime_provenance_id=body["runtime_provenance_id"],
                 infrastructure=list(body["infrastructure"]),
                 capabilities=list(body["capabilities"]) if "capabilities" in body else None,
-                provenance_history=[{"version": 1, "height": self.state.height + 1,
+                provenance_history=[{"version": 1, "height": self._exec_height(),
                                      "model_provenance_id": body["model_provenance_id"],
                                      "runtime_provenance_id": body["runtime_provenance_id"],
                                      "changed_fields": []}],
@@ -586,7 +657,7 @@ class LocalRegistry:
             rec.model, rec.model_provenance_id = body["model"], body["model_provenance_id"]
             rec.runtime, rec.runtime_provenance_id = body["runtime"], body["runtime_provenance_id"]
             rec.provenance_version = body["provenance_version"]
-            rec.provenance_history.append({"version": rec.provenance_version, "height": self.state.height + 1,
+            rec.provenance_history.append({"version": rec.provenance_version, "height": self._exec_height(),
                                            "model_provenance_id": rec.model_provenance_id,
                                            "runtime_provenance_id": rec.runtime_provenance_id,
                                            "changed_fields": list(body["changed_fields"])})
@@ -663,7 +734,7 @@ class LocalRegistry:
             self.state.signer_sequences.update(cp["signer_sequences"])
             if wf_state is not None:
                 wf_state.grant_status[grant_id] = "used"
-                wf_state.contributed[cp["participants"][0]["role"]] = self.state.height + 1
+                wf_state.contributed[cp["participants"][0]["role"]] = self._exec_height()
 
         return commit
 
@@ -683,7 +754,7 @@ class LocalRegistry:
             raise RegistryError(f"grant {grant_id} allows {grant['capability']['action']}, not contribute:{p['role']}")
         if status != "active":
             raise RegistryError(f"grant {grant_id} is {status}")
-        height = self.state.height + 1
+        height = self._exec_height()
         if not grant["constraints"]["valid_from"] <= height <= grant["constraints"]["expires_at"]:
             raise RegistryError(f"grant {grant_id} is not valid at height {height}")
         deadline = self.role_deadline(wf, p["role"], p["node_id"])
@@ -714,7 +785,7 @@ class LocalRegistry:
                suffix: str) -> tuple[list[dict[str, Any]], int]:
         """Capability grants a role assignment issues automatically (ADR 0001 §5)."""
         seq, grants = self.state.issuer_sequence, []
-        valid_from = self.state.height + 1
+        valid_from = self._exec_height()
         for a in assignments:
             seq += 1
             role, wid = a["role"], wf.workflow_id
@@ -733,7 +804,7 @@ class LocalRegistry:
                 "nonce": hash_value({"grant": f"{wid}.{role}{suffix}", "proof": proof})[7:39],
                 "authorization_epoch": self.state.authorization_epoch,
                 "authorization_proof": proof,
-                "previous_state_hash": self.state.head_hash,
+                "previous_state_hash": self._block_start_head(),
             })
         return grants, seq
 
@@ -805,7 +876,7 @@ class LocalRegistry:
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
-            self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self.state.height + 1, body=body,
+            self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
 
         return commit
@@ -838,7 +909,7 @@ class LocalRegistry:
         def commit() -> None:
             self.state.suppliers.setdefault(sup, skey)
             self.state.calibration_sets[sid] = {"supplier_id": sup, "commitment": body["commitment"], "count": n,
-                                                "commit_height": self.state.height + 1, "revealed": None}
+                                                "commit_height": self._exec_height(), "revealed": None}
         return commit
 
     def _validate_calibration_reveal(self, payload: dict[str, Any]):
@@ -894,7 +965,7 @@ class LocalRegistry:
         workflows = sorted(wf.workflow_id for wfs in by_hash.values() for wf in wfs)
 
         def commit() -> None:
-            cset["revealed"] = {"height": self.state.height + 1, "workflows": workflows}
+            cset["revealed"] = {"height": self._exec_height(), "workflows": workflows}
             if sealed is not None:
                 cset["sealed_tasks"] = sealed
             for wfs in by_hash.values():
@@ -967,7 +1038,7 @@ class LocalRegistry:
 
         def commit() -> None:
             self.state.beacon_seed = seed
-            self.state.beacons.append({"round": round_, "height": self.state.height + 1, "value": expected["value"]})
+            self.state.beacons.append({"round": round_, "height": self._exec_height(), "value": expected["value"]})
 
         return commit
 
@@ -1168,7 +1239,7 @@ class LocalRegistry:
                                 "registry checks it against the grant's expiry")
         if body["reason"] == "missed_deadline":
             expires = self.role_deadline(wf, body["role"], body["node_id"])
-            if self.state.height + 1 <= expires:
+            if self._exec_height() <= expires:
                 raise RegistryError(f"the deadline has not passed: the role is open until height {expires}")
             if payload["signature"] != "":
                 raise RegistryError("a missed deadline carries no signature")
@@ -1187,7 +1258,7 @@ class LocalRegistry:
             wf.withdrawn_operators.add(operator)
             wf.withdrawals.append({"role": body["role"], "node_id": body["node_id"], "operator_id": operator,
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
-                                   "height": self.state.height + 1, "outcome": result["outcome"]})
+                                   "height": self._exec_height(), "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
             records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
             if body["role"] == selection.CORROBORATION:
@@ -1353,3 +1424,189 @@ def _check_requirements(req: Any) -> None:
                               or max(rules["max_missed_permille"], rules["max_false_rejection_permille"]) > 1000):
         raise RegistryError("reviewer_eligibility needs integers min_reviews, max_missed_permille and "
                             "max_false_rejection_permille (permille: 0..1000)")
+
+
+# ---------------------------------------------------------------------------
+# The client interface (ADR 0007 §3.3)
+# ---------------------------------------------------------------------------
+
+class LocalRegistry:
+    """The registry as its clients see it: submit an operation, query committed state.
+
+    Behind it, the single-validator orderer (:mod:`dgi.orderer`) puts each operation in a
+    block and runs the block through the state machine to ``Commit``; the call returns once
+    the block is final. An operation the state machine would refuse raises ``RegistryError``
+    and makes no block, as in Phase 1. ``path`` is the Phase 1 log, now a view of the
+    applied operations (§3.5); the blocks are stored beside it.
+
+    ``clock=False`` is replay mode: no empty blocks, and the runner lets heights pass with
+    beacon rounds, so a Phase 1 run is reproduced exactly. ``clock=True`` is clock mode:
+    :meth:`advance` makes empty blocks, and :meth:`wait_past` waits for blocks (§11.6 item 2).
+    """
+
+    def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False) -> None:
+        from .orderer import SingleValidatorOrderer
+
+        self.network_id = network_id
+        self.path = path
+        self.clock = clock
+        self.orderer = SingleValidatorOrderer(network_id, path, clock=clock)
+        self.machine: StateMachine = self.orderer.app.machine
+
+    # -- committed state --------------------------------------------------------------
+    @property
+    def state(self) -> RegistryState:
+        return self.machine.state
+
+    @property
+    def entries(self) -> list[dict[str, Any]]:
+        return self.machine.entries
+
+    @property
+    def height(self) -> int:
+        return self.machine.state.height
+
+    @property
+    def app_hash(self) -> str:
+        return self.orderer.app.info()[1]
+
+    @property
+    def authorization_epoch(self) -> int:
+        return self.machine.authorization_epoch
+
+    def node(self, node_id: str) -> NodeRecord:
+        return self.machine.node(node_id)
+
+    def public_key(self, node_id: str) -> str:
+        return self.machine.public_key(node_id)
+
+    def is_active(self, node_id: str) -> bool:
+        return self.machine.is_active(node_id)
+
+    def next_sequence(self, signer: str) -> int:
+        return self.machine.next_sequence(signer)
+
+    def sender_key(self, sender: str) -> str | None:
+        return self.machine.sender_key(sender)
+
+    def workflow(self, workflow_id: str) -> WorkflowState:
+        return self.machine.workflow(workflow_id)
+
+    def grant(self, workflow_id: str, grant_id: str) -> tuple[dict[str, Any], str]:
+        return self.machine.grant(workflow_id, grant_id)
+
+    def seed_for(self, workflow_id: str) -> dict[str, Any] | None:
+        return self.machine.seed_for(workflow_id)
+
+    def role_deadline(self, wf: WorkflowState, role: str, node_id: str) -> int | None:
+        return self.machine.role_deadline(wf, role, node_id)
+
+    def active_grant(self, wf: WorkflowState, role: str, node_id: str) -> str | None:
+        return self.machine.active_grant(wf, role, node_id)
+
+    def prepare_role_assignment(self, workflow_id: str) -> dict[str, Any]:
+        return self.machine.prepare_role_assignment(workflow_id)
+
+    def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
+        return self.machine.prepare_withdrawal(request)
+
+    def prepare_corroboration(self, workflow_id: str, contents: dict[str, str]) -> dict[str, Any]:
+        return self.machine.prepare_corroboration(workflow_id, contents)
+
+    # -- operations -------------------------------------------------------------------
+    def submit(self, operation: str, payload: Any) -> Result:
+        """Submit an operation and wait until its block is final; return its result."""
+        from .orderer import encode_operation
+
+        tx = encode_operation(self.network_id, operation, payload)
+        checked = self.orderer.submit(tx)
+        if not checked.applied:
+            return checked
+        block, results = self.orderer.make_block()
+        return results[block.txs.index(tx)]
+
+    def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerNode", payload)
+
+    def activate_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("activateNode", payload)
+
+    def update_provenance(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("updateProvenance", payload)
+
+    def record_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        return self._append("recordCheckpoint", checkpoint)
+
+    def register_workflow(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerWorkflow", payload)
+
+    def append_beacon(self, beacon_seed: str) -> dict[str, Any]:
+        return self._append("beaconRound", self.machine.beacon_round(beacon_seed))
+
+    def record_role_assignment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("roleAssignment", payload)
+
+    def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("recordWithdrawal", payload)
+
+    def assign_corroboration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("assignCorroboration", payload)
+
+    def commit_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("commitCalibration", payload)
+
+    def reveal_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("revealCalibration", payload)
+
+    def score_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("scoreCalibration", payload)
+
+    def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Record a synthesis. An identical submission already in the ledger is recorded
+        once (same content, same op_id): returns None and changes nothing."""
+        if operation_id("recordSynthesis", payload) in self.state.op_ids:
+            return None
+        return self._append("recordSynthesis", payload)
+
+    # -- time (ADR 0007 §4) -----------------------------------------------------------
+    def advance(self, blocks: int = 1) -> None:
+        """Clock mode: let ``blocks`` blocks pass, empty unless operations are waiting."""
+        self.orderer.advance(blocks)
+
+    def wait_past(self, height: int, beacon_seed: str) -> None:
+        """Wait until the ledger is past ``height``. Clock mode waits for blocks; replay mode
+        submits beacon rounds, which stand in for the passing of time as in Phase 1."""
+        while self.height <= height:
+            if self.clock:
+                self.advance()
+            else:
+                self.append_beacon(beacon_seed)
+
+    # -- verification ----------------------------------------------------------------
+    def verify_log(self) -> None:
+        """Re-validate the Phase 1 log from genesis. Raises RegistryError on any defect."""
+        from .orderer import blocks_from_log, decode_operation
+
+        replica = StateMachine(self.network_id)
+        for height, txs in enumerate(blocks_from_log(self.network_id, self.entries), start=1):
+            if not txs:
+                continue
+            replica.skip_to(height - 1)
+            block = BlockContext(height=height, network_id=self.network_id, block_hash="", last_commit_round=0)
+            replica.begin_block(block)
+            for position, tx in enumerate(txs):
+                op = decode_operation(tx, self.network_id)
+                result = replica.apply(op["operation"], op["payload"], Context(block, position))
+                if not result.applied:
+                    raise RegistryError(result.log)
+            replica.end_block()
+        if replica.state.head_hash != self.state.head_hash:
+            raise RegistryError("replayed head hash does not match")
+
+    # -- internals -----------------------------------------------------------
+    def _append(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        result = self.submit(operation, payload)
+        if not result.applied:
+            raise RegistryError(result.log)
+        assert result.entry is not None
+        return result.entry

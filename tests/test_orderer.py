@@ -1,0 +1,428 @@
+"""The single-validator orderer (ADR 0007 §5.1 step 1): §9 items 2 and 6, §10.8 items 1 to 5.
+
+§9 item 1 is the rest of the suite, which runs on the orderer unchanged, together with the
+replays of math-confirm3 and nocheck-targeted on this branch and on ``main``.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from dgi import orderer as orderer_module
+from dgi.config import build_federation, load_config
+from dgi.keys import KeyPair
+from dgi.orderer import (
+    Application,
+    Block,
+    BlockStore,
+    NodeStopped,
+    RecoveryError,
+    SingleValidatorOrderer,
+    StateHasher,
+    encode_operation,
+)
+from dgi.registry import (
+    CODE_APPLIED,
+    CODE_DUPLICATE,
+    CODE_REJECTED,
+    LocalRegistry,
+    RegistryError,
+    build_activation,
+    build_missed_deadline,
+)
+from dgi.tasks import load_tasks
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Crash(BaseException):
+    """The process stops here (a power cut, a kill): nothing after this point runs."""
+
+
+@pytest.fixture(scope="module")
+def cfg():
+    c = load_config(ROOT / "configs" / "pool-mock.toml")
+    return replace(c, selection=replace(c.selection, mode="paired_contributors", deadline=6))
+
+
+@pytest.fixture(scope="module")
+def tasks():
+    return load_tasks(ROOT / "benchmarks" / "math-120.jsonl")
+
+
+@pytest.fixture(scope="module")
+def run(cfg, tasks):
+    """A short federation run in replay mode, and its blocks."""
+    fed = build_federation(cfg, tasks[:3])
+    for t in tasks[:3]:
+        fed.workflow.run(t)
+    blocks = list(fed.registry.orderer.engine.records())
+    return fed, blocks
+
+
+@pytest.fixture(scope="module")
+def txs(run):
+    _, blocks = run
+    return [b["txs"][0] for b in blocks]
+
+
+def _app(network_id):
+    return Application(network_id, BlockStore(None, network_id, "application"), None)
+
+
+def _next_block(app, txs):
+    height, app_hash = app.info()
+    return Block(chain_id=app.network_id, height=height + 1, last_block_hash=app.last_block_hash,
+                 last_app_hash=app_hash, last_commit_round=0, txs=tuple(txs))
+
+
+def _feed(node, txs):
+    for tx in txs:
+        assert node.submit(tx).applied
+        node.make_block()
+
+
+# -- §4 item 4: one operation per block reproduces Phase 1 --------------------------------
+
+def test_one_operation_per_block_is_the_phase1_log(run):
+    fed, blocks = run
+    assert [len(b["txs"]) for b in blocks] == [1] * len(blocks)
+    entries = fed.registry.entries
+    assert [e["entry"]["height"] for e in entries] == list(range(1, len(blocks) + 1))
+    assert [json.loads(b["txs"][0])["op_id"] for b in blocks] == [e["entry"]["op_id"] for e in entries]
+    assert fed.registry.height == len(blocks)
+    fed.registry.verify_log()
+
+
+# -- §9 item 2: validators agree ------------------------------------------------------------
+
+@pytest.mark.parametrize("per_block", [1, 3])
+def test_four_copies_fed_the_same_blocks_reach_the_same_state_hash(run, txs, per_block):
+    fed, _ = run
+    copies = [_app(fed.registry.network_id) for _ in range(4)]
+    codes = []
+    for i in range(0, len(txs), per_block):
+        block = _next_block(copies[0], txs[i:i + per_block])
+        outcomes = []
+        for app in copies:
+            assert app.process_proposal(block)
+            results, app_hash = app.finalize_block(block)
+            app.commit()
+            outcomes.append(([r.code for r in results], app_hash, StateHasher.full(app.machine)))
+        assert all(o == outcomes[0] for o in outcomes), f"copies differ at height {block.height}"
+        assert outcomes[0][1] == outcomes[0][2]  # the incremental hash is the full hash
+        codes += outcomes[0][0]
+    if per_block == 1:  # the same blocks as the run: the same chain and state
+        assert copies[0].info()[1] == fed.registry.app_hash
+    else:  # operations prepared for the next block are refused later in a block, identically
+        assert CODE_REJECTED in codes
+
+
+def test_the_app_hash_covers_state_that_no_operation_shows(run):
+    fed, _ = run
+    app = _app(fed.registry.network_id)
+    before = StateHasher.full(app.machine)
+    app.machine.state.records["liveness"] = {"node-x": {"missed_deadline": 1}}
+    assert StateHasher.full(app.machine) != before  # the chain head is unchanged; the app hash is not
+
+
+# -- §9 item 6: deadlines are kept by blocks alone ----------------------------------------------
+
+def test_a_deadline_passes_through_empty_blocks_alone(cfg, tasks):
+    """The reviewer never answers. Its deadline passes in clock mode through empty blocks, with no
+    beacon round submitted, and the missed deadline is then recorded and the role moves on."""
+    fed = build_federation(cfg, tasks[:1], clock=True)
+    reg = fed.registry
+    silent: dict[str, object] = {}
+    assign = fed.workflow._assign
+
+    def assign_then_silence(task, wid):
+        assign(task, wid)
+        silent["node"] = reg.workflow(wid).holder("review")["node_id"]
+        fed.bus._handlers.pop(silent["node"])  # the holder never answers
+
+    fed.workflow._assign = assign_then_silence
+    result = fed.workflow.run(tasks[0])
+    wf = next(iter(reg.state.workflows.values()))
+    missed = [w for w in wf.withdrawals if w["reason"] == "missed_deadline"]
+    assert [(w["node_id"], w["role"]) for w in missed] == [(silent["node"], "review")]
+    assert result.record["status"] != "insufficient_participants"
+    assert wf.syntheses  # a replacement reviewed, and the workflow finished
+
+    ops = [(e["entry"]["height"], e["entry"]["operation"]) for e in reg.entries]
+    answered = max(h for h, op in ops if op == "recordCheckpoint" and h < missed[0]["height"])
+    deadline = answered + cfg.selection.deadline
+    assert missed[0]["height"] > deadline
+    assert [op for h, op in ops if answered < h < missed[0]["height"]] == []  # nothing submitted
+    blocks = {b["height"]: b["txs"] for b in reg.orderer.engine.records()}
+    assert all(blocks[h] == [] for h in range(answered + 1, missed[0]["height"]))  # empty blocks alone
+    reg.verify_log()
+
+
+def test_replay_mode_makes_no_empty_blocks(run):
+    fed, _ = run
+    with pytest.raises(RuntimeError, match="replay mode"):
+        fed.registry.advance()
+
+
+def test_a_missed_deadline_is_refused_before_the_blocks_pass(cfg, tasks):
+    fed = build_federation(cfg, tasks[:1], clock=True)
+    reg = fed.registry
+    fed.workflow._assign(tasks[0], "wf-1")
+    wf = reg.workflow("wf-1")
+    holder = wf.holder("review")["node_id"]
+    missed = build_missed_deadline(reg.network_id, workflow_id="wf-1", role="review", node_id=holder)
+    with pytest.raises(RegistryError, match="the deadline has not passed"):
+        reg.record_withdrawal(reg.prepare_withdrawal(missed))
+    beacons = len(reg.state.beacons)
+    reg.wait_past(reg.role_deadline(wf, "review", holder), "unused")
+    assert len(reg.state.beacons) == beacons
+    reg.record_withdrawal(reg.prepare_withdrawal(missed))
+    assert reg.state.records["liveness"][holder]["missed_deadline"] == 1
+
+
+# -- §3.4: a rejected operation stays in its block ---------------------------------------------
+
+def test_a_duplicate_in_a_block_is_rejected_not_an_error(run, txs):
+    fed, _ = run
+    node = SingleValidatorOrderer(fed.registry.network_id)
+    _feed(node, txs[:2])
+    block, results = node._make([txs[2], txs[2]])
+    assert [r.code for r in results] == [CODE_APPLIED, CODE_DUPLICATE]
+    assert len(node.engine.get(block.height)["txs"]) == 2
+    assert node.app.store.get(block.height)["results"][1][0] == CODE_DUPLICATE
+    assert len(node.app.machine.entries) == 3  # the Phase 1 log holds applied operations only
+
+
+# -- §10.8 item 1: proposals change nothing ---------------------------------------------------
+
+def _snapshot(node):
+    return node.app.info(), StateHasher.full(node.app.machine), len(node.app.machine.entries)
+
+
+def test_proposals_change_nothing(run, txs):
+    fed, _ = run
+    net = fed.registry.network_id
+    node = SingleValidatorOrderer(net)
+    _feed(node, txs[:5])
+    before = _snapshot(node)
+    invalid = encode_operation(net, "activateNode", {"body": {"network_id": net, "node_id": "nobody"},
+                                                     "operator_signature": ""})
+    proposals = [[txs[5]], [invalid], [txs[5], invalid, txs[6]], [txs[7]], [txs[5], txs[5]]]
+    for _ in range(3):
+        for p in proposals:
+            assert node.app.prepare_proposal(p, before[0][0] + 1) == p
+            assert node.app.process_proposal(_next_block(node.app, p))  # never decided
+            assert _snapshot(node) == before
+    # A proposal processed before is decided later.
+    _, results = node._make([txs[5]])
+    assert results[0].applied and node.app.info()[0] == before[0][0] + 1
+
+
+def test_a_query_during_finalize_block_sees_committed_state(run, txs):
+    fed, _ = run
+    seen: dict[str, object] = {}
+
+    def fault(point):
+        if point != "finalize" or "thread" in seen:
+            return
+        seen["info"] = node.app.info()
+        t = threading.Thread(target=lambda: seen.__setitem__("query", node.app.query(lambda m: m.state.height)))
+        seen["thread"] = t
+        t.start()
+        t.join(0.3)
+        seen["waited"] = t.is_alive()  # the draft is never shown: the query waits for Commit
+
+    node = SingleValidatorOrderer(fed.registry.network_id)
+    _feed(node, txs[:3])
+    committed = node.app.info()
+    node.fault = node.app.fault = fault
+    _feed(node, txs[3:4])
+    seen["thread"].join(5)
+    assert seen["info"] == committed and seen["waited"]
+    assert seen["query"] == committed[0] + 1  # answered once the block was committed
+
+
+# -- §10.8 item 2: ProcessProposal reads the proposal and committed state only ----------------------
+
+def test_process_proposal_checks_structure_not_validity(run, txs, monkeypatch):
+    fed, _ = run
+    net = fed.registry.network_id
+    node = SingleValidatorOrderer(net)
+    _feed(node, txs[:2])
+    good = txs[2]
+    op = json.loads(good)
+    invalid = encode_operation(net, "activateNode", build_activation(net, "nobody", KeyPair.generate()))
+    assert node.app.check_tx(invalid).code == CODE_REJECTED
+    assert node.app.process_proposal(_next_block(node.app, [good, invalid]))
+
+    wrong_id = json.dumps({**op, "op_id": "sha256:" + "0" * 64}, sort_keys=True, separators=(",", ":"))
+    other_net = encode_operation("another-network", op["operation"], op["payload"])
+    loose = json.dumps(op, sort_keys=True)  # not canonical: spaces after separators
+    for bad in ("{not json", wrong_id, other_net, loose, json.dumps([1, 2])):
+        assert not node.app.process_proposal(_next_block(node.app, [good, bad])), bad[:40]
+    monkeypatch.setattr(orderer_module, "MAX_BLOCK_BYTES", len(good) + len(txs[3]) - 1)
+    assert node.app.process_proposal(_next_block(node.app, [good]))
+    assert not node.app.process_proposal(_next_block(node.app, [good, txs[3]]))
+    assert node.app.prepare_proposal([good, txs[3]], 3) == [good]
+    stale = _next_block(node.app, [good])
+    assert not node.app.process_proposal(replace(stale, height=stale.height + 1))
+    assert not node.app.process_proposal(replace(stale, last_app_hash="sha256:" + "1" * 64))
+
+
+# -- §10.8 item 3: crash recovery --------------------------------------------------------------
+
+POINTS = ["decided", "finalize", "finalized", "commit_write", "committed", "after_commit"]
+
+
+def _disk(path: Path):
+    def rows(p):
+        db = sqlite3.connect(p)
+        try:
+            return db.execute("SELECT height, record FROM blocks ORDER BY height").fetchall()
+        finally:
+            db.close()
+    return (path.read_text(encoding="utf-8"), rows(path.with_name("registry.blocks.sqlite")),
+            rows(path.with_name("registry.engine.sqlite")))
+
+
+@pytest.fixture(scope="module")
+def reference(run, txs, tmp_path_factory):
+    path = tmp_path_factory.mktemp("ref") / "registry.jsonl"
+    node = SingleValidatorOrderer(run[0].registry.network_id, path)
+    _feed(node, txs)
+    return node.app.info(), _disk(path)
+
+
+@pytest.mark.parametrize("point", POINTS)
+def test_crash_at_each_point_recovers_to_the_same_height_and_app_hash(run, txs, reference, tmp_path, point):
+    net, path, k = run[0].registry.network_id, tmp_path / "registry.jsonl", 7
+
+    def fault(p):
+        if p == point and node.engine.last_height() == k:
+            raise Crash(p)
+
+    node = SingleValidatorOrderer(net, path, fault=fault)
+    with pytest.raises(Crash):
+        _feed(node, txs)
+    app_rows = [h for h, _ in _disk(path)[1]]
+    assert app_rows == list(range(1, len(app_rows) + 1)) and len(app_rows) in (k - 1, k)  # no partial block
+
+    restarted = SingleValidatorOrderer(net, path)
+    assert restarted.app.info()[0] == k  # the decided block is replayed if it was not committed
+    _feed(restarted, txs[k:])
+    assert restarted.app.info() == reference[0]
+    assert _disk(path) == reference[1]  # the log and both stores, byte for byte
+    assert LocalRegistry(net, path).app_hash == reference[0][1]
+
+
+def test_a_torn_write_of_the_phase1_log_is_repaired(run, txs, reference, tmp_path):
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    _feed(SingleValidatorOrderer(net, path), txs)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: len(text) - 25], encoding="utf-8")  # the last line, cut short
+    assert SingleValidatorOrderer(net, path).app.info() == reference[0]
+    assert _disk(path) == reference[1]
+
+
+# -- §10.8 item 4: unrecoverable gaps are refused ---------------------------------------------------
+
+def _delete_last(store: Path, n: int):
+    db = sqlite3.connect(store)
+    with db:
+        db.execute("DELETE FROM blocks WHERE height > (SELECT MAX(height) FROM blocks) - ?", (n,))
+    db.close()
+
+
+def test_the_application_ahead_of_the_engine_refuses_to_start(run, txs, tmp_path):
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    _feed(SingleValidatorOrderer(net, path), txs[:6])
+    _delete_last(path.with_name("registry.engine.sqlite"), 1)
+    with pytest.raises(RecoveryError, match="ahead of the engine"):
+        SingleValidatorOrderer(net, path)
+
+
+def test_the_application_two_blocks_behind_refuses_to_start(run, txs, tmp_path):
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    _feed(SingleValidatorOrderer(net, path), txs[:6])
+    _delete_last(path.with_name("registry.blocks.sqlite"), 2)
+    with pytest.raises(RecoveryError, match="2 blocks behind"):
+        SingleValidatorOrderer(net, path)
+    _delete_last(path.with_name("registry.engine.sqlite"), 1)  # one behind: replayed, and the node starts
+    path.write_text("".join(path.read_text(encoding="utf-8").splitlines(keepends=True)[:4]), encoding="utf-8")
+    assert SingleValidatorOrderer(net, path).app.info()[0] == 5
+
+
+def test_a_tampered_block_store_refuses_to_start(run, txs, tmp_path):
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    _feed(SingleValidatorOrderer(net, path), txs[:4])
+    db = sqlite3.connect(path.with_name("registry.blocks.sqlite"))
+    with db:
+        record = json.loads(db.execute("SELECT record FROM blocks WHERE height = 3").fetchone()[0])
+        record["app_hash"] = "sha256:" + "2" * 64
+        db.execute("UPDATE blocks SET record = ? WHERE height = 3", (json.dumps(record),))
+    db.close()
+    with pytest.raises(RecoveryError, match="different app hash"):
+        SingleValidatorOrderer(net, path)
+
+
+# -- §10.8 item 5: an unexpected exception stops the node -------------------------------------------
+
+def test_an_unexpected_exception_in_finalize_block_stops_the_node(cfg, tasks, tmp_path, monkeypatch):
+    fed = build_federation(cfg, tasks[:1], state_dir=tmp_path)
+    reg = fed.registry
+    path = tmp_path / "registry.jsonl"
+    before = _disk(path)
+    validate = reg.machine._validate_beacon
+
+    def broken(payload):
+        validate(payload)
+
+        def commit():
+            raise ZeroDivisionError("a bug, not a protocol rule")
+        return commit
+
+    monkeypatch.setattr(reg.machine, "_validate_beacon", broken)
+    with pytest.raises(ZeroDivisionError):
+        reg.append_beacon("b")
+    assert reg.orderer.app.stopped
+    with pytest.raises(NodeStopped):
+        reg.append_beacon("b")
+    with pytest.raises(NodeStopped):
+        reg.orderer.app.query(lambda m: m.height)
+    after = _disk(path)
+    assert after[0] == before[0] and after[1] == before[1]  # nothing from the block is written
+    assert len(after[2]) == len(before[2]) + 1  # the engine had decided it
+    restarted = LocalRegistry(reg.network_id, path)  # the same block, without the bug, applies
+    assert restarted.height == len(after[2]) and restarted.entries[-1]["entry"]["operation"] == "beaconRound"
+
+
+# -- the Phase 1 log ------------------------------------------------------------------------
+
+def test_a_phase1_log_without_blocks_is_read_as_one_block_per_entry(run, tmp_path):
+    fed, _ = run
+    path = tmp_path / "registry.jsonl"
+    path.write_text("".join(json.dumps(e, sort_keys=True, ensure_ascii=False) + "\n" for e in fed.registry.entries),
+                    encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    reg = LocalRegistry(fed.registry.network_id, path)
+    assert reg.app_hash == fed.registry.app_hash and path.read_text(encoding="utf-8") == text
+    assert path.with_name("registry.blocks.sqlite").exists()
+
+
+def test_a_bad_phase1_log_is_left_as_it_was(run, tmp_path):
+    fed, _ = run
+    path = tmp_path / "registry.jsonl"
+    lines = [json.dumps(e, sort_keys=True, ensure_ascii=False) for e in fed.registry.entries[:5]]
+    lines[3] = lines[3].replace('"height": 4', '"height": 2')
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(RegistryError):
+        LocalRegistry(fed.registry.network_id, path)
+    assert not path.with_name("registry.blocks.sqlite").exists()
+    assert path.read_text(encoding="utf-8") == "\n".join(lines) + "\n"

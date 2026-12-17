@@ -1,6 +1,6 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing is built yet. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
@@ -260,7 +260,7 @@ The build comes in this order, each step in its own pull request:
 
 ## 10. Amendment 1: application lifecycle and crash recovery
 
-- **Status:** **Accepted** (2026-12-17), by the owner, together with this ADR. Proposed 2026-12-16, from the owner's review of §3 and §5. Nothing is built yet. Its check (§10.8) is fixed here, before any code is written.
+- **Status:** **Accepted** (2026-12-17), by the owner, together with this ADR. Proposed 2026-12-16, from the owner's review of §3 and §5. Nothing was built then. Its check (§10.8) is fixed here, before any code is written.
 
 ### 10.1 Context
 
@@ -588,7 +588,7 @@ These items join step 1 of §9's build order (the split and the new clock). Item
 
 ## 11. Amendment 2: blocks with several operations, the reveal, and determinism
 
-- **Status:** **Accepted** (2026-12-17), by the owner, together with this ADR. Proposed 2026-12-16, from a review of §3 to §10 against the registry code. Nothing is built yet. Its check (§11.7) is fixed here, before any code is written.
+- **Status:** **Accepted** (2026-12-17), by the owner, together with this ADR. Proposed 2026-12-16, from a review of §3 to §10 against the registry code. Nothing was built then. Its check (§11.7) is fixed here, before any code is written.
 
 ### 11.1 Context
 
@@ -806,7 +806,7 @@ A workflow with a real check passes through three events. Each is fixed by the s
    - Byzantine validators' votes count toward the two-thirds total whether or not they name the committed block, and alone they carry less than a third.
 
    §10.8 item 6.8 then drops "a vote for another block" and "a broken precommit"; the round attack must still be rejected.
-5. **The app hash covers the whole state** (§3.1). The hash chain of applied operations leaves out what is not an applied operation, such as `inclusionReports`, the block hashes and validator sets of §10.6.6 item 1, and anything derived from the log, such as records. A divergence there would not be "found one height later" (§10.3 item 5). The app hash is the hash of the chain head together with a canonical hash of the whole committed state. The build measures its cost per block in step 1 and records it here.
+5. **The app hash covers the whole state** (§3.1). The hash chain of applied operations leaves out what is not an applied operation, such as `inclusionReports`, the block hashes and validator sets of §10.6.6 item 1, and anything derived from the log, such as records. A divergence there would not be "found one height later" (§10.3 item 5). The app hash is the hash of the chain head together with a canonical hash of the whole committed state. The build measures its cost per block in step 1 and records it here. (Measured: §13.3.)
 6. **The context** (§3.1) includes the block's hash and its last commit's round, which §10.6.6 already needed.
 7. **Crash recovery** (§10.4 item 4, §10.8 item 4). One rule: at CometBFT's height or one block behind; otherwise the node refuses to start.
 8. **Checkers who disagree** (§7.4 item 2). A single checker could make any executed check `inconclusive` by attesting a different outcome. The outcome is now settled when attestations from at least two operators agree on it, and they outnumber the attestations of any other outcome. A differing attestation is kept in the record. `high_stakes` (ADR 0003 §7) does not accept an outcome with a differing attestation; other policies are unchanged.
@@ -876,7 +876,7 @@ Items 1 to 4 join step 1 of §9's build order, items 5 to 9 join step 2, and ite
 
 ## 12. Amendment 3: what the CometBFT spike found
 
-- **Status:** **Accepted** (2026-12-17), by the owner. Proposed the same day, from the spike of §5.4 ([results](../results/cometbft-spike.md)). The ADR was accepted on the terms that a spike finding that changes a rule is proposed as an amendment; these are those findings. Nothing else is built yet.
+- **Status:** **Accepted** (2026-12-17), by the owner. Proposed the same day, from the spike of §5.4 ([results](../results/cometbft-spike.md)). The ADR was accepted on the terms that a spike finding that changes a rule is proposed as an amendment; these are those findings. Nothing else was built then.
 
 ### 12.1 Context
 
@@ -907,3 +907,49 @@ The spike ran CometBFT v0.40.1 with four validators, each with a small Python ap
 
 These join the CometBFT step of §9's build order, except item 2, which joins step 1.
 
+
+## 13. Build record: step 1, part 1 (the single-validator orderer)
+
+- **Status:** built on the branch for review, 2026-12-17. It is the first part of build step 1 (§9's build order). Part 2 follows (§13.4). §9 asks for each step in its own pull request; whether step 1 comes in two is the owner's decision.
+
+### 13.1 What is built
+
+1. **The state machine** (`StateMachine`, `src/dgi/registry.py`) holds the state and every handler, unchanged. It applies one operation at a time: `apply(operation, payload, context)` returns a result, *applied* (code 0) or *rejected* with a fixed code (1, a protocol rule; 2, a duplicate) and its message as a log outside the app hash (§3.1, §3.4). `begin_block` and `end_block` open and close a block. The op_id duplicate check is here. Inside a block, every rule that said "the next height" reads the block's height (§4 item 2), and `previous_state_hash` reads the chain head at the end of the previous block (§11.2 item 2); with one operation per block both are what Phase 1 computed. A `RegistryError` while validating is a rejection; any exception while the validated change is made, or any other exception, stops the node (§10.5).
+2. **The application and the engine** (`src/dgi/orderer.py`). The application answers `InitChain`, `CheckTx`, `PrepareProposal`, `ProcessProposal`, `FinalizeBlock`, `Commit`, `Info` and `Query` (§10.3, §10.7). The engine, one validator in process, keeps the mempool and the block chain. A block's hash covers the chain id, height, previous block hash, previous app hash, commit round and its operations. `ProcessProposal` checks structure alone: canonical encoding, the fields, the op_id, the network, the sizes, and that the block extends the committed chain.
+3. **The client interface** (`LocalRegistry`, §3.3) keeps the Phase 1 API, so no caller changed. Each operation is submitted, put in a block of its own and run to `Commit`; the call returns the applied entry. **Replay mode** is the default (§11.6 item 2): no empty blocks. **Clock mode** (`clock=True`, also on `build_federation`) makes empty blocks with `advance`. Waiting for a height to pass is `wait_past`: beacon rounds in replay mode, as in Phase 1, empty blocks in clock mode. The runner's `_wait_out` uses it.
+4. **Persistence** (§10.4). Beside the Phase 1 log `registry.jsonl` are two SQLite stores: `registry.engine.sqlite`, the engine's decided blocks, written before `FinalizeBlock`; and `registry.blocks.sqlite`, the committed blocks with their results and app hash, written at `Commit` in one transaction. The Phase 1 log is appended after that transaction. On start the application replays its blocks from genesis, checking every result and app hash, then the engine and the application compare heights: equal, or the application one block behind and the engine's block replayed; anything else refuses to start. Then the log is checked against the blocks: a log that is behind (the process stopped while writing it) is completed, and one that differs is refused. A Phase 1 log with no stores beside it is read as one block per height and must apply in full; if it does not, it is left as it was.
+5. **The app hash** (§3.1, §11.6 item 5) is the hash of the chain head and of a canonical hash of the whole state: one digest per state field, and for the four large maps (nodes, workflows, calibration sets, checkpoints) one digest per key. A key is hashed again only when an applied operation may have changed it; the state machine records which (`StateMachine.touched`). It is the same function of the state as a hash computed from nothing (`StateHasher.full`). The tests set `DGI_CHECK_APP_HASH`, and every block of the whole suite checks that the two agree.
+
+### 13.2 Choices the design left open
+
+1. **Queries during `FinalizeBlock`** (§10.2, §10.8 item 1). The block draft is the live state, changed in place, not a copy: a copy of a 3 MB state costs about 43 ms, at every block. The application holds its lock from `FinalizeBlock` to `Commit`, and `Query` and `CheckTx` take it, so a query waits for the block and then sees committed state; it never sees the draft. `Info` returns the last committed height and app hash without waiting. In-process callers query between blocks. The CometBFT step serves its query connection under the same lock.
+2. **Validated once.** `CheckTx` validates an operation in full against committed state. `FinalizeBlock` reuses that validation only when the state is the one it was checked against (the same height and chain head, so nothing was applied since); otherwise it validates again. Replaying blocks from disk, and every other copy, validate in full.
+3. **A refused operation makes no block in replay mode**, as in Phase 1: `CheckTx` refuses it, and the client gets the `RegistryError`. An operation is rejected inside a block only when operations before it in the block change the state (§3.4); one operation per block never does.
+4. **Sizes.** A block holds at most 21 MiB, and so does an operation. The CometBFT step sets the genesis parameters to match. Phase 1 operations are far smaller.
+5. **The source hash.** A node's registration carries its runtime provenance, which includes a hash of the `dgi` package's source (`provenance.software_hash`). Any change to the code changes it, and so every signature, op_id and entry hash after it. The logs of §9 item 1 are therefore compared with that hash pinned to the same value on both sides; nothing else is pinned.
+
+### 13.3 Checks
+
+| Check | Test or run | Result |
+|---|---|---|
+| §9 item 1: the suite | `python -m pytest -q`, every block checking its app hash | passes: 796 tests, 24 of them new (`tests/test_orderer.py`) |
+| §9 item 1: lint | `ruff check src` | 50 findings, as on `main` |
+| §9 item 1: CI's mock runs | every evaluation, experiment, record-and-replay and persisted-ledger step of `ci.yml`, run on this branch and on `main` with the source hash pinned | all 33 output files byte for byte identical: evaluation reports, experiment tables, replays and both Phase 1 logs |
+| §9 item 1: the real replays | math-confirm3 and nocheck-targeted, through `replay.yml`, on this branch and on `main` | **to run** (the owner dispatches them) |
+| §9 item 2 | `test_four_copies_fed_the_same_blocks_reach_the_same_state_hash`, with the run's blocks and with three operations per block | passes |
+| §9 item 6 | `test_a_deadline_passes_through_empty_blocks_alone`: the reviewer never answers; in clock mode its deadline passes through empty blocks, no beacon round is submitted, and the missed deadline is recorded and the role moves on | passes |
+| §10.8 item 1 | `test_proposals_change_nothing`, `test_a_query_during_finalize_block_sees_committed_state` | passes |
+| §10.8 item 2 | `test_process_proposal_checks_structure_not_validity` | passes |
+| §10.8 item 3 | `test_crash_at_each_point_recovers_to_the_same_height_and_app_hash`: stopped after the block is decided, during `FinalizeBlock`, between `FinalizeBlock` and `Commit`, during the `Commit` write, after the write and before the log, and after `Commit`; the log and both stores end byte for byte as a node's that never stopped | passes |
+| §10.8 item 4 | `test_the_application_ahead_of_the_engine_refuses_to_start`, `test_the_application_two_blocks_behind_refuses_to_start` | passes |
+| §10.8 item 5 | `test_an_unexpected_exception_in_finalize_block_stops_the_node` | passes |
+
+**The app hash's cost** (§11.6 item 5 asks for it here). On a pool-mock evaluation of math-120, 840 blocks to height 852 and a state of 2.96 MB at the end: 0.55 ms per block on average for the incremental hash, against 20 ms for a full hash at the end. The evaluation takes 7.5 s, against 6.5 s on `main`. The check against a full hash at every block, which only the tests turn on, makes the suite take 5 min 42 s, against 4 min 15 s on `main`.
+
+### 13.4 Part 2
+
+Still to build for step 1, with their checks:
+- forced inclusion on the simulated network of four validators (§10.6, §10.8 item 6), with `inclusionReports`, the cap `G_max` and the ordering of §10.6.3 item 12;
+- deadline-sensitive operations without a signer sequence (§10.6.3 item 13);
+- operations that carry only the request (§11.2), and §11.7 items 1 to 4;
+- the bound on extensions (§12.2 item 2, §12.3 item 2).

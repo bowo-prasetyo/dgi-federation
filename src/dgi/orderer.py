@@ -1,0 +1,678 @@
+"""The single-validator orderer: step 1 of ADR 0007 §5.1.
+
+It orders operations into blocks and drives the registry's state machine
+(:class:`dgi.registry.StateMachine`) through the same stages as an ABCI++
+application under CometBFT (§10.3, §10.7): ``InitChain``, ``CheckTx``,
+``PrepareProposal``, ``ProcessProposal``, ``FinalizeBlock``, ``Commit`` and
+``Info``. There is one validator, in process, and each block is final as soon
+as it is committed. The CometBFT step replaces the engine behind these calls;
+the application side stays.
+
+Three kinds of state are kept apart (§10.2):
+
+* **committed** state is what ``Info``, ``CheckTx`` and clients read, and the
+  only state written to disk;
+* the **block draft** is what ``FinalizeBlock`` builds. It becomes committed at
+  ``Commit``. The application holds its lock from ``FinalizeBlock`` to
+  ``Commit``, so a query from another thread waits and then sees committed
+  state, never the draft. If the process stops first, the draft is lost and the
+  block is replayed from the engine's store on restart (§10.4);
+* proposals build no state: ``PrepareProposal`` and ``ProcessProposal`` read the
+  proposal and committed state only.
+
+On disk, next to the Phase 1 log ``<name>.jsonl`` (the applied operations, now a
+view, §3.5), are two SQLite stores:
+
+* ``<name>.engine.sqlite``: the engine's decided blocks, written before
+  ``FinalizeBlock`` (CometBFT's block store);
+* ``<name>.blocks.sqlite``: the application's committed blocks, each with its
+  operations, their results and the app hash, written at ``Commit`` in one
+  transaction (§10.4 item 1).
+
+**Modes** (§11.6 item 2). In *replay mode* the orderer makes no empty blocks:
+a block is made when an operation is submitted, and the runner advances heights
+with beacon rounds, as in Phase 1. With one operation per block this reproduces
+Phase 1 exactly (§4 item 4, §9 item 1). In *clock mode*, empty blocks advance
+time (§4 item 3).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+from .canonical import canonical_bytes, hash_value
+from .registry import (
+    CODE_APPLIED,
+    CODE_DUPLICATE,
+    CODE_REJECTED,
+    DUPLICATE_MESSAGE,
+    GENESIS_HASH,
+    BlockContext,
+    Context,
+    RegistryError,
+    Result,
+    StateMachine,
+    operation_id,
+)
+
+APP_VERSION = 1
+# Size limits that ProcessProposal checks (§10.3 item 3). The CometBFT step sets the genesis
+# consensus parameters to match. Phase 1 operations are far below them (the largest, a
+# sealed calibration reveal, carries its whole task set).
+MAX_BLOCK_BYTES = 21 * 1024 * 1024
+MAX_OPERATION_BYTES = MAX_BLOCK_BYTES
+OPERATION_KEYS = {"network_id", "op_id", "operation", "payload"}
+# Set to check the incremental app hash against a full one after every block (the tests do).
+CHECK_APP_HASH_ENV = "DGI_CHECK_APP_HASH"
+
+
+class RecoveryError(RegistryError):
+    """The node refuses to start: what is on disk cannot be reconciled (§10.4 item 4)."""
+
+
+class NodeStopped(RuntimeError):
+    """An unexpected exception stopped the node (§10.5). It must be restarted from disk."""
+
+
+class StructureError(ValueError):
+    """An operation that is malformed as bytes: ProcessProposal rejects a block holding it."""
+
+
+# ---------------------------------------------------------------------------
+# Operations as bytes
+# ---------------------------------------------------------------------------
+
+def encode_operation(network_id: str, operation: str, payload: Any) -> str:
+    """The operation as it travels and is stored: canonical JSON of its network, id and content."""
+    return canonical_bytes({"network_id": network_id, "op_id": operation_id(operation, payload),
+                            "operation": operation, "payload": payload}).decode("utf-8")
+
+
+def decode_operation(tx: str, network_id: str) -> dict[str, Any]:
+    """Check an operation's structure (§10.3 item 3) and decode it. Reads nothing from state."""
+    if not isinstance(tx, str):
+        raise StructureError("an operation is text")
+    if len(tx.encode("utf-8")) > MAX_OPERATION_BYTES:
+        raise StructureError(f"operation larger than {MAX_OPERATION_BYTES} bytes")
+    try:
+        op = json.loads(tx)
+    except ValueError as e:
+        raise StructureError(f"operation does not decode: {e}") from e
+    if not isinstance(op, dict) or set(op) != OPERATION_KEYS:
+        raise StructureError(f"an operation has exactly the fields {sorted(OPERATION_KEYS)}")
+    try:
+        canonical = canonical_bytes(op).decode("utf-8")
+    except ValueError as e:
+        raise StructureError(f"operation is not canonical JSON: {e}") from e
+    if canonical != tx:
+        raise StructureError("operation is not in canonical encoding")
+    if op["op_id"] != operation_id(op["operation"], op["payload"]):
+        raise StructureError("op_id does not match payload")
+    if op["network_id"] != network_id:
+        raise StructureError("operation belongs to a different network")
+    return op
+
+
+# ---------------------------------------------------------------------------
+# Blocks
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Block:
+    chain_id: str
+    height: int
+    last_block_hash: str
+    last_app_hash: str
+    last_commit_round: int
+    txs: tuple[str, ...]
+
+    @property
+    def header(self) -> dict[str, Any]:
+        return {"chain_id": self.chain_id, "height": self.height, "last_app_hash": self.last_app_hash,
+                "last_block_hash": self.last_block_hash, "last_commit_round": self.last_commit_round,
+                "txs_hash": hash_value(list(self.txs))}
+
+    @property
+    def hash(self) -> str:
+        return hash_value(self.header)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"chain_id": self.chain_id, "height": self.height, "last_block_hash": self.last_block_hash,
+                "last_app_hash": self.last_app_hash, "last_commit_round": self.last_commit_round,
+                "txs": list(self.txs), "block_hash": self.hash}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Block:
+        block = cls(chain_id=d["chain_id"], height=d["height"], last_block_hash=d["last_block_hash"],
+                    last_app_hash=d["last_app_hash"], last_commit_round=d["last_commit_round"],
+                    txs=tuple(d["txs"]))
+        if d.get("block_hash", block.hash) != block.hash:
+            raise RecoveryError(f"stored block {block.height} does not match its hash")
+        return block
+
+
+# ---------------------------------------------------------------------------
+# Stores
+# ---------------------------------------------------------------------------
+
+class BlockStore:
+    """Blocks by height, without gaps. Each append is one transaction (§10.4 item 1)."""
+
+    def __init__(self, path: Path | None, network_id: str, kind: str) -> None:
+        self.path, self.network_id, self.kind = path, network_id, kind
+        self._memory: list[dict[str, Any]] = []
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS blocks (height INTEGER PRIMARY KEY, record TEXT NOT NULL)")
+            meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+            want = {"app_version": str(APP_VERSION), "kind": kind, "network_id": network_id}
+            if not meta:
+                db.executemany("INSERT INTO meta VALUES (?, ?)", sorted(want.items()))
+            elif meta != want:
+                raise RecoveryError(f"{path.name} was written for {meta}, not {want}")
+        db.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        assert self.path is not None
+        return sqlite3.connect(self.path, isolation_level="DEFERRED")
+
+    def last_height(self) -> int:
+        if self.path is None:
+            return len(self._memory)
+        db = self._connect()
+        try:
+            return db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+        finally:
+            db.close()
+
+    def get(self, height: int) -> dict[str, Any] | None:
+        if self.path is None:
+            return self._memory[height - 1] if 1 <= height <= len(self._memory) else None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT record FROM blocks WHERE height = ?", (height,)).fetchone()
+        finally:
+            db.close()
+        return json.loads(row[0]) if row else None
+
+    def records(self) -> Iterator[dict[str, Any]]:
+        if self.path is None:
+            yield from self._memory
+            return
+        db = self._connect()
+        try:
+            expected = 1
+            for height, record in db.execute("SELECT height, record FROM blocks ORDER BY height"):
+                if height != expected:
+                    raise RecoveryError(f"{self.path.name} has a gap at height {expected}")
+                expected += 1
+                yield json.loads(record)
+        finally:
+            db.close()
+
+    def append(self, records: list[dict[str, Any]], during: Callable[[], None] | None = None) -> None:
+        """Write blocks in one transaction. ``during`` runs inside it, before it commits (fault tests)."""
+        first = self.last_height() + 1
+        if [r["height"] for r in records] != list(range(first, first + len(records))):
+            raise RecoveryError(f"{self.kind} store: blocks must follow height {first - 1} without gaps")
+        if self.path is None:
+            if during is not None:
+                during()
+            self._memory.extend(json.loads(json.dumps(r)) for r in records)
+            return
+        db = self._connect()
+        try:
+            with db:  # one transaction: committed on success, rolled back on any exception
+                db.executemany("INSERT INTO blocks VALUES (?, ?)",
+                               [(r["height"], json.dumps(r, sort_keys=True, ensure_ascii=False)) for r in records])
+                if during is not None:
+                    during()
+        finally:
+            db.close()
+
+
+def _view_line(entry: dict[str, Any]) -> str:
+    return json.dumps(entry, sort_keys=True, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# The app hash
+# ---------------------------------------------------------------------------
+
+def _extra(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name) for f in fields(value)}
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    raise TypeError(f"{type(value).__name__} is not part of the registry state")
+
+
+def _digest(value: Any) -> str:
+    """The hash of a piece of state: canonical JSON (sorted keys, no whitespace, UTF-8), with a
+    dataclass written as the object of its fields and a set as its sorted list. The state holds
+    only what canonical operations put there, so no float reaches it."""
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=_extra)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+class StateHasher:
+    """A canonical hash of the whole state (ADR 0007 §3.1, §11.6 item 5), kept up to date
+    incrementally.
+
+    The state hash is the hash of one digest per state field. The four large maps (nodes,
+    workflows, calibration sets, checkpoints) are digested per key, and a key is hashed
+    again only when an applied operation may have changed it (``StateMachine.touched``);
+    a checkpoint is never changed once recorded. Every other field is hashed in full at
+    every block. The result is the same function of the state as :meth:`full`, which hashes
+    everything; with ``DGI_CHECK_APP_HASH`` set, every block checks that they agree.
+    """
+
+    KEYED = ("nodes", "workflows", "calibration_sets", "checkpoints")
+
+    def __init__(self) -> None:
+        self._digests: dict[str, dict[str, str]] = {name: {} for name in self.KEYED}
+
+    def app_hash(self, machine: StateMachine) -> str:
+        state = machine.state
+        parts: dict[str, str] = {}
+        for name in self.KEYED:
+            items, cache = getattr(state, name), self._digests[name]
+            dirty = set(items.keys() - cache.keys()) | set(cache.keys() - items.keys())
+            if name != "checkpoints":
+                dirty |= machine.touched[name]
+                machine.touched[name].clear()
+            for key in dirty:
+                if key in items:
+                    cache[key] = _digest(items[key])
+                else:
+                    cache.pop(key, None)
+            parts[name] = _digest(cache)
+        for f in fields(state):
+            if f.name not in self.KEYED:
+                parts[f.name] = _digest(getattr(state, f.name))
+        return _digest({"chain_head": state.head_hash, "state": _digest(parts)})
+
+    @classmethod
+    def full(cls, machine: StateMachine) -> str:
+        """The same hash, computed from nothing (for checks)."""
+        state = machine.state
+        parts = {name: _digest({k: _digest(v) for k, v in getattr(state, name).items()})
+                 for name in cls.KEYED}
+        for f in fields(state):
+            if f.name not in cls.KEYED:
+                parts[f.name] = _digest(getattr(state, f.name))
+        return _digest({"chain_head": state.head_hash, "state": _digest(parts)})
+
+
+# ---------------------------------------------------------------------------
+# The application (the ABCI side)
+# ---------------------------------------------------------------------------
+
+class Application:
+    """The registry as an ABCI++ application (§10.3), called in process."""
+
+    def __init__(self, network_id: str, store: BlockStore, view_path: Path | None,
+                 fault: Callable[[str], None] | None = None) -> None:
+        self.network_id = network_id
+        self.machine = StateMachine(network_id)
+        self.hasher = StateHasher()
+        self.store, self.view_path, self.fault = store, view_path, fault
+        self.lock = threading.RLock()
+        self.stopped = False
+        self._check_hash = bool(os.environ.get(CHECK_APP_HASH_ENV))
+        self._committed = (0, self.hasher.app_hash(self.machine), GENESIS_HASH)  # height, app hash, block hash
+        self._pending: tuple[Block, list[Result], str, int] | None = None
+
+    # -- Info, Query, InitChain, CheckTx -------------------------------------------
+    def info(self) -> tuple[int, str]:
+        """The last committed height and app hash (§10.4 item 3). Never the draft."""
+        height, app_hash, _ = self._committed
+        return height, app_hash
+
+    @property
+    def last_block_hash(self) -> str:
+        return self._committed[2]
+
+    def query(self, fn: Callable[[StateMachine], Any]) -> Any:
+        """Run a read-only query on committed state. It waits for a block being executed."""
+        with self.lock:
+            self._running()
+            return fn(self.machine)
+
+    def init_chain(self, chain_id: str) -> str:
+        if chain_id != self.network_id:
+            raise RecoveryError(f"genesis is for chain {chain_id!r}, not {self.network_id!r}")
+        return self.info()[1]
+
+    def check_tx(self, tx: str) -> Result:
+        """Structure, then validity against committed state as the first operation of the next block."""
+        with self.lock:
+            self._running()
+            try:
+                op = decode_operation(tx, self.network_id)
+            except StructureError as e:
+                return Result(CODE_REJECTED, str(e))
+            return self._guarded(lambda: self.machine.check(op["operation"], op["payload"]))
+
+    # -- proposals ------------------------------------------------------------------
+    def prepare_proposal(self, txs: list[str], height: int, max_bytes: int | None = None) -> list[str]:
+        """The proposer's block: the mempool in arrival order, within the size limit. Changes no state.
+
+        Inclusion reports and forced operations (§10.6) come first once they are built; with one
+        validator there are none (§10.8 item 6.7)."""
+        with self.lock:
+            self._running()
+            chosen, size, limit = [], 0, MAX_BLOCK_BYTES if max_bytes is None else max_bytes
+            for tx in txs:
+                n = len(tx.encode("utf-8"))
+                if size + n > limit:
+                    break
+                chosen.append(tx)
+                size += n
+            return chosen
+
+    def process_proposal(self, block: Block) -> bool:
+        """Accept or reject a proposal on its structure alone (§10.3 item 3). Changes no state."""
+        with self.lock:
+            self._running()
+            height, app_hash, block_hash = self._committed
+            if block.chain_id != self.network_id or block.height != height + 1 or \
+                    block.last_block_hash != block_hash or block.last_app_hash != app_hash:
+                return False
+            size = 0
+            for tx in block.txs:
+                try:
+                    decode_operation(tx, self.network_id)
+                except StructureError:
+                    return False
+                size += len(tx.encode("utf-8"))
+            return size <= MAX_BLOCK_BYTES
+
+    # -- FinalizeBlock and Commit ------------------------------------------------------
+    def finalize_block(self, block: Block) -> tuple[list[Result], str]:
+        """Apply the decided block's operations, in order, to the block draft (§10.3 item 5)."""
+        with self.lock:
+            self._running()
+            if self._pending is not None:
+                raise RuntimeError("FinalizeBlock twice without Commit")
+            ctx = BlockContext(height=block.height, network_id=self.network_id, block_hash=block.hash,
+                               last_commit_round=block.last_commit_round)
+            first_entry = len(self.machine.entries)
+
+            def run() -> tuple[list[Result], str]:
+                self.machine.begin_block(ctx)
+                results = []
+                for position, tx in enumerate(block.txs):
+                    op = decode_operation(tx, self.network_id)
+                    results.append(self.machine.apply(op["operation"], op["payload"], Context(ctx, position)))
+                    self._fault("finalize")
+                self.machine.end_block()
+                app_hash = self.hasher.app_hash(self.machine)
+                if self._check_hash and app_hash != StateHasher.full(self.machine):
+                    raise RuntimeError(f"incremental app hash differs from the full hash at height {block.height}")
+                return results, app_hash
+
+            results, app_hash = self._stop_on_error(run)
+            self._pending = (block, results, app_hash, first_entry)
+            return results, app_hash
+
+    def commit(self) -> None:
+        """Write the block, its results and the app hash in one transaction, then make it committed."""
+        with self.lock:
+            self._running()
+            if self._pending is None:
+                raise RuntimeError("Commit without FinalizeBlock")
+            block, results, app_hash, first_entry = self._pending
+            record = {**block.to_dict(), "results": [[r.code, r.log] for r in results], "app_hash": app_hash}
+
+            def run() -> None:
+                self.store.append([record], during=lambda: self._fault("commit_write"))
+                self._committed = (block.height, app_hash, block.hash)
+                self._pending = None
+                self._fault("committed")
+                self._append_view(self.machine.entries[first_entry:])
+
+            self._stop_on_error(run)
+
+    # -- restart ------------------------------------------------------------------------
+    def load(self) -> None:
+        """Rebuild state from genesis by replaying the committed blocks (§10.4 item 6), checking each
+        block's results and app hash."""
+        for record in self.store.records():
+            block = Block.from_dict(record)
+            if block.last_block_hash != self.last_block_hash or block.last_app_hash != self.info()[1]:
+                raise RecoveryError(f"stored block {block.height} does not extend the one before it")
+            results, app_hash = self.finalize_block(block)
+            if [[r.code, r.log] for r in results] != record["results"]:
+                raise RecoveryError(f"block {block.height} replays to different results than were recorded")
+            if app_hash != record["app_hash"]:
+                raise RecoveryError(f"block {block.height} replays to a different app hash than was recorded")
+            self._committed = (block.height, app_hash, block.hash)
+            self._pending = None
+
+    def sync_view(self) -> None:
+        """The Phase 1 log is derived from the blocks (§3.5). A log that is behind them (the process
+        stopped while writing it) is completed; one that differs from them is refused."""
+        if self.view_path is None:
+            return
+        derived = [_view_line(e) for e in self.machine.entries]
+        if not self.view_path.exists():
+            if derived:
+                self._write_view(derived)
+            return
+        text = self.view_path.read_text(encoding="utf-8")
+        lines = text.split("\n")
+        complete, torn = lines[:-1], lines[-1]  # a last line without its newline is a torn write
+        for line in complete:
+            if line.strip():
+                check_entry_hash(json.loads(line))
+        complete = [line for line in complete if line.strip()]
+        if complete != derived[:len(complete)]:
+            raise RegistryError(f"{self.view_path.name} does not match the committed blocks")
+        if len(complete) != len(derived) or torn:
+            self._write_view(derived)
+
+    def _write_view(self, lines: list[str]) -> None:
+        assert self.view_path is not None
+        tmp = self.view_path.with_suffix(self.view_path.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in lines))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.view_path)
+
+    def _append_view(self, entries: list[dict[str, Any]]) -> None:
+        if self.view_path is None or not entries:
+            return
+        self.view_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.view_path.open("a", encoding="utf-8") as f:
+            f.write("".join(_view_line(e) + "\n" for e in entries))
+
+    # -- failure ----------------------------------------------------------------------
+    def _fault(self, point: str) -> None:
+        if self.fault is not None:
+            self.fault(point)
+
+    def _running(self) -> None:
+        if self.stopped:
+            raise NodeStopped("the node stopped after an unexpected error; restart it from disk")
+
+    def _stop_on_error(self, fn: Callable[[], Any]) -> Any:
+        """Any exception here stops the node (§10.5): a rejection never reaches this point,
+        as the state machine turns it into a result."""
+        try:
+            return fn()
+        except BaseException:
+            self.stopped = True
+            raise
+
+    def _guarded(self, fn: Callable[[], Any]) -> Any:
+        return self._stop_on_error(fn)
+
+
+def check_entry_hash(entry: Any) -> None:
+    body = entry.get("entry") if isinstance(entry, dict) else None
+    if not isinstance(body, dict) or hash_value(body) != entry.get("entry_hash"):
+        raise RegistryError("entry hash mismatch (log tampered or corrupt)")
+
+
+def blocks_from_log(network_id: str, entries: list[dict[str, Any]]) -> list[list[str]]:
+    """Read a Phase 1 log as blocks, with the ordering checks of today's ``_apply_entry`` (§3.2).
+
+    Entries of one height are one block; a height the log skips is an empty block (an empty
+    block, or one whose operations were all rejected, leaves no entry). Returns the operations
+    of each block from height 1, empty blocks included."""
+    blocks: list[list[str]] = []
+    head = GENESIS_HASH
+    for entry in entries:
+        check_entry_hash(entry)
+        body = entry["entry"]
+        if body.get("prev_hash") != head:
+            raise RegistryError("entry does not extend the current head")
+        height = body.get("height")
+        if not isinstance(height, int) or isinstance(height, bool) or height < max(len(blocks), 1):
+            raise RegistryError("entry height is not sequential")
+        if body.get("network_id") != network_id:
+            raise RegistryError("entry belongs to a different network")
+        if operation_id(body.get("operation"), body.get("payload")) != body.get("op_id"):
+            raise RegistryError("op_id does not match payload")
+        while len(blocks) < height:
+            blocks.append([])
+        blocks[height - 1].append(encode_operation(network_id, body["operation"], body["payload"]))
+        head = entry["entry_hash"]
+    return blocks
+
+
+# ---------------------------------------------------------------------------
+# The engine: one validator, in process
+# ---------------------------------------------------------------------------
+
+class SingleValidatorOrderer:
+    """The ordering layer of §3.2 with one validator: a mempool, the block chain and its store.
+
+    ``path`` is the Phase 1 log; the two stores sit beside it. Without a path everything is
+    kept in memory. ``fault`` is called at named points, so tests can stop the process there:
+    ``decided``, ``finalize`` (after each operation of FinalizeBlock), ``finalized``,
+    ``commit_write`` (inside the store's transaction), ``committed`` and ``after_commit``.
+    """
+
+    def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
+                 fault: Callable[[str], None] | None = None) -> None:
+        self.network_id, self.path, self.clock, self.fault = network_id, path, clock, fault
+        engine_path = blocks_path = None
+        if path is not None:
+            engine_path = path.with_name(path.stem + ".engine.sqlite")
+            blocks_path = path.with_name(path.stem + ".blocks.sqlite")
+        legacy = path is not None and path.exists() and not blocks_path.exists() and not engine_path.exists()
+        self.engine = BlockStore(engine_path, network_id, "engine")
+        self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault)
+        self.mempool: list[str] = []
+        self.app.init_chain(network_id)
+        if legacy:
+            self._import()
+        self._handshake()
+        self.app.sync_view()
+
+    # -- start (§10.4 items 3 and 4) -------------------------------------------------------
+    def _handshake(self) -> None:
+        if self.app.info()[0] == 0:
+            self.app.load()
+        app_height = self.app.info()[0]
+        engine_height = self.engine.last_height()
+        if engine_height == app_height:
+            if app_height and Block.from_dict(self.engine.get(app_height)).hash != self.app.last_block_hash:
+                raise RecoveryError(f"the application's block {app_height} is not the engine's")
+            return
+        if engine_height == app_height + 1:  # stopped between deciding a block and committing it
+            block = Block.from_dict(self.engine.get(engine_height))
+            self._execute(block)
+            return
+        where = "ahead of" if app_height > engine_height else f"{engine_height - app_height} blocks behind"
+        raise RecoveryError(f"the application is at height {app_height}, {where} the engine at "
+                            f"{engine_height}: it refuses to start (ADR 0007 §10.4 item 4)")
+
+    def _import(self) -> None:
+        """A Phase 1 log without blocks (written before ADR 0007): each height becomes a block,
+        which must apply in full. On any failure the stores are removed and the log is left as it was."""
+        assert self.path is not None
+        lines = [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        view, self.app.view_path = self.app.view_path, None  # the log is the input here, not the output
+        try:
+            for txs in blocks_from_log(self.network_id, [json.loads(line) for line in lines]):
+                _, results = self._make(txs)
+                refused = next((r for r in results if not r.applied), None)
+                if refused is not None:
+                    raise RegistryError(refused.log)
+            if [_view_line(e) for e in self.app.machine.entries] != lines:
+                raise RegistryError("the Phase 1 log does not read back as written")
+        except BaseException:
+            for store in (self.engine, self.app.store):
+                if store.path is not None:
+                    store.path.unlink(missing_ok=True)
+            raise
+        finally:
+            self.app.view_path = view
+
+    # -- clients (§3.3) ------------------------------------------------------------------
+    def submit(self, tx: str) -> Result:
+        """CheckTx, then into the mempool. A rejected operation is not kept (no block is made)."""
+        result = self.app.check_tx(tx)
+        if result.applied and tx not in self.mempool:
+            self.mempool.append(tx)
+        return result
+
+    def make_block(self) -> tuple[Block, list[Result]]:
+        """Make the next block from the mempool and run it to Commit."""
+        txs = self.app.prepare_proposal(list(self.mempool), self.app.info()[0] + 1)
+        block, results = self._make(txs)
+        included = set(block.txs)
+        self.mempool = [tx for tx in self.mempool if tx not in included and self.app.check_tx(tx).applied]
+        return block, results
+
+    def advance(self, blocks: int = 1) -> None:
+        """Let time pass: clock mode only (§4 item 3, §11.6 item 2)."""
+        if not self.clock:
+            raise RuntimeError("replay mode makes no empty blocks: the runner advances heights with beacon rounds")
+        for _ in range(blocks):
+            self.make_block()
+
+    def _make(self, txs: list[str]) -> tuple[Block, list[Result]]:
+        height, app_hash = self.app.info()
+        block = Block(chain_id=self.network_id, height=height + 1, last_block_hash=self.app.last_block_hash,
+                      last_app_hash=app_hash, last_commit_round=0, txs=tuple(txs))
+        if not self.app.process_proposal(block):
+            raise RuntimeError(f"the validator rejected its own proposal at height {block.height}")
+        self.engine.append([block.to_dict()])  # decided: one validator's vote is all the votes
+        self._fault("decided")
+        return block, self._execute(block)
+
+    def _execute(self, block: Block) -> list[Result]:
+        with self.app.lock:  # FinalizeBlock to Commit: queries wait, and then see committed state
+            results, _ = self.app.finalize_block(block)
+            self._fault("finalized")
+            self.app.commit()
+        self._fault("after_commit")
+        return results
+
+    def _fault(self, point: str) -> None:
+        if self.fault is not None:
+            self.fault(point)
+
+
+__all__ = [
+    "APP_VERSION", "CODE_APPLIED", "CODE_DUPLICATE", "CODE_REJECTED", "DUPLICATE_MESSAGE", "MAX_BLOCK_BYTES",
+    "MAX_OPERATION_BYTES", "Application", "Block", "BlockStore", "NodeStopped", "RecoveryError",
+    "SingleValidatorOrderer", "StateHasher", "StructureError", "blocks_from_log", "decode_operation",
+    "encode_operation",
+]
