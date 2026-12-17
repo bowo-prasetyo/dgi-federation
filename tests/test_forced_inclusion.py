@@ -275,6 +275,21 @@ def test_the_round_attack_is_rejected(reported):
     # The same block with the commit round's own votes is accepted, as above.
 
 
+def test_report_height_and_round_must_be_integers(reported):
+    from dgi.canonical import CanonicalizationError
+    from dgi.consensus import ReportsError, verify_reports
+    s, _, block = reported
+    payload = reports_of(block)
+    app = s.net.validators[1].app
+    kw = {"height": s.net.height, "commit_round": s.net.commit_round, "block_hash": app.last_block_hash}
+    assert len(verify_reports(s.net.genesis, payload, **kw)) == 4
+    for bad in ({"height": float(payload["height"])}, {"round": float(payload["round"])}, {"round": False}):
+        with pytest.raises(ReportsError):
+            verify_reports(s.net.genesis, {**payload, **bad}, **kw)
+    with pytest.raises(CanonicalizationError):  # and no block can carry one
+        encode_operation(s.net_id, INCLUSION_REPORTS, {**payload, "height": float(payload["height"])})
+
+
 def test_a_minority_cannot_force(cfg, tasks):
     """§10.8 item 6.4: reported by a third of the power or less, nothing is forced."""
     s = Scenario(cfg, tasks)
@@ -629,43 +644,126 @@ def test_a_forced_operation_for_another_role_key_is_rejected(cfg, tasks):
 
 # -- §10.8 item 6.14: recovering the last extended commit -------------------------------
 
-def test_every_validator_restarts_between_two_heights_and_the_next_block_still_forces(cfg, tasks):
-    s = Scenario(cfg, tasks)
-    cp = s.checkpoint(s.wids[0], "hypothesis")
+def _censor_once(s, cp):
+    """Submit ``cp`` to everyone; the Byzantine validator proposes this height and leaves it out,
+    so the extended commit of this height reports it."""
     s.net.submit(cp)
     s.net.validators[BYZ].propose = without(cp)
     s.net.proposer_for = lambda height, round_: BYZ if round_ == 0 else (height + round_) % s.net.n
     s.net.step()
-    hashes = [v.app.info() for v in s.net.validators]
-    for v in s.net.validators:
-        v.restart()
-    assert [v.app.info() for v in s.net.validators] == hashes
+    assert applied_at(s.net, cp) is None
+    assert all(len(v.last_commit["votes"]) == 4 for v in s.net.validators)
+
+
+def test_every_validator_is_rebuilt_from_disk_between_two_heights_and_the_next_block_still_forces(
+        cfg, tasks, tmp_path):
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    cp = s.checkpoint(s.wids[0], "hypothesis")
+    _censor_once(s, cp)
+    before = [(v.app.info(), v.last_commit) for v in s.net.validators]
+    old = list(s.net.validators)
+    for i in range(s.net.n):
+        s.net.restart(i)  # a new validator, from its directory alone
+    assert all(new is not o for new, o in zip(s.net.validators, old))
+    assert [(v.app.info(), v.last_commit) for v in s.net.validators] == before
     assert all(not v.pool.txs() for v in s.net.validators)  # mempools are not kept
+    s.net.validators[BYZ].propose = without(cp)  # the restarted Byzantine validator censors again
     s.net.submit(cp)  # the client sends it again
     block = s.net.step()
     assert block.txs[1] == cp and applied_at(s.net, cp)[1] == CODE_APPLIED
     assert [r.committed for r in s.net.rounds if r.height == block.height] == [False, True]
 
 
-def test_only_one_validator_holds_the_extended_commit(cfg, tasks):
-    s = Scenario(cfg, tasks)
-    wid = s.wids[0]
-    cp = s.checkpoint(wid, "hypothesis")
+@pytest.mark.parametrize("point", ["decided", "finalized"])
+def test_a_validator_stopped_while_committing_recovers_the_block_and_its_extended_commit(
+        cfg, tasks, tmp_path, point):
+    from dgi.simnet import Crash
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    cp = s.checkpoint(s.wids[0], "hypothesis")
+    stopped = []
+
+    def fault(i, where):
+        if i == 2 and where == point and not stopped:
+            stopped.append(i)
+            raise Crash
+
+    s.net.fault = fault
     s.net.submit(cp)
     s.net.validators[BYZ].propose = without(cp)
     s.net.proposer_for = lambda height, round_: BYZ
     s.net.step()
-    s.net.validators[BYZ].propose = None
-    for v in s.net.validators[:3]:
-        v.last_commit = None  # lost it (a restore by state sync, say)
+    v2 = s.net.validators[2]
+    assert v2.down and v2.engine.last_height() == v2.app.info()[0] + 1
+    others = s.net.validators[1]
+    v2 = s.net.restart(2)
+    assert not v2.down
+    assert v2.app.info() == others.app.info() and v2.app.last_block_hash == others.app.last_block_hash
+    assert v2.last_commit == others.last_commit  # read back from its engine store
+    assert len(v2.last_commit["votes"]) == 4  # it precommitted before it stopped
+    v2.submit(cp)
+    s.net.proposer_for = lambda height, round_: 2  # the restarted validator proposes, and forces
+    block = s.net.step()
+    assert block.txs[1] == cp and applied_at(s.net, cp)[1] == CODE_APPLIED
+
+
+def test_only_one_validator_holds_the_extended_commit(cfg, tasks, tmp_path):
+    from dgi.simnet import drop_extended_commit
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    wid = s.wids[0]
+    cp = s.checkpoint(wid, "hypothesis")
+    _censor_once(s, cp)
+    for i in range(3):  # lost from disk, as after a restore by state sync done offline
+        drop_extended_commit(tmp_path / f"validator-{i}")
+        s.net.restart(i)
+        assert s.net.validators[i].last_commit is None
+    s.net.submit(cp, to=[0, 1, 2])  # their mempools were lost; the client sends it again
     s.net.proposer_for = lambda height, round_: round_ % s.net.n
     block = s.net.step()
     rounds = [r for r in s.net.rounds if r.height == block.height]
     assert [(r.proposer, r.proposed, r.committed) for r in rounds] == \
         [(0, False, False), (1, False, False), (2, False, False), (3, True, True)]
-    assert len(reports_of(block)["votes"]) == 4  # the validators without it still voted
+    assert len(reports_of(block)["votes"]) == 4
+    assert len(s.net.validators[0].last_commit["votes"]) == 4  # the validators without it still voted
     height, code = applied_at(s.net, cp)
     assert code == CODE_APPLIED and height <= s.deadline(wid, "derivation")
+
+
+# -- The simulator's commit rule: a precommit counts only with a valid extension ------------
+
+def _broken(times):
+    """An extension hook that sends a malformed extension the first ``times`` rounds."""
+    left = [times]
+
+    def extend(v, block_hash, ext):
+        if left[0]:
+            left[0] -= 1
+            return ext[:31]
+        return ext
+    return extend
+
+
+def test_a_block_without_a_quorum_of_valid_extensions_is_not_committed(cfg, tasks):
+    s = Scenario(cfg, tasks)
+    h = s.net.height
+    for i in (2, 3):
+        s.net.validators[i].extend = _broken(1)
+    s.net.proposer_for = lambda height, round_: 1
+    block = s.net.step()
+    rounds = [(r.accepted_power, r.valid_power, r.committed) for r in s.net.rounds if r.height == h + 1]
+    assert rounds == [(4, 2, False), (4, 4, True)]  # round 0: every validator accepted, two extensions failed
+    assert block.height == h + 1 and len(s.net.validators[1].last_commit["votes"]) == 4
+    assert s.net.commit_round == 1
+
+
+def test_a_precommit_with_an_invalid_extension_is_left_out_of_the_extended_commit(cfg, tasks):
+    s = Scenario(cfg, tasks)
+    s.net.validators[3].extend = _broken(10)
+    block = s.net.step()
+    assert [(r.valid_power, r.committed) for r in s.net.rounds if r.height == block.height] == [(3, True)]
+    votes = s.net.validators[1].last_commit["votes"]
+    assert sorted(v["validator"] for v in votes) == sorted(s.net.validators[i].address for i in (0, 1, 2))
+    nxt = s.net.step()
+    assert len(reports_of(nxt)["votes"]) == 3
 
 
 # -- §11.7 items 3 and 4 --------------------------------------------------------------------

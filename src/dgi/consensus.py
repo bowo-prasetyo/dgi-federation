@@ -267,9 +267,11 @@ def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round:
     must then carry more than two thirds of the voting power (5)."""
     if not isinstance(payload, dict) or set(payload) != {"height", "round", "votes"}:
         raise ReportsError("inclusion reports have exactly the fields height, round and votes")
-    if payload["height"] != height or isinstance(payload["height"], bool):
+    # Exactly int: a bool is an int in Python, and 1.0 == 1 (canonical JSON refuses floats in a
+    # block, but this function is also given the proposer's own payload).
+    if type(payload["height"]) is not int or payload["height"] != height:
         raise ReportsError(f"inclusion reports for height {payload['height']!r}, not {height}")
-    if payload["round"] != commit_round or isinstance(payload["round"], bool):
+    if type(payload["round"]) is not int or payload["round"] != commit_round:
         raise ReportsError(f"inclusion reports from round {payload['round']!r}, not the commit round {commit_round}")
     votes = payload["votes"]
     if not isinstance(votes, list):
