@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised four times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6);
-  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does. Its §11.5 is revised once (Revision 1: the comparison is a probabilistic identity test, specified in §11.5.1; it changes §6.3).
+  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does. Its §11.5 is revised twice (Revision 1: the comparison is a probabilistic identity test, specified in §11.5.1; it changes §6.3. Revision 2: the points come from a beacon round fixed after the answers, not from the requester's salt, and there is no identity test under the stand-in beacon; it changes §6.3, §8 and §11.5.1 items 3, 6 and 9).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -157,7 +157,7 @@ A synthesis record carries one new field, `outcomes`:
 - `derived`: the task has no objective check, and the state machine worked the outcomes out from the answers alone (ADR 0006 §7.2 item 3). Nothing is taken on trust.
 - `recomputed`: the state machine ran a comparison check itself against the revealed reference (§7.3). Nothing is taken on trust except the supplier's reference. Each recomputed outcome also names its method (§11.5.1, Revision 1 of §11.5):
   - `exact`: exact rational arithmetic decided it. No error is possible.
-  - `identity_test`: a probabilistic identity test, using exact arithmetic, found two expressions equal. The record carries the test's error bound. A finding that they differ is a proof, and is recorded as `exact`.
+  - `identity_test`: a probabilistic identity test, using exact arithmetic, found two expressions equal. The record carries the test's error bound and the beacon round its points came from (§11.5.1, Revision 2 of §11.5). A finding that they differ is a proof, and is recorded as `exact`.
 - `attested`: an executed check whose outcomes were signed by checkers (§7.4). Final in the ledger, and open to reproduction by anyone, since the tests are public after the reveal.
 
 Acceptance policies (ADR 0003) may require a particular kind. Nothing changes for the default policy in this ADR.
@@ -213,7 +213,7 @@ Executed checks run code: hidden tests in a sandbox. They do not run in the stat
 
 ## 8. Not decided here
 
-- **The real beacon** (START_HERE §3 item 4). It needs its own ADR: a threshold beacon run by validators, or an external one such as drand, to disclose under spec §16.2. Until then the stand-in stays, behind an interface, and is known to be predictable by anyone with its seed. That ADR must also meet §11.6 item 1: the round a workflow uses is fixed by its registration, not by when a proposer includes a round.
+- **The real beacon** (START_HERE §3 item 4). It needs its own ADR: a threshold beacon run by validators, or an external one such as drand, to disclose under spec §16.2. Until then the stand-in stays, behind an interface, and is known to be predictable by anyone with its seed. That ADR must also meet §11.6 item 1: the round a workflow uses is fixed by its registration, not by when a proposer includes a round. And it must meet §11.5.1 item 3: it names the round r* that a workflow's identity test uses from committed state at the height where the workflow's last solving role closes, with a margin that ensures r* is published only after that height is committed.
 - **Attested operator independence** (START_HERE §3 item 8; ADR 0001 §7, §10).
 - **Key rotation, suspension, reinstatement and exit.** They are state-machine operations under §3, and come after this ADR.
 - **Validator admission criteria** (spec §9.3, §9.4). The prototype uses a genesis file. The criteria are governance, not mechanism.
@@ -583,6 +583,7 @@ The leak cannot be closed without taking the reveal out of the requester's hands
 ### 11.5 Comparison checks inside consensus
 
 - **Revision 1** (2026-12-17), after the owner's review. The first version said that two rational expressions "are compared exactly" at points derived from the salt, and that "the range of the points makes a false match less likely than 2⁻⁶⁴". Comparing values at points is a probabilistic identity test, not a proof of equality, and a range alone does not give a bound: the bound depends on the degree of the polynomial tested and on the number of points. Revision 1 specifies the test (§11.5.1) and changes how records describe its result (§6.3).
+- **Revision 2** (2026-12-17), after the owner's review: the points' randomness. Revision 1 derived the points from the requester's salt, and rested the bound on two assumptions the protocol cannot enforce. A 128-bit salt need not hold 128 bits of entropy; the protocol can check its length, not how it was chosen. And a requester can try as many salts as it can hash offline, so the grinding bound of 2⁻⁶⁸ followed from an assumed limit of 2⁴⁰ tries, not from the protocol. Revision 2 takes the points from a beacon round that is fixed by number when the last solving role closes, and published only after that (§11.5.1 item 3). The requester commits before the round exists, so it has nothing to grind, and the bound needs no limit on tries. The salt only hides the reference (item 6). Until the beacon ADR replaces the stand-in, whose rounds anyone with its seed can compute, there is no identity test (item 9).
 
 1. **The state machine runs a bounded comparison, not today's `check`.** The build writes it, under these rules:
    - **Input limits before parsing.** Today's limits stay: 400 characters, and the character and identifier allow-lists of `safe_parse`. Parsing does not evaluate: integers and exponents above a fixed size, and expression trees above a fixed number of nodes, stop the comparison.
@@ -612,7 +613,13 @@ The test decides whether an answer f and a reference g, both rational expression
    | aᵐ, m < 0 | (\|m\|·dₐ, \|m\|·nₐ) |
 
    With f = N_f / D_f and g = N_g / D_g written this way, f and g are the same rational function exactly when the polynomial P = N_f·D_g − N_g·D_f is the zero polynomial. P has total degree at most **D = max(n_f + d_g, n_g + d_f)**. The test never expands P; it only bounds its degree. If D > 2¹⁰, the check is not covered and falls back.
-3. **The points.** The test uses **t = 2** points. Coordinate i of point j is the integer formed by the first 64 bits of SHA-256(`"dgi-identity-test-v1"` ‖ network id ‖ workflow id ‖ salt ‖ j ‖ the name of variable i), with each field length-prefixed. So each coordinate is taken from **S = {0, 1, …, 2⁶⁴ − 1}**, |S| = 2⁶⁴.
+3. **The points.** The test uses **t = 2** points, drawn from a beacon round fixed after the answers (Revision 2):
+   - **h_close** is the height of the block in which the workflow's last solving role closes, by a contribution or a liveness event. After it, no solving role is open (§11.3), and every answer is fixed by its checkpoint.
+   - **r\*** is a beacon round named by number from committed state at h_close: the highest round recorded at h_close plus a margin Δ. The beacon ADR (§8) fixes Δ, so that r\* is published only after h_close is committed, whatever the lag in including rounds. A proposer cannot choose r\*, since it is named by number (§11.6 item 1).
+   - Coordinate i of point j is the integer formed by the first 64 bits of SHA-256(`"dgi-identity-test-v2"` ‖ network id ‖ workflow id ‖ the value of round r\* ‖ j ‖ the name of variable i), with each field length-prefixed. So each coordinate is taken from **S = {0, 1, …, 2⁶⁴ − 1}**, |S| = 2⁶⁴.
+   - The test runs once round r\* is final in the ledger (§6.2) and the checks are revealed, in either order. The synthesis waits for both.
+
+   (Revision 1 derived the points from the salt.)
 4. **Evaluation.** Both trees are evaluated at each point with integers as unreduced numerator and denominator pairs: no floating point and no gcd, so the work depends only on the tree and the point.
    - A point is **bad** if any division, or any negative power, meets a zero value on the way. If any point is bad, the test does not decide, and the check falls back to attestation. Bad points are never replaced by others, so the bound of item 5 needs no conditioning on which points were used.
    - If no point is bad, every syntactic denominator is nonzero there, so D_f·D_g is nonzero there, and f and g have equal values at the point exactly when P is zero there.
@@ -622,14 +629,20 @@ The test decides whether an answer f and a reference g, both rational expression
    - If they agree at both points, the outcome is that they are equal, with method `identity_test`. By the Schwartz–Zippel lemma, a nonzero polynomial of total degree at most D vanishes at a point drawn uniformly from Sᵏ with probability at most D / |S|. The two points are independent, so the probability that a wrong answer passes is at most **ε = (D / 2⁶⁴)ᵗ**. With D ≤ 2¹⁰ and t = 2, ε ≤ 2⁻¹⁰⁸.
    - The record stores the bound for the actual D, as log₂ ε = t·(log₂ D − 64), not a fixed figure.
    - With k = 0, P is a constant and D = 0: the comparison is plain exact rational arithmetic, and its method is `exact`.
-6. **Why the points are unpredictable enough.** The bound of item 5 holds if the points are uniform and independent of f, the answer. The assumptions are:
-   - **SHA-256 is modelled as a random oracle**, so its first 64 bits, over a salt not known to the answerer, are uniform on S and independent across j and i. The record names this assumption.
-   - **The salt has at least 128 bits of entropy**, and is fixed in the commitment at registration (§7.1). A reveal whose salt is shorter is refused.
-   - **No node knows the salt when it answers.** The salt becomes public only with the reveal, which waits until no solving role is open (§11.3). Every answer is signed and recorded before that.
-   - **The requester knows the salt from the start.** A requester that told a node the points could help it craft a wrong answer that passes. But a requester can as well tell it the reference answer, which §7.5 already leaves trusted. The test adds no trust in the requester beyond that.
-   - **Grinding.** A requester that tries Q salts before committing, looking for one under which some wrong answer it expects would pass, succeeds with probability at most Q·ε. With Q = 2⁴⁰, that is at most 2⁻⁶⁸.
+6. **Why the points are unpredictable enough** (Revision 2). The bound of item 5 holds if the points are uniform and independent of the answer f and the reference g. Both are fixed before round r\* exists: g by the commitment at registration (§7.1), f by its checkpoint at or before h_close. So the bound holds over the beacon's randomness alone. The assumptions are:
+   - **The beacon is unpredictable and unbiasable:** no party, the requester, a node, a validator or a proposer included, can know or influence a round's value before it is published. The beacon ADR (§8) must provide this, for example with a threshold beacon. The record names the beacon.
+   - **r\* is published only after h_close is committed** (item 3). This is the margin Δ, fixed by the beacon ADR.
+   - **SHA-256 is modelled as a random oracle**, so its first 64 bits over the round's value are uniform on S and independent across j and i. The record names this assumption.
+
+   What the requester can and cannot do:
+   - **It cannot grind.** It commits the reference and the salt before r\* exists, so no choice it makes can depend on the points. The bound needs no limit on how many salts it tries.
+   - **It can withhold.** It learns r\*'s value before it reveals, so it can work out whether some wrong answer would pass and then decline to reveal. That cannot make a wrong answer pass; it only ends the workflow without a status, which is the selective non-reveal §11.4 records and gates.
+   - **It can leak,** as before. A requester can tell a node the reference answer, which §7.5 leaves trusted; nothing in the test depends on the requester beyond that.
+
+   **The salt only hides the reference** in the commitment. Its entropy cannot be enforced: the protocol sees a string, not how it was chosen. A low-entropy salt lets anyone recover a small reference (an integer, say) from the commitment by trying candidates, which is the requester leaking the reference, a trust §7.5 already states. A reveal whose salt is shorter than 128 bits is refused, but this check only catches mistakes; it does not show entropy, and nothing in the error bound rests on it.
 7. **Bounded work.** With 64-bit coordinates, D ≤ 2¹⁰ and the input limits of §11.5 item 1, every integer met in evaluation has a bounded bit length. The step counter charges each multiplication the product of its operands' bit lengths, and each addition or comparison their sum, so its limit bounds the real work done, not only the number of operations. The build fixes the limit and records it here.
-8. **What the record claims.** An `identity_test` outcome is probabilistic verification with exact arithmetic. Reports and records name it so, with ε, and never describe it as exact equality.
+8. **What the record claims.** An `identity_test` outcome is probabilistic verification with exact arithmetic. Reports and records name it so, with ε and the beacon round r\* (Revision 2), and never describe it as exact equality.
+9. **No identity test under the stand-in beacon** (Revision 2). The stand-in's rounds can be computed in advance by anyone with its seed (§8), so they meet neither assumption of item 6. Until the beacon ADR is accepted, the state machine does not run the identity test: a comparison of expressions with variables is not covered, and falls back to attestation (§11.5 item 2). Comparisons without variables, and the identity test as code, are unaffected; its unit tests (§11.7 item 7) use fixed round values. The replays of §9 item 7 therefore report every comparison of expressions with variables as `attested`.
 
 ### 11.6 Smaller changes
 
@@ -668,10 +681,13 @@ In tests, on the single-validator orderer, which may hold several operations in 
    - **The identity test** (§11.5.1, Revision 1):
      - the degree bound of item 2 is checked against sympy's total degree of the expanded P on a fixed set of expressions, and is never below it;
      - an answer that equals the reference as a rational function passes with method `identity_test`, and its record carries log₂ ε = t·(log₂ D − 64);
-     - an answer that differs is found to differ with method `exact`, including one built to agree with the reference at points from a salt other than the revealed one;
+     - an answer that differs is found to differ with method `exact`, including one built to agree with the reference at points from a beacon round other than r\*;
      - an answer with a denominator that vanishes at one of the points falls back to attestation, and so does `1/(x − x)`;
      - an answer with D above 2¹⁰, or with a function outside item 1, falls back;
-     - a reveal with a salt shorter than 128 bits is refused;
+     - a reveal with a salt shorter than 128 bits is refused (a check on mistakes, not on entropy);
+     - the points do not depend on the salt: the same answer, reference and round r\* give the same points under two different salts (Revision 2);
+     - r\* is named from committed state at h_close: a round recorded after h_close does not change it, and the test does not run until r\* is final (Revision 2);
+     - under the stand-in beacon, a comparison of expressions with variables falls back to attestation, and one without variables is settled `exact` (Revision 2);
      - under `high_stakes`, an `identity_test` equality does not settle the check, and an `exact` difference does.
 8. **The app hash covers state** (§11.6 item 5). Two copies of the state machine that differ only in one record value give different app hashes after the next block.
 9. **Checkers who disagree** (§11.6 item 8). Two agreeing attestations from different operators and one differing attestation settle the outcome, and the record keeps the differing one; `high_stakes` does not accept it. One attestation against one is not settled.
