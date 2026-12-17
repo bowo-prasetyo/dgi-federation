@@ -70,6 +70,15 @@ APP_VERSION = 1
 MAX_BLOCK_BYTES = 21 * 1024 * 1024
 MAX_OPERATION_BYTES = MAX_BLOCK_BYTES
 OPERATION_KEYS = {"network_id", "op_id", "operation", "payload"}
+# The mempool's bounds, as CometBFT's own (``mempool.size`` and ``mempool.max_txs_bytes``,
+# at their defaults). A full mempool refuses an operation with CODE_MEMPOOL_FULL: not a
+# protocol rejection, and never in a block. Room kept for deadline-sensitive operations
+# (§10.6.3, §10.8 item 6.10) comes with forced inclusion (§13.4).
+MAX_MEMPOOL_TXS = 5000
+MAX_MEMPOOL_BYTES = 1024 * 1024 * 1024
+CODE_MEMPOOL_FULL = 3
+# CheckTx keeps its validation for FinalizeBlock to reuse only for operations up to this size.
+CACHE_MAX_OPERATION_BYTES = 1024 * 1024
 # Set to check the incremental app hash against a full one after every block (the tests do).
 CHECK_APP_HASH_ENV = "DGI_CHECK_APP_HASH"
 
@@ -363,7 +372,8 @@ class Application:
                 op = decode_operation(tx, self.network_id)
             except StructureError as e:
                 return Result(CODE_REJECTED, str(e))
-            return self._guarded(lambda: self.machine.check(op["operation"], op["payload"]))
+            keep = len(tx.encode("utf-8")) <= CACHE_MAX_OPERATION_BYTES
+            return self._guarded(lambda: self.machine.check(op["operation"], op["payload"], keep=keep))
 
     # -- proposals ------------------------------------------------------------------
     def prepare_proposal(self, txs: list[str], height: int, max_bytes: int | None = None) -> list[str]:
@@ -386,9 +396,7 @@ class Application:
         """Accept or reject a proposal on its structure alone (§10.3 item 3). Changes no state."""
         with self.lock:
             self._running()
-            height, app_hash, block_hash = self._committed
-            if block.chain_id != self.network_id or block.height != height + 1 or \
-                    block.last_block_hash != block_hash or block.last_app_hash != app_hash:
+            if self.parent_mismatch(block) is not None:
                 return False
             size = 0
             for tx in block.txs:
@@ -398,6 +406,18 @@ class Application:
                     return False
                 size += len(tx.encode("utf-8"))
             return size <= MAX_BLOCK_BYTES
+
+    def parent_mismatch(self, block: Block) -> str | None:
+        """Why ``block`` does not extend the committed chain, or None if it does: its chain id,
+        its height, and the block hash and app hash it names as its parent."""
+        height, app_hash, block_hash = self._committed
+        for name, have, want in (("chain id", block.chain_id, self.network_id),
+                                 ("height", block.height, height + 1),
+                                 ("last block hash", block.last_block_hash, block_hash),
+                                 ("last app hash", block.last_app_hash, app_hash)):
+            if have != want:
+                return f"block {block.height} has {name} {have!r}, not {want!r}"
+        return None
 
     # -- FinalizeBlock and Commit ------------------------------------------------------
     def finalize_block(self, block: Block) -> tuple[list[Result], str]:
@@ -411,6 +431,11 @@ class Application:
             first_entry = len(self.machine.entries)
 
             def run() -> tuple[list[Result], str]:
+                # A decided block that does not extend the committed chain is corruption or a bug,
+                # never a rejection: the node stops (§10.5).
+                mismatch = self.parent_mismatch(block)
+                if mismatch is not None:
+                    raise RuntimeError(f"FinalizeBlock: {mismatch}")
                 self.machine.begin_block(ctx)
                 results = []
                 for position, tx in enumerate(block.txs):
@@ -568,8 +593,10 @@ class SingleValidatorOrderer:
     """
 
     def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
-                 fault: Callable[[str], None] | None = None) -> None:
+                 fault: Callable[[str], None] | None = None, max_mempool_txs: int = MAX_MEMPOOL_TXS,
+                 max_mempool_bytes: int = MAX_MEMPOOL_BYTES) -> None:
         self.network_id, self.path, self.clock, self.fault = network_id, path, clock, fault
+        self.max_mempool_txs, self.max_mempool_bytes = max_mempool_txs, max_mempool_bytes
         engine_path = blocks_path = None
         if path is not None:
             engine_path = path.with_name(path.stem + ".engine.sqlite")
@@ -596,6 +623,10 @@ class SingleValidatorOrderer:
             return
         if engine_height == app_height + 1:  # stopped between deciding a block and committing it
             block = Block.from_dict(self.engine.get(engine_height))
+            mismatch = self.app.parent_mismatch(block)
+            if mismatch is not None:
+                raise RecoveryError(f"the engine's block does not extend the application's chain: {mismatch}; "
+                                    "it refuses to start (ADR 0007 §10.4 item 4)")
             self._execute(block)
             return
         where = "ahead of" if app_height > engine_height else f"{engine_height - app_height} blocks behind"
@@ -626,11 +657,20 @@ class SingleValidatorOrderer:
 
     # -- clients (§3.3) ------------------------------------------------------------------
     def submit(self, tx: str) -> Result:
-        """CheckTx, then into the mempool. A rejected operation is not kept (no block is made)."""
+        """CheckTx, then into the mempool. A rejected operation is not kept (no block is made).
+        A full mempool refuses a new operation before CheckTx, with CODE_MEMPOOL_FULL."""
+        if tx not in self.mempool and (
+                len(self.mempool) >= self.max_mempool_txs or
+                self.mempool_bytes() + len(tx.encode("utf-8")) > self.max_mempool_bytes):
+            return Result(CODE_MEMPOOL_FULL, f"mempool full ({len(self.mempool)} operations, "
+                                             f"{self.mempool_bytes()} bytes); submit again later")
         result = self.app.check_tx(tx)
         if result.applied and tx not in self.mempool:
             self.mempool.append(tx)
         return result
+
+    def mempool_bytes(self) -> int:
+        return sum(len(tx.encode("utf-8")) for tx in self.mempool)
 
     def make_block(self) -> tuple[Block, list[Result]]:
         """Make the next block from the mempool and run it to Commit."""
@@ -671,7 +711,7 @@ class SingleValidatorOrderer:
 
 
 __all__ = [
-    "APP_VERSION", "CODE_APPLIED", "CODE_DUPLICATE", "CODE_REJECTED", "DUPLICATE_MESSAGE", "MAX_BLOCK_BYTES",
+    "APP_VERSION", "CODE_APPLIED", "CODE_DUPLICATE", "CODE_MEMPOOL_FULL", "CODE_REJECTED", "DUPLICATE_MESSAGE", "MAX_BLOCK_BYTES",
     "MAX_OPERATION_BYTES", "Application", "Block", "BlockStore", "NodeStopped", "RecoveryError",
     "SingleValidatorOrderer", "StateHasher", "StructureError", "blocks_from_log", "decode_operation",
     "encode_operation",

@@ -15,9 +15,11 @@ from pathlib import Path
 import pytest
 
 from dgi import orderer as orderer_module
+from dgi import registry as registry_module
 from dgi.config import build_federation, load_config
 from dgi.keys import KeyPair
 from dgi.orderer import (
+    CODE_MEMPOOL_FULL,
     Application,
     Block,
     BlockStore,
@@ -426,3 +428,84 @@ def test_a_bad_phase1_log_is_left_as_it_was(run, tmp_path):
         LocalRegistry(fed.registry.network_id, path)
     assert not path.with_name("registry.blocks.sqlite").exists()
     assert path.read_text(encoding="utf-8") == "\n".join(lines) + "\n"
+
+
+# -- recovery checks the replayed block's parents (§10.4 items 3 and 4) -------------------------------
+
+@pytest.mark.parametrize("field, value", [("last_block_hash", "sha256:" + "3" * 64),
+                                          ("last_app_hash", "sha256:" + "4" * 64),
+                                          ("chain_id", "another-network")])
+def test_a_recovered_block_must_extend_the_committed_chain(run, txs, tmp_path, field, value):
+    """The engine is one block ahead, and its block is consistent with its own hash but names
+    another parent. Before the fix, it was applied; now the node refuses to start."""
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    node = SingleValidatorOrderer(net, path)
+    _feed(node, txs[:4])
+    honest = _next_block(node.app, [txs[4]])
+    forged = replace(honest, **{field: value})
+    assert Block.from_dict(forged.to_dict()) == forged  # internally consistent
+    node.engine.append([forged.to_dict()])
+    with pytest.raises(RecoveryError, match="does not extend the application's chain"):
+        SingleValidatorOrderer(net, path)
+
+
+def test_an_honest_recovered_block_is_still_replayed(run, txs, tmp_path):
+    net, path = run[0].registry.network_id, tmp_path / "registry.jsonl"
+    node = SingleValidatorOrderer(net, path)
+    _feed(node, txs[:4])
+    node.engine.append([_next_block(node.app, [txs[4]]).to_dict()])
+    assert SingleValidatorOrderer(net, path).app.info()[0] == 5
+
+
+@pytest.mark.parametrize("field, value", [("last_block_hash", "sha256:" + "3" * 64),
+                                          ("last_app_hash", "sha256:" + "4" * 64),
+                                          ("height", 9)])
+def test_finalize_block_refuses_a_block_that_does_not_extend_the_chain(run, txs, field, value):
+    app = _app(run[0].registry.network_id)
+    first = _next_block(app, [txs[0]])
+    app.finalize_block(first)
+    app.commit()
+    before = (app.info(), app.store.last_height(), len(app.machine.entries))
+    with pytest.raises(RuntimeError, match=f"FinalizeBlock: block .* has {field.replace('_', ' ')}"):
+        app.finalize_block(replace(_next_block(app, [txs[1]]), **{field: value}))
+    assert app.stopped  # corruption or a bug, not a rejection (§10.5)
+    assert (app.info(), app.store.last_height(), len(app.machine.entries)) == before
+
+
+# -- bounded CheckTx cache and mempool -------------------------------------------------------
+
+def test_the_check_cache_keeps_only_the_latest_checks(run, txs, monkeypatch):
+    monkeypatch.setattr(registry_module, "CHECK_CACHE_SIZE", 2)
+    app = _app(run[0].registry.network_id)
+    registrations = [txs[0], txs[2], txs[4]]
+    for tx in registrations:
+        assert app.check_tx(tx).applied
+    ids = [json.loads(tx)["op_id"] for tx in registrations]
+    assert list(app.machine._checked) == ids[1:]  # the oldest was dropped
+    block = _next_block(app, [registrations[0]])  # validated again, and applied
+    assert [r.code for r in app.finalize_block(block)[0]] == [CODE_APPLIED]
+
+
+def test_a_large_operation_is_not_kept_for_reuse(run, txs, monkeypatch):
+    monkeypatch.setattr(orderer_module, "CACHE_MAX_OPERATION_BYTES", len(txs[0]) - 1)
+    app = _app(run[0].registry.network_id)
+    assert app.check_tx(txs[0]).applied and app.machine._checked == {}
+    block = _next_block(app, [txs[0]])  # validated in FinalizeBlock instead
+    assert [r.code for r in app.finalize_block(block)[0]] == [CODE_APPLIED]
+
+
+@pytest.mark.parametrize("limit", ["count", "bytes"])
+def test_a_full_mempool_refuses_and_nothing_of_it_reaches_a_block(run, txs, limit):
+    net = run[0].registry.network_id
+    registrations = [txs[0], txs[2], txs[4]]
+    bounds = {"max_mempool_txs": 2} if limit == "count" else \
+        {"max_mempool_bytes": len(registrations[0]) + len(registrations[1])}
+    node = SingleValidatorOrderer(net, **bounds)
+    assert node.submit(registrations[0]).applied and node.submit(registrations[1]).applied
+    full = node.submit(registrations[2])
+    assert full.code == CODE_MEMPOOL_FULL and "mempool full" in full.log
+    assert node.submit(registrations[1]).applied  # already held: not refused
+    block, results = node.make_block()
+    assert list(block.txs) == registrations[:2] and all(r.applied for r in results)
+    assert all(code != CODE_MEMPOOL_FULL for code, _ in node.app.store.get(block.height)["results"])
+    assert node.submit(registrations[2]).applied  # room again

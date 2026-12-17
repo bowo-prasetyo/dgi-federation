@@ -267,6 +267,9 @@ CODE_REJECTED = 1  # a protocol rule refused it (a RegistryError)
 CODE_DUPLICATE = 2  # its op_id was already applied (§3.4: a duplicate is rejected, not an error)
 
 DUPLICATE_MESSAGE = "duplicate operation (replay)"
+# How many validations check() keeps for apply() to reuse. Dropping one is always safe:
+# the operation is then validated again when its block is executed.
+CHECK_CACHE_SIZE = 256
 
 
 @dataclass(frozen=True)
@@ -382,8 +385,11 @@ class StateMachine:
         self.entries.append(entry)
         return Result(CODE_APPLIED, entry=entry)
 
-    def check(self, operation: str, payload: Any) -> Result:
-        """Would the operation be applied first in the next block? Changes nothing (CheckTx)."""
+    def check(self, operation: str, payload: Any, *, keep: bool = True) -> Result:
+        """Would the operation be applied first in the next block? Changes nothing (CheckTx).
+
+        With ``keep``, the validation is kept for :meth:`apply` to reuse, among the last
+        ``CHECK_CACHE_SIZE``; the oldest is dropped first."""
         if self._block is not None:
             raise RuntimeError("check inside a block")
         op_id = operation_id(operation, payload)
@@ -393,7 +399,11 @@ class StateMachine:
             commit = self._handler(operation)(payload)
         except RegistryError as e:
             return Result(CODE_REJECTED, str(e))
-        self._checked[op_id] = ((self.state.height, self.state.head_hash), commit)
+        if keep:
+            self._checked.pop(op_id, None)
+            self._checked[op_id] = ((self.state.height, self.state.head_hash), commit)
+            while len(self._checked) > CHECK_CACHE_SIZE:
+                del self._checked[next(iter(self._checked))]
         return Result(CODE_APPLIED)
 
     def _exec_height(self) -> int:
