@@ -270,7 +270,7 @@ def test_process_proposal_checks_structure_not_validity(run, txs, monkeypatch):
     loose = json.dumps(op, sort_keys=True)  # not canonical: spaces after separators
     for bad in ("{not json", wrong_id, other_net, loose, json.dumps([1, 2])):
         assert not node.app.process_proposal(_next_block(node.app, [good, bad])), bad[:40]
-    monkeypatch.setattr(orderer_module, "MAX_BLOCK_BYTES", len(good) + len(txs[3]) - 1)
+    monkeypatch.setattr(node.app, "params", replace(node.app.params, max_block_bytes=len(good) + len(txs[3]) - 1))
     assert node.app.process_proposal(_next_block(node.app, [good]))
     assert not node.app.process_proposal(_next_block(node.app, [good, txs[3]]))
     assert node.app.prepare_proposal([good, txs[3]], 3) == [good]

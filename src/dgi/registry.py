@@ -34,6 +34,15 @@ single-validator orderer of :mod:`dgi.orderer`, puts operations in blocks and
 stores them. :class:`LocalRegistry` is what clients use: it submits an operation
 and waits for its block. The hash-chained log above is kept as a view of the
 applied operations (§3.5).
+
+Forced inclusion (§10.6) adds what the state machine knows about roles with a
+deadline: which are open (``RegistryState.open_grants``), the cap on them
+(``G_max``, refused with ``CODE_AT_CAP``), which role a deadline-sensitive
+operation is for (:meth:`StateMachine.role_of`), and the ``inclusionReports``
+operation, checked by the application and recorded in its block but not in the
+Phase 1 log. ``roleAssignment``, ``recordWithdrawal`` and ``assignCorroboration``
+may carry only their request (§11.2): the state machine works out the rest at
+the operation's position, and the Phase 1 log still shows the full payload.
 """
 
 from __future__ import annotations
@@ -46,6 +55,7 @@ from typing import Any
 
 from . import acceptance, calibration, records, schemas, selection
 from .canonical import content_hash, hash_value
+from .consensus import ConsensusParams, role_key
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
 from .tasks import Task
@@ -74,6 +84,11 @@ WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline")
 
 class RegistryError(ValueError):
     """An operation was rejected. The registry state is unchanged."""
+
+
+class CapError(RegistryError):
+    """A draw refused at the open-role cap (§10.6.3 item 11): rejected with ``CODE_AT_CAP``. The
+    same request may be submitted again once a role closes (§11.2 item 4)."""
 
 
 @dataclass
@@ -149,6 +164,9 @@ class RegistryState:
     withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
     calibration_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # set_id -> commit and reveal
     suppliers: dict[str, str] = field(default_factory=dict)  # supplier_id -> public key
+    # Grants of open roles (ADR 0007 §10.6.3 item 11): issued, neither used nor revoked.
+    # grant_id -> workflow_id. A grant past its expiry stays here and is not counted.
+    open_grants: dict[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +284,17 @@ CODE_APPLIED = 0
 CODE_REJECTED = 1  # a protocol rule refused it (a RegistryError)
 CODE_DUPLICATE = 2  # its op_id was already applied (§3.4: a duplicate is rejected, not an error)
 
+CODE_AT_CAP = 4  # a draw that would raise the roles with a deadline above G_max (§10.6.3 item 11)
+# (Code 3 is the orderer's "mempool full", which is never in a block.)
+
 DUPLICATE_MESSAGE = "duplicate operation (replay)"
+INCLUSION_REPORTS = "inclusionReports"
+# Operations that may carry only their request (§11.2), and the fields of the request.
+REQUEST_FIELDS = {
+    "roleAssignment": {"network_id", "workflow_id"},
+    "recordWithdrawal": {"body", "signature"},
+    "assignCorroboration": {"network_id", "workflow_id", "contents"},
+}
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
 # the operation is then validated again when its block is executed.
 CHECK_CACHE_SIZE = 256
@@ -305,6 +333,36 @@ def operation_id(operation: Any, payload: Any) -> str:
     return hash_value({"operation": operation, "payload": payload})
 
 
+def request_of(operation: Any, payload: Any) -> Any:
+    """The request an operation carries (§11.2 item 1): the payload itself, except for the three
+    operations whose effects the state machine works out, where it is the request's fields."""
+    fields_ = REQUEST_FIELDS.get(operation) if isinstance(operation, str) else None
+    if fields_ is None or not isinstance(payload, dict) or not fields_ <= set(payload):
+        return payload
+    return {k: payload[k] for k in fields_}
+
+
+def used_id(operation: Any, payload: Any) -> str:
+    """The id the duplicate check uses: the request's (§11.2 item 3). Two copies of one request
+    are one operation, whether they carry the request alone or the full payload."""
+    return operation_id(operation, request_of(operation, payload))
+
+
+def deadline_sensitive(operation: Any, payload: Any) -> bool:
+    """Is this, by its form, an operation for a role with a deadline (§10.6.3 item 1)? A checkpoint
+    under a grant, or a ``no_answer`` or ``withdrawn`` event. (``publishAnswer`` comes with the
+    reveal, build step 2.)"""
+    if not isinstance(payload, dict):
+        return False
+    if operation == "recordCheckpoint":
+        auth = payload.get("authorization")
+        return isinstance(auth, dict) and isinstance(auth.get("capability_grant_id"), str)
+    if operation == "recordWithdrawal":
+        body = payload.get("body")
+        return isinstance(body, dict) and body.get("reason") in ("no_answer", "withdrawn")
+    return False
+
+
 class StateMachine:
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -317,8 +375,9 @@ class StateMachine:
     state and assume the next block.
     """
 
-    def __init__(self, network_id: str) -> None:
+    def __init__(self, network_id: str, params: ConsensusParams | None = None) -> None:
         self.network_id = network_id
+        self.params = params or ConsensusParams()
         self.state = RegistryState()
         self.entries: list[dict[str, Any]] = []  # the applied operations, as the Phase 1 log (§3.5)
         self._block: BlockContext | None = None
@@ -327,16 +386,22 @@ class StateMachine:
         self.touched: dict[str, set[str]] = {"nodes": set(), "workflows": set(), "calibration_sets": set()}
         # Validations done by check(), by op_id, with the state they were done against.
         self._checked: dict[str, tuple[tuple[int, str], Any]] = {}
+        # The open block's inclusion reports (§10.6.6): None if it has none to carry, "" if the
+        # application found them valid, else why not.
+        self._reports: str | None = None
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
-    def begin_block(self, block: BlockContext) -> None:
+    def begin_block(self, block: BlockContext, reports: str | None = None) -> None:
+        """Open a block. ``reports`` is the application's verdict on the block's inclusion
+        reports, made against committed state before the block opens (§10.6.6 item 7): None if
+        the block carries none, "" if they pass, else the reason they fail."""
         if self._block is not None:
             raise RuntimeError(f"block {self._block.height} is still open")
         if block.network_id != self.network_id:
             raise RuntimeError(f"block for network {block.network_id!r}, not {self.network_id!r}")
         if block.height != self.state.height + 1:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
-        self._block, self._block_head = block, self.state.head_hash
+        self._block, self._block_head, self._reports = block, self.state.head_hash, reports
 
     def end_block(self) -> None:
         if self._block is None:
@@ -362,8 +427,10 @@ class StateMachine:
         """
         if self._block is None or context.block != self._block:
             raise RuntimeError("apply outside its block")
-        op_id = operation_id(operation, payload)
-        if op_id in self.state.op_ids:
+        if operation == INCLUSION_REPORTS:
+            return self._apply_reports(context)
+        op_id, used = operation_id(operation, payload), used_id(operation, payload)
+        if used in self.state.op_ids:
             return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
         checked = self._checked.pop(op_id, None)
         if checked is not None and checked[0] == (self.state.height, self.state.head_hash):
@@ -373,17 +440,33 @@ class StateMachine:
         else:
             try:
                 commit = self._handler(operation)(payload)  # validates fully, returns a state mutation
+            except CapError as e:
+                return Result(CODE_AT_CAP, str(e))
             except RegistryError as e:
                 return Result(CODE_REJECTED, str(e))
         commit()
         self._touch(operation, payload)
-        self.state.op_ids.add(op_id)
-        body = {"height": self._block.height, "network_id": self.network_id, "op_id": op_id,
-                "operation": operation, "payload": payload, "prev_hash": self.state.head_hash}
+        self.state.op_ids.add(used)
+        # The Phase 1 entry carries the full payload, and its op_id is that payload's, as in Phase 1
+        # (§11.2 item 5). A request-only operation gets its full payload from the handler.
+        full = getattr(commit, "full", payload)
+        body = {"height": self._block.height, "network_id": self.network_id, "op_id": operation_id(operation, full),
+                "operation": operation, "payload": full, "prev_hash": self.state.head_hash}
         entry = {"entry": body, "entry_hash": hash_value(body)}
         self.state.head_hash = entry["entry_hash"]
         self.entries.append(entry)
         return Result(CODE_APPLIED, entry=entry)
+
+    def _apply_reports(self, context: Context) -> Result:
+        """``inclusionReports`` (§10.6.3 item 7): first in a block that carries them, and valid by the
+        application's check. Applied, it changes no state, and it is not in the Phase 1 log; the
+        block keeps it. A failed check rejects it and forces nothing (§10.6.6 item 7)."""
+        if self._reports is None or context.position != 0:
+            return Result(CODE_REJECTED, "inclusion reports come first, in a block with vote extensions after "
+                                         "the first height (ADR 0007 §10.6.3 items 3 and 10)")
+        if self._reports:
+            return Result(CODE_REJECTED, self._reports)
+        return Result(CODE_APPLIED)
 
     def check(self, operation: str, payload: Any, *, keep: bool = True) -> Result:
         """Would the operation be applied first in the next block? Changes nothing (CheckTx).
@@ -392,11 +475,15 @@ class StateMachine:
         ``CHECK_CACHE_SIZE``; the oldest is dropped first."""
         if self._block is not None:
             raise RuntimeError("check inside a block")
+        if operation == INCLUSION_REPORTS:
+            return Result(CODE_REJECTED, "inclusion reports are made by the proposer, not submitted")
         op_id = operation_id(operation, payload)
-        if op_id in self.state.op_ids:
+        if used_id(operation, payload) in self.state.op_ids:
             return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
         try:
             commit = self._handler(operation)(payload)
+        except CapError as e:
+            return Result(CODE_AT_CAP, str(e))
         except RegistryError as e:
             return Result(CODE_REJECTED, str(e))
         if keep:
@@ -453,6 +540,57 @@ class StateMachine:
             revealed = self.state.calibration_sets[sid]["revealed"]
             if revealed:
                 self.touched["workflows"].update(revealed["workflows"])
+
+    # -- roles with a deadline (ADR 0007 §10.6.3) ---------------------------------
+    def open_role_count(self) -> int:
+        """Roles open at the executing height: grants neither used, revoked nor expired (item 11)."""
+        height, wfs = self._exec_height(), self.state.workflows
+        return sum(1 for gid, wid in self.state.open_grants.items()
+                   if wfs[wid].grants[gid]["constraints"]["expires_at"] >= height)
+
+    def _check_cap(self, new_roles: int) -> None:
+        if new_roles and self.open_role_count() + new_roles > self.params.g_max:
+            raise CapError(f"{self.open_role_count()} roles are open, and this draw opens {new_roles}: above the cap "
+                           f"G_max = {self.params.g_max}; submit it again once roles close (ADR 0007 §10.6.3 item 11)")
+
+    def role_of(self, operation: Any, payload: Any) -> tuple[bytes, int] | None:
+        """The role key and deadline of the open role a deadline-sensitive operation is for, by
+        the grant it names (a checkpoint) or the active grant for its workflow, role and node (a
+        withdrawal), in current state; None if it is not deadline-sensitive or its role is not open."""
+        if not deadline_sensitive(operation, payload):
+            return None
+        if operation == "recordCheckpoint":
+            gid = payload["authorization"]["capability_grant_id"]
+            wid = self.state.open_grants.get(gid)
+            wf_ref = payload.get("workflow")
+            if wid is None or not isinstance(wf_ref, dict) or wf_ref.get("workflow_id") != wid:
+                return None
+            wf = self.state.workflows[wid]
+        else:
+            body = payload["body"]
+            wf = self.state.workflows.get(body.get("workflow_id")) if isinstance(body.get("workflow_id"), str) else None
+            if wf is None or not isinstance(body.get("role"), str) or not isinstance(body.get("node_id"), str):
+                return None
+            gid = self.active_grant(wf, body["role"], body["node_id"])
+            if gid is None or gid not in self.state.open_grants:
+                return None
+        grant = wf.grants[gid]
+        deadline = self.role_deadline(wf, grant["capability"]["scope"]["role"], grant["subject"]["node_id"])
+        return role_key(gid), deadline
+
+    def roles_with_deadline(self, height: int) -> dict[bytes, int]:
+        """Role key -> deadline, for the open roles whose deadline is at or after ``height``: the
+        roles an operation can still be forced for in the block at ``height`` (§10.6.3 item 14)."""
+        roles = {}
+        for gid, wid in self.state.open_grants.items():
+            wf = self.state.workflows[wid]
+            grant = wf.grants[gid]
+            if grant["constraints"]["expires_at"] < height:
+                continue
+            deadline = self.role_deadline(wf, grant["capability"]["scope"]["role"], grant["subject"]["node_id"])
+            if deadline is not None and deadline >= height:
+                roles[role_key(gid)] = deadline
+        return roles
 
     # -- public queries ------------------------------------------------------
     @property
@@ -730,9 +868,13 @@ class StateMachine:
             raise RegistryError("every participant must sign exactly once, and only participants may sign")
         if set(cp["signer_sequences"]) != set(signers):
             raise RegistryError("signer_sequences must cover exactly the signers")
-        for signer, seq in cp["signer_sequences"].items():
-            if seq <= self.state.signer_sequences.get(signer, 0):
-                raise RegistryError(f"stale signer sequence for {signer} (replay)")
+        # A checkpoint for a role is deadline-sensitive and its sequence is neither checked nor
+        # advanced (§10.6.3 item 13): its grant can be used once, and that is its replay protection.
+        role_checkpoint = wf_state is not None
+        if not role_checkpoint:
+            for signer, seq in cp["signer_sequences"].items():
+                if seq <= self.state.signer_sequences.get(signer, 0):
+                    raise RegistryError(f"stale signer sequence for {signer} (replay)")
 
         body = checkpoint_signing_body(cp)
         for s in cp["signatures"]:
@@ -741,10 +883,12 @@ class StateMachine:
 
         def commit() -> None:
             self.state.checkpoints[cp_id] = cp
-            self.state.signer_sequences.update(cp["signer_sequences"])
-            if wf_state is not None:
+            if role_checkpoint:
                 wf_state.grant_status[grant_id] = "used"
+                self.state.open_grants.pop(grant_id, None)
                 wf_state.contributed[cp["participants"][0]["role"]] = self._exec_height()
+            else:
+                self.state.signer_sequences.update(cp["signer_sequences"])
 
         return commit
 
@@ -1053,12 +1197,20 @@ class StateMachine:
         return commit
 
     def _validate_role_assignment(self, payload: dict[str, Any]):
+        if not isinstance(payload, dict):
+            raise RegistryError("malformed role assignment")
+        request = set(payload) == REQUEST_FIELDS["roleAssignment"]
+        if request and payload["network_id"] != self.network_id:
+            raise RegistryError("role assignment for a different network")
         wf = self.workflow(str(payload.get("workflow_id", "")))
         if wf.assignment is not None:
             raise RegistryError(f"workflow {wf.workflow_id} already has a role assignment")
-        if payload != self.prepare_role_assignment(wf.workflow_id):
+        full = self.prepare_role_assignment(wf.workflow_id)
+        if not request and payload != full:
             raise RegistryError("role assignment does not match the draw recomputed from the ledger")
-        self._validate_grants(payload["grants"])
+        self._validate_grants(full["grants"])
+        self._check_cap(len(full["grants"]))
+        payload = full
 
         def commit() -> None:
             wf.assignment = payload
@@ -1067,6 +1219,7 @@ class StateMachine:
             wf.weakened = list(payload["weakened"])
             self._commit_grants(wf, payload["grants"])
 
+        commit.full = payload  # type: ignore[attr-defined]
         return commit
 
     def _validate_grants(self, grants: list[dict[str, Any]]) -> None:
@@ -1080,6 +1233,7 @@ class StateMachine:
         for g in grants:
             wf.grants[g["grant_id"]] = g
             wf.grant_status[g["grant_id"]] = "active"
+            self.state.open_grants[g["grant_id"]] = wf.workflow_id
             records.apply_assigned(self.state.records, node_id=g["subject"]["node_id"])
         self.state.issuer_sequence += len(grants)
 
@@ -1096,8 +1250,9 @@ class StateMachine:
                     None)
 
     def _validate_corroboration(self, payload: dict[str, Any]):
-        if not isinstance(payload, dict) or set(payload) != {"network_id", "workflow_id", "contents", "result",
-                                                             "grants"}:
+        request = isinstance(payload, dict) and set(payload) == REQUEST_FIELDS["assignCorroboration"]
+        if not isinstance(payload, dict) or not request and set(payload) != {"network_id", "workflow_id", "contents",
+                                                                            "result", "grants"}:
             raise RegistryError("malformed corroboration assignment")
         if payload["network_id"] != self.network_id:
             raise RegistryError("corroboration assignment for a different network")
@@ -1112,16 +1267,22 @@ class StateMachine:
             raise RegistryError("the workflow already has its synthesis")
         if not {"hypothesis", "derivation", "review"} <= set(wf.contributed):
             raise RegistryError("a third solver is drawn only after the hypothesis, derivation and review are recorded")
+        if not isinstance(payload["contents"], dict):
+            raise RegistryError("malformed corroboration assignment")
         self._check_agreed(wf, payload["contents"])
-        if payload != self.prepare_corroboration(wf.workflow_id, payload["contents"]):
+        full = self.prepare_corroboration(wf.workflow_id, payload["contents"])
+        if not request and payload != full:
             raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
-        self._validate_grants(payload["grants"])
+        self._validate_grants(full["grants"])
+        self._check_cap(len(full["grants"]))
+        payload = full
 
         def commit() -> None:
             wf.corroboration = payload["result"]
             wf.current += [dict(a) for a in payload["result"]["assignments"]]
             self._commit_grants(wf, payload["grants"])
 
+        commit.full = payload  # type: ignore[attr-defined]
         return commit
 
     def _check_substance(self, wf: WorkflowState, payload: dict[str, Any]) -> None:
@@ -1224,7 +1385,8 @@ class StateMachine:
                                 "solver is drawn")
 
     def _validate_withdrawal(self, payload: dict[str, Any]):
-        if set(payload) != {"body", "signature", "result", "grants"}:
+        request = isinstance(payload, dict) and set(payload) == REQUEST_FIELDS["recordWithdrawal"]
+        if not isinstance(payload, dict) or not request and set(payload) != {"body", "signature", "result", "grants"}:
             raise RegistryError("malformed withdrawal")
         body = payload["body"]
         keys = {"network_id", "node_id", "reason", "role", "signer_id", "signer_kind", "workflow_id"}
@@ -1258,13 +1420,16 @@ class StateMachine:
                 else self.state.nodes[body["node_id"]].public_key
             if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
                 raise RegistryError("invalid withdrawal signature")
-        if payload != self.prepare_withdrawal({"body": body, "signature": payload["signature"]}):
+        full = self.prepare_withdrawal({"body": body, "signature": payload["signature"]})
+        if not request and payload != full:
             raise RegistryError("withdrawal replacement does not match the one recomputed from the ledger")
-        self._validate_grants(payload["grants"])
+        self._validate_grants(full["grants"])
+        payload = full  # a replacement closes a role as it opens one: never refused at the cap
 
         def commit() -> None:
             result = payload["result"]
             wf.grant_status[grant_id] = "revoked"
+            self.state.open_grants.pop(grant_id, None)
             wf.withdrawn_operators.add(operator)
             wf.withdrawals.append({"role": body["role"], "node_id": body["node_id"], "operator_id": operator,
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
@@ -1289,6 +1454,7 @@ class StateMachine:
                 wf.outcome = "assigned_weaker"
             self._commit_grants(wf, payload["grants"])
 
+        commit.full = payload  # type: ignore[attr-defined]
         return commit
 
     def _validate_synthesis(self, payload: dict[str, Any]):
@@ -1376,8 +1542,9 @@ def _check_requirements(req: Any) -> None:
             raise RegistryError("requirements.acceptance names the default policy; leave it out instead")
     # ADR 0004: both are left out at their defaults.
     if "deadline" in req and (not isinstance(req["deadline"], int) or isinstance(req["deadline"], bool)
-                              or not 1 <= req["deadline"] <= GRANT_TTL):
-        raise RegistryError(f"requirements.deadline must be an integer from 1 to {GRANT_TTL} ledger heights")
+                              or not selection.MIN_DEADLINE <= req["deadline"] <= GRANT_TTL):
+        raise RegistryError(f"requirements.deadline must be an integer from {selection.MIN_DEADLINE} to {GRANT_TTL} "
+                            "ledger heights (ADR 0007 §10.6.3 item 9)")
     lv = req.get("liveness")
     if lv is not None and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in lv.values())

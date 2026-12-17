@@ -1,6 +1,6 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
@@ -910,7 +910,7 @@ These join the CometBFT step of §9's build order, except item 2, which joins st
 
 ## 13. Build record: step 1, part 1 (the single-validator orderer)
 
-- **Status:** built on the branch for review, 2026-12-17. It is the first part of build step 1 (§9's build order). Part 2 follows (§13.4). §9 asks for each step in its own pull request; whether step 1 comes in two is the owner's decision.
+- **Status:** built and merged, 2026-12-17. It is the first part of build step 1 (§9's build order). Part 2 follows (§13.4). §9 asks for each step in its own pull request; whether step 1 comes in two is the owner's decision.
 
 ### 13.1 What is built
 
@@ -952,9 +952,78 @@ These join the CometBFT step of §9's build order, except item 2, which joins st
 
 ### 13.4 Part 2
 
-Still to build for step 1, with their checks:
+Built in part 2 (§14), with their checks:
 - forced inclusion on the simulated network of four validators (§10.6, §10.8 item 6), with `inclusionReports`, the cap `G_max` and the ordering of §10.6.3 item 12;
 - deadline-sensitive operations without a signer sequence (§10.6.3 item 13);
 - operations that carry only the request (§11.2), and §11.7 items 1 to 4;
 - the bound on extensions (§12.2 item 2, §12.3 item 2);
 - room in the mempool kept for one pending deadline-sensitive operation per role with a deadline, so a flood of other operations cannot keep an honest checkpoint out (§10.8 item 6.10, "a full mempool").
+
+
+## 14. Build record: step 1, part 2 (forced inclusion)
+
+- **Status:** built on the branch for review, 2026-12-17. It is the second part of build step 1 (§9's build order), after part 1 (§13). It builds what §13.4 lists, and runs every check of §10.8 item 6 that does not need CometBFT or build step 2 (§14.4).
+
+### 14.1 What is built
+
+1. **Consensus parameters** (`src/dgi/consensus.py`). A genesis file holds the chain id, the validator set (Ed25519 keys and voting power) and the parameters: the block size limit (21 MiB), the largest deadline-sensitive operation (16 KiB), `G_max` (1,000), `E_max` (1,000,000 bytes), and whether vote extensions are on. A genesis file that breaks a rule is refused: `G_max` above (`E_max` − 32) / 64 (§12.2 item 2), `E_max` above 1,000,000, or the invariant of §10.6.3 item 6. The single-validator orderer's genesis has one validator and vote extensions off (§10.6.3 item 10).
+2. **The extension** (§10.6.3 item 2, Amendment 3 item 1). `ExtendVote` returns the 32-byte hash of the block being precommitted, then one 64-byte entry per role with a deadline (the role key, the SHA-256 of the grant id, and the operation id): for each role, the lowest operation id among the deadline-sensitive operations held in the mempool that pass `CheckTx` against committed state, ordered by the role's deadline and then the role key. `VerifyVoteExtension` refuses an extension that is malformed or names another block. The extension signature is over CometBFT's `CanonicalVoteExtension` sign bytes, encoded by hand.
+3. **`inclusionReports`** (§10.6.3 items 3, 4, 7 and 12, §10.6.6). With vote extensions on, every block after the first starts with it: the height, the commit round and the votes, each with its validator's address, its extension and its extension signature. `ProcessProposal` checks each vote (the commit round, the extension naming the block recorded for h, a validator of the set once, the signature, the form), that the votes carry more than two thirds of the power, and that the forced operations come next, in order, each for the role it was forced under. A candidate is reported by more than a third of the power; per role, only the lowest operation id is forced, and only for a role still open with its deadline at or after the block's height. `FinalizeBlock` makes the same checks against committed state before the block opens; if they fail, the reports are rejected and force nothing. Applied, the reports change no state and are not in the Phase 1 log; the block keeps them.
+4. **Roles with a deadline in the state machine.** The state records the grants of open roles (`open_grants`: issued, neither used nor revoked; one past its expiry is not counted). `role_of` gives the role key and deadline of the open role a deadline-sensitive operation is for: the grant a checkpoint names, or the active grant for a withdrawal's workflow, role and node. A deadline-sensitive operation is, by its form, a checkpoint under a grant, or a `no_answer` or `withdrawn` event (`publishAnswer` comes with build step 2).
+5. **The cap** (§10.6.3 item 11). A `roleAssignment` or `assignCorroboration` that would raise the open roles above `G_max` is rejected with its own code, 4 (`CODE_AT_CAP`). A replacement is never refused.
+6. **Requests** (§11.2). `roleAssignment`, `recordWithdrawal` and `assignCorroboration` may carry their request alone (`network_id` and `workflow_id`; `body` and `signature`; `network_id`, `workflow_id` and `contents`). The state machine works out the effects at the operation's position, and the Phase 1 log writes the full payload. A full payload is still accepted if it matches what the state machine works out. The duplicate check uses the request's id, so two copies of one request are one operation in either form; a rejected request's id is not used (§11.2 item 4).
+7. **Signer sequences** (§10.6.3 item 13). A checkpoint for a role is neither checked against nor advances its signer's sequence. Every other checkpoint keeps them.
+8. **The minimum deadline** (§10.6.3 item 9). A workflow's `deadline` below 3 blocks is refused at registration, and so is a config that sets one.
+9. **Room kept in the mempool** (§10.8 item 6.10). The first deadline-sensitive operation held for each open role takes room outside the mempool's bounds (§13.2 item 6), so a flood of other operations, or of further operations for one role, cannot keep it out. The kept room is bounded by `G_max` operations of at most 16 KiB.
+10. **The simulated network** (`src/dgi/simnet.py`, §10.8 item 6). Validators of given power, each with its own application, mempool and key, in process. Each height runs rounds: the round's proposer proposes, every validator runs `ProcessProposal`, and the proposal is committed if more than two thirds of the power accept it. The validators that accepted it precommit with their extensions, every validator runs `FinalizeBlock` and `Commit`, and every validator keeps the votes of the commit round as the extended commit, durable across a restart; the mempool is not. The commit round of the last height comes from the network, not the proposer. Byzantine validators are hooks that change their proposals or their extensions. Mempool gossip runs only when a test calls it.
+
+### 14.2 Choices the design left open
+
+1. **The extension's size in the invariant.** Amendment 3 counts each extension at `E_max` at most. An honest extension has at most `G_max` entries, as there are never more roles with a deadline, so a longer one is malformed and refused; the invariant counts each vote at 32 + 64 × `G_max` bytes, base64-encoded, plus 512 bytes. With the parameters above it holds for up to 65 validators; counting `E_max` it would hold for 4. Checkpoints in the mock runs are about 1.5 KB; a checkpoint carries hashes, not answers.
+2. **Forced for a role whose deadline is at or after the block's height.** §10.6.3 item 14 says "above the block's height". A checkpoint at its deadline's height is still on time (late is after it, `_check_grant`), so a role whose deadline is the block's height is forced too. The extension made at h reads committed state at h − 1, so the rule is applied when forcing, at h + 1, against committed state at h.
+3. **Two ids for one request in the log** (§11.2 items 3 and 5). The operation id of a request-only operation is the request's: the block, the duplicate check and the reports use it. The Phase 1 entry carries the full payload, and its `op_id` is the full payload's, as in Phase 1, so that the log stays identical (§9 item 1). The entry is a view; nothing reads its `op_id` but the log's own checks.
+4. **The Phase 1 interface submits full payloads.** `LocalRegistry` passes on what its callers give it, and the runner gives full payloads, which the state machine accepts when they match. The tests of the simulated network and of §11.7 submit requests.
+5. **A role checkpoint still carries `signer_sequences`.** It is part of the Phase 1 checkpoint format; it is not used (item 7 of §14.1). Removing the field would change every checkpoint, and so the logs of §9 item 1.
+6. **When a workflow ends, its other roles stay open.** A workflow drawn `insufficient`, or whose last replacement found no node, keeps its other grants active, and by §10.6.3 item 11's definition those roles are open and count toward `G_max` until they contribute, are withdrawn or expire (10,000 heights). That is a question for the owner: whether the end of a workflow should close its roles. A grant past its expiry is not counted, but it stays in the record of open grants, which is hashed in full at every block; the same answer would say when to drop it.
+7. **Gossip.** A forced operation's contents must reach the proposer. In the simulated network they reach it only if it was sent them or a test runs gossip; when the reports are split (§10.8 item 6.11), no proposer may hold every forced operation, and the chain makes no block until gossip has run. CometBFT gossips mempools, best effort; the guarantee of §10.6.4 already rests on the operation reaching every honest validator.
+8. **The app hash changes.** The state now records open grants, and its set of used ids holds request ids. The stores written by part 1 (§13.1 item 4) do not replay under part 2; a Phase 1 log still imports.
+
+### 14.3 Checks
+
+On the simulated network of four validators with equal power, validator 0 Byzantine where a test has one (`tests/test_forced_inclusion.py`), and on the single-validator application with several operations per block (`tests/test_requests.py`).
+
+| Check | Test or run | Result |
+|---|---|---|
+| §10.8 item 6.1 | `test_a_censoring_proposer_is_rejected_and_the_checkpoint_is_applied_before_its_deadline` | passes |
+| §10.8 item 6.2 | `test_dropped_extensions_carrying_two_thirds_or_less_are_rejected` | passes |
+| §10.8 item 6.3, and 6.8's duplicates and validator outside the set | `test_forged_misattributed_and_duplicate_votes_are_rejected` | passes |
+| §10.8 item 6.4 | `test_a_minority_cannot_force` | passes |
+| §10.8 items 6.5 and 6.13, reordering | `test_every_forced_operation_is_included_first_and_in_order`: either forced checkpoint left out, both, or in the other order, each rejected; both applied | passes |
+| §10.8 item 6.6 | `test_a_deadline_below_three_blocks_is_refused_at_registration` | passes |
+| §10.8 item 6.7 | `test_one_validator_carries_no_inclusion_reports`, and §9 item 1 below | passes |
+| §10.8 item 6.8 | `test_the_round_attack_is_rejected`, `test_votes_from_another_height_chain_or_round_are_rejected`, `test_an_extension_that_names_another_block_is_rejected`, `test_the_honest_proposal_with_the_commit_rounds_votes_is_accepted` | passes |
+| §10.8 item 6.10 | `test_a_flood_within_one_role_does_not_crowd_out_another_role` (1,000 checkpoints), `test_a_full_mempool_keeps_room_for_a_checkpoint_per_open_role`, `test_at_the_cap_new_draws_are_refused_and_replacements_applied` (after a `no_answer` and after a missed deadline), `test_honest_validators_holding_the_same_operations_report_the_same`, `test_the_genesis_invariant_and_the_extension_bound`, `test_an_oversized_deadline_sensitive_operation_is_refused_and_its_proposal_rejected` | passes |
+| §10.8 item 6.11 | `test_split_support_forces_only_the_lower_operation_id`, `test_capacity_under_splits`, `test_a_byzantine_report_does_not_split_an_honest_role`, `test_a_forced_operation_for_another_role_key_is_rejected` | passes |
+| §10.8 item 6.13 | `test_pre_emption_by_a_later_signed_operation_does_not_make_a_forced_checkpoint_stale`, `test_a_forced_operation_placed_late_is_rejected_and_others_may_follow_it`; every forced operation in these tests is checked *applied* | passes |
+| §10.8 item 6.14 | `test_every_validator_restarts_between_two_heights_and_the_next_block_still_forces` (the client sends the operation again, as mempools are not kept), `test_only_one_validator_holds_the_extended_commit` (rounds with the other proposers make no proposal; the validators without it still vote) | passes |
+| §11.7 item 1 | `test_requests_are_applied_at_any_position_with_the_effects_they_have_alone`, all six orders; `test_full_payloads_prepared_against_committed_state_conflict_in_one_block` shows the conflict the requests remove | passes |
+| §11.7 item 2 | `test_a_request_refused_at_the_cap_is_applied_later_with_the_same_id` | passes |
+| §11.7 item 3 | `test_two_forced_withdrawals_in_one_block_are_both_applied` | passes |
+| §11.7 item 4 | `test_a_proposer_without_a_forced_operation_is_rejected_and_a_later_round_includes_it` | passes |
+| §12.3 item 1 | `test_an_extension_that_names_another_block_is_rejected` | passes |
+| §12.3 item 2 | `test_the_genesis_invariant_and_the_extension_bound`, `test_extend_vote_never_returns_more_than_e_max_at_g_max_roles` | passes |
+| Sign bytes | `test_sign_bytes_match_cometbfts_protobuf_encoding`: the hand encoding against the spike's classes generated from CometBFT v0.40.1 | passes |
+| §9 item 1: the suite | `python -m pytest -q`, every block checking its app hash | passes: 917 tests, 33 of them new (884 on `main`), in 6 min 3 s |
+| §9 item 1: lint | `ruff check src` | 50 findings, as on `main` |
+| §9 item 1: CI's mock runs | every output of `ci.yml`'s mock steps, on this branch and on `main`, the source hash pinned | all 33 output files byte for byte identical. The SQLite stores beside the two persisted logs hold the same blocks, operations and results; their app hashes differ, and so the block hashes that name them (§14.2 item 8) |
+| §9 item 1: the real replays | math-confirm3 and nocheck-targeted, through `replay.yml` | **to run** (the owner dispatches them) |
+
+### 14.4 Not built here
+
+- **§10.8 item 6.8, the wrong validator set across an update.** No operation changes the validator set yet: it is fixed in the genesis file, and a vote from a validator outside it is refused (tested). The H + 2 lag comes with the first operation that updates the set.
+- **§10.8 item 6.8, a broken precommit.** Dropped with §10.6.6 items 4.2 and 4.4 (Amendment 3 item 1): ABCI passes no precommit signature.
+- **§10.8 item 6.9, sign-byte test vectors** from a real node: the CometBFT step. Here the encoding is checked against the spike's generated protobuf classes.
+- **§10.8 item 6.10, "a later change of parameters".** No operation changes them. `check_params` is the check such an operation must call.
+- **§10.8 item 6.12, answer-pending roles.** `publishAnswer` and the reveal are build step 2.
+- **§12.3 items 3 and 4**, and the CometBFT repetitions of §10.8: the CometBFT step.
+

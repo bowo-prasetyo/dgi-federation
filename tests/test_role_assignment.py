@@ -159,8 +159,11 @@ def test_assignment_can_be_recomputed_and_tampering_is_rejected(pool_config, mat
     with pytest.raises(RegistryError, match="does not match the draw"):
         reg.record_role_assignment(forged)
     reg.record_role_assignment(honest)
-    with pytest.raises(RegistryError, match="already has a role assignment"):
+    # The same request again is the same operation (ADR 0007 §11.2 item 3): a duplicate.
+    with pytest.raises(RegistryError, match="duplicate operation"):
         reg.record_role_assignment(reg.prepare_role_assignment("wf-manual"))
+    with pytest.raises(RegistryError, match="already has a role assignment"):
+        reg.machine._validate_role_assignment({"network_id": reg.network_id, "workflow_id": "wf-manual"})
 
 
 def test_beacon_must_follow_the_standin_rule(fed):

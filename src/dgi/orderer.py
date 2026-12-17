@@ -34,6 +34,13 @@ a block is made when an operation is submitted, and the runner advances heights
 with beacon rounds, as in Phase 1. With one operation per block this reproduces
 Phase 1 exactly (§4 item 4, §9 item 1). In *clock mode*, empty blocks advance
 time (§4 item 3).
+
+**Forced inclusion** (§10.6). With vote extensions on in the genesis file, the
+application also answers ``ExtendVote`` and ``VerifyVoteExtension``; the
+proposer's block starts with ``inclusionReports`` and the operations they force,
+and ``ProcessProposal`` and ``FinalizeBlock`` check both. The single-validator
+orderer runs with them off (§10.6.3 item 10); the simulated network of
+:mod:`dgi.simnet` runs with them on.
 """
 
 from __future__ import annotations
@@ -49,31 +56,43 @@ from pathlib import Path
 from typing import Any
 
 from .canonical import canonical_bytes, hash_value
+from .consensus import (
+    MAX_BLOCK_BYTES,
+    Genesis,
+    ReportsError,
+    candidates,
+    decode_extension,
+    encode_extension,
+    verify_reports,
+)
 from .registry import (
     CODE_APPLIED,
+    CODE_AT_CAP,
     CODE_DUPLICATE,
     CODE_REJECTED,
     DUPLICATE_MESSAGE,
     GENESIS_HASH,
+    INCLUSION_REPORTS,
     BlockContext,
     Context,
     RegistryError,
     Result,
     StateMachine,
+    deadline_sensitive,
     operation_id,
 )
 
 APP_VERSION = 1
-# Size limits that ProcessProposal checks (§10.3 item 3). The CometBFT step sets the genesis
-# consensus parameters to match. Phase 1 operations are far below them (the largest, a
-# sealed calibration reveal, carries its whole task set).
-MAX_BLOCK_BYTES = 21 * 1024 * 1024
+# Size limits that ProcessProposal checks (§10.3 item 3). The block size limit and the largest
+# deadline-sensitive operation are genesis parameters (dgi.consensus); the CometBFT step sets
+# CometBFT's own to match. Phase 1 operations are far below them (the largest, a sealed
+# calibration reveal, carries its whole task set).
 MAX_OPERATION_BYTES = MAX_BLOCK_BYTES
 OPERATION_KEYS = {"network_id", "op_id", "operation", "payload"}
 # The mempool's bounds, as CometBFT's own (``mempool.size`` and ``mempool.max_txs_bytes``,
 # at their defaults). A full mempool refuses an operation with CODE_MEMPOOL_FULL: not a
-# protocol rejection, and never in a block. Room kept for deadline-sensitive operations
-# (§10.6.3, §10.8 item 6.10) comes with forced inclusion (§13.4).
+# protocol rejection, and never in a block. Besides them, room is kept for one deadline-sensitive
+# operation per open role (see Mempool).
 MAX_MEMPOOL_TXS = 5000
 MAX_MEMPOOL_BYTES = 1024 * 1024 * 1024
 CODE_MEMPOOL_FULL = 3
@@ -332,9 +351,13 @@ class Application:
     """The registry as an ABCI++ application (§10.3), called in process."""
 
     def __init__(self, network_id: str, store: BlockStore, view_path: Path | None,
-                 fault: Callable[[str], None] | None = None) -> None:
+                 fault: Callable[[str], None] | None = None, genesis: Genesis | None = None) -> None:
         self.network_id = network_id
-        self.machine = StateMachine(network_id)
+        self.genesis = genesis or Genesis(network_id)
+        if self.genesis.chain_id != network_id:
+            raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
+        self.params = self.genesis.params
+        self.machine = StateMachine(network_id, self.params)
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -370,21 +393,133 @@ class Application:
             self._running()
             try:
                 op = decode_operation(tx, self.network_id)
+                self._check_size(tx, op)
             except StructureError as e:
                 return Result(CODE_REJECTED, str(e))
             keep = len(tx.encode("utf-8")) <= CACHE_MAX_OPERATION_BYTES
             return self._guarded(lambda: self.machine.check(op["operation"], op["payload"], keep=keep))
 
-    # -- proposals ------------------------------------------------------------------
-    def prepare_proposal(self, txs: list[str], height: int, max_bytes: int | None = None) -> list[str]:
-        """The proposer's block: the mempool in arrival order, within the size limit. Changes no state.
-
-        Inclusion reports and forced operations (§10.6) come first once they are built; with one
-        validator there are none (§10.8 item 6.7)."""
+    def role_key(self, tx: str) -> bytes | None:
+        """The key of the open role a deadline-sensitive operation is for, in committed state."""
         with self.lock:
             self._running()
-            chosen, size, limit = [], 0, MAX_BLOCK_BYTES if max_bytes is None else max_bytes
+            try:
+                op = decode_operation(tx, self.network_id)
+            except StructureError:
+                return None
+            role = self.machine.role_of(op["operation"], op["payload"])
+            return None if role is None else role[0]
+
+    def _check_size(self, tx: str, op: dict[str, Any]) -> None:
+        if deadline_sensitive(op["operation"], op["payload"]) and \
+                len(tx.encode("utf-8")) > self.params.max_deadline_operation_bytes:
+            raise StructureError(f"a deadline-sensitive operation is at most {self.params.max_deadline_operation_bytes}"
+                                 " bytes (ADR 0007 §10.6.3 item 1)")
+
+    # -- vote extensions (§10.6.3 item 2, Amendment 3 item 1) ----------------------------
+    def extensions_at(self, height: int) -> bool:
+        """Does the block at ``height`` carry inclusion reports? Not at the first height: there is
+        no extended commit before it (§10.6.6, Details)."""
+        return self.params.vote_extensions and height >= 2
+
+    def extend_vote(self, block_hash: str, txs: list[str]) -> bytes:
+        """The extension for a precommit on ``block_hash``: every reportable operation held, one per
+        role, the lowest op_id that passes CheckTx against committed state, ordered by the role's
+        deadline and then its key."""
+        with self.lock:
+            self._running()
+            by_role: dict[bytes, list[tuple[str, dict[str, Any]]]] = {}
+            deadlines: dict[bytes, int] = {}
             for tx in txs:
+                try:
+                    op = decode_operation(tx, self.network_id)
+                    self._check_size(tx, op)
+                except StructureError:
+                    continue
+                role = self.machine.role_of(op["operation"], op["payload"])
+                if role is not None:
+                    by_role.setdefault(role[0], []).append((op["op_id"], op))
+                    deadlines[role[0]] = role[1]
+            entries = []
+            for key, ops in by_role.items():
+                for op_id, op in sorted(ops, key=lambda item: item[0]):
+                    if self.machine.check(op["operation"], op["payload"], keep=False).applied:
+                        entries.append((deadlines[key], key, op_id))
+                        break
+            entries.sort()
+            return encode_extension(block_hash, [(key, op_id) for _, key, op_id in entries[:self.params.g_max]])
+
+    def verify_vote_extension(self, extension: bytes, block_hash: str) -> bool:
+        """Well formed, and names the block it is a precommit for (Amendment 3 item 1)."""
+        try:
+            named, _ = decode_extension(extension, self.params)
+        except ReportsError:
+            return False
+        return named == block_hash
+
+    def forced(self, payload: Any, height: int, commit_round: int) -> list[tuple[int, bytes, str]]:
+        """The operations the reports force into the block at ``height``, in their order (§10.6.3
+        items 3 and 12): (deadline, role key, op_id). Raises ``ReportsError`` if the reports fail
+        §10.6.6. Reads committed state, which must be at ``height - 1``."""
+        votes = verify_reports(self.genesis, payload, height=height - 1, commit_round=commit_round,
+                               block_hash=self.last_block_hash)
+        roles = self.machine.roles_with_deadline(height)
+        chosen = candidates(votes, self.genesis.total_power)
+        return sorted((roles[key], key, op_id) for key, op_id in chosen.items() if key in roles)
+
+    def forcing_error(self, block: Block, ops: list[dict[str, Any]]) -> str | None:
+        """Why the block breaks the rules of forced inclusion, or None (§10.6.3 items 3, 4 and 12).
+        Reads the proposal and committed state only."""
+        reports = [i for i, op in enumerate(ops) if op["operation"] == INCLUSION_REPORTS]
+        if not self.extensions_at(block.height):
+            return "inclusion reports in a block that carries none" if reports else None
+        if reports != [0]:
+            return "the block does not start with its inclusion reports, or has more than one"
+        try:
+            forced = self.forced(ops[0]["payload"], block.height, block.last_commit_round)
+        except ReportsError as e:
+            return f"inclusion reports refused: {e}"
+        for position, (_, key, op_id) in enumerate(forced, start=1):
+            if position >= len(ops) or ops[position]["op_id"] != op_id:
+                return f"forced operation {op_id} is not at position {position} (ADR 0007 §10.6.3 item 12)"
+            role = self.machine.role_of(ops[position]["operation"], ops[position]["payload"])
+            if role is None or role[0] != key:
+                return f"forced operation {op_id} is not for the role it was forced under"
+        return None
+
+    # -- proposals ------------------------------------------------------------------
+    def prepare_proposal(self, txs: list[str], height: int, max_bytes: int | None = None, *,
+                         reports: dict[str, Any] | None = None) -> list[str]:
+        """The proposer's block. Changes no state.
+
+        With vote extensions, ``reports`` is the ``inclusionReports`` payload for the last commit: the
+        block starts with it, then the operations it forces, in their order (§10.6.3 item 12), taken
+        from ``txs``. Then the rest of ``txs`` in arrival order, within the size limit. With one
+        validator there are no reports (§10.8 item 6.7)."""
+        with self.lock:
+            self._running()
+            limit = self.params.max_block_bytes if max_bytes is None else max_bytes
+            chosen, first = [], set()
+            if reports is not None and self.extensions_at(height):
+                chosen.append(encode_operation(self.network_id, INCLUSION_REPORTS, reports))
+                try:
+                    forced = [op_id for _, _, op_id in self.forced(reports, height, reports.get("round", 0))]
+                except ReportsError:
+                    forced = []
+                by_id = {}
+                for tx in txs:
+                    try:
+                        by_id.setdefault(decode_operation(tx, self.network_id)["op_id"], tx)
+                    except StructureError:
+                        continue
+                for op_id in forced:  # one it does not hold is left out, and the proposal fails
+                    if op_id in by_id:
+                        chosen.append(by_id[op_id])
+                        first.add(by_id[op_id])
+            size = sum(len(tx.encode("utf-8")) for tx in chosen)
+            for tx in txs:
+                if tx in first:
+                    continue
                 n = len(tx.encode("utf-8"))
                 if size + n > limit:
                     break
@@ -393,19 +528,24 @@ class Application:
             return chosen
 
     def process_proposal(self, block: Block) -> bool:
-        """Accept or reject a proposal on its structure alone (§10.3 item 3). Changes no state."""
+        """Accept or reject a proposal (§10.3 item 3): its structure, then, with vote extensions, its
+        inclusion reports and forced operations (§10.6.3 item 4). Changes no state."""
         with self.lock:
             self._running()
             if self.parent_mismatch(block) is not None:
                 return False
-            size = 0
+            size, ops = 0, []
             for tx in block.txs:
                 try:
-                    decode_operation(tx, self.network_id)
+                    op = decode_operation(tx, self.network_id)
+                    self._check_size(tx, op)
                 except StructureError:
                     return False
+                ops.append(op)
                 size += len(tx.encode("utf-8"))
-            return size <= MAX_BLOCK_BYTES
+            if size > self.params.max_block_bytes:
+                return False
+            return self.forcing_error(block, ops) is None
 
     def parent_mismatch(self, block: Block) -> str | None:
         """Why ``block`` does not extend the committed chain, or None if it does: its chain id,
@@ -436,10 +576,16 @@ class Application:
                 mismatch = self.parent_mismatch(block)
                 if mismatch is not None:
                     raise RuntimeError(f"FinalizeBlock: {mismatch}")
-                self.machine.begin_block(ctx)
+                ops = [decode_operation(tx, self.network_id) for tx in block.txs]
+                # The reports are checked again, against committed state, before the block opens
+                # (§10.6.6 item 7). Under §5.2's assumptions this cannot fail; if it does, they are
+                # rejected and force nothing, the same on every validator.
+                verdict = None
+                if self.extensions_at(block.height) and ops and ops[0]["operation"] == INCLUSION_REPORTS:
+                    verdict = self.forcing_error(block, ops) or ""
+                self.machine.begin_block(ctx, reports=verdict)
                 results = []
-                for position, tx in enumerate(block.txs):
-                    op = decode_operation(tx, self.network_id)
+                for position, op in enumerate(ops):
                     results.append(self.machine.apply(op["operation"], op["payload"], Context(ctx, position)))
                     self._fault("finalize")
                 self.machine.end_block()
@@ -580,6 +726,81 @@ def blocks_from_log(network_id: str, entries: list[dict[str, Any]]) -> list[list
 
 
 # ---------------------------------------------------------------------------
+# The mempool
+# ---------------------------------------------------------------------------
+
+class Mempool:
+    """Operations waiting for a block, in arrival order (§13.2 item 6).
+
+    Its bounds, ``max_txs`` operations and ``max_bytes``, hold every operation but one kind: the
+    first deadline-sensitive operation held for each open role takes **room kept for it**
+    outside them (§10.8 item 6.10). So a flood of other operations, or of further operations
+    for one role, cannot keep an honest checkpoint out of the mempool, and so out of the
+    reports. The kept room is bounded too: open roles are at most ``G_max`` (§10.6.3 item 11),
+    and a deadline-sensitive operation is at most its size limit."""
+
+    def __init__(self, max_txs: int, max_bytes: int) -> None:
+        self.max_txs, self.max_bytes = max_txs, max_bytes
+        self._txs: dict[str, tuple[int, bytes | None]] = {}  # tx -> (size, role key)
+        self._kept: dict[bytes, str] = {}  # role key -> the operation in its kept room
+        self.count = self.bytes = 0  # within the bounds: everything outside the kept room
+
+    def __contains__(self, tx: str) -> bool:
+        return tx in self._txs
+
+    def __len__(self) -> int:
+        return len(self._txs)
+
+    def txs(self) -> list[str]:
+        return list(self._txs)
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(size for size, _ in self._txs.values())
+
+    def has_room(self, size: int, key: bytes | None) -> bool:
+        if key is not None and key not in self._kept:
+            return True
+        return self.count < self.max_txs and self.bytes + size <= self.max_bytes
+
+    def add(self, tx: str, size: int, key: bytes | None) -> None:
+        if tx in self._txs:
+            return
+        self._txs[tx] = (size, key)
+        if key is not None and key not in self._kept:
+            self._kept[key] = tx
+        else:
+            self.count += 1
+            self.bytes += size
+
+    def replace(self, txs: list[tuple[str, int, bytes | None]]) -> None:
+        """Hold exactly ``txs`` (after a block), with their role keys in the new committed state."""
+        self._txs, self._kept, self.count, self.bytes = {}, {}, 0, 0
+        for tx, size, key in txs:
+            self.add(tx, size, key)
+
+
+def submit_to(app: Application, pool: Mempool, tx: str) -> Result:
+    """CheckTx, then into the mempool. A full mempool refuses a new operation before CheckTx,
+    with CODE_MEMPOOL_FULL. The caller holds the engine's lock, so the three are one step."""
+    size = len(tx.encode("utf-8"))
+    if tx not in pool and not pool.has_room(size, app.role_key(tx)):
+        return Result(CODE_MEMPOOL_FULL, f"mempool full ({pool.count} operations, {pool.bytes} bytes); "
+                                         "submit again later")
+    result = app.check_tx(tx)
+    if result.applied:
+        pool.add(tx, size, app.role_key(tx))
+    return result
+
+
+def recheck(app: Application, pool: Mempool, block: Block) -> None:
+    """After a block: drop what it included and what no longer passes CheckTx."""
+    included = set(block.txs)
+    pool.replace([(tx, len(tx.encode("utf-8")), app.role_key(tx)) for tx in pool.txs()
+                  if tx not in included and app.check_tx(tx).applied])
+
+
+# ---------------------------------------------------------------------------
 # The engine: one validator, in process
 # ---------------------------------------------------------------------------
 
@@ -612,9 +833,7 @@ class SingleValidatorOrderer:
         legacy = path is not None and path.exists() and not blocks_path.exists() and not engine_path.exists()
         self.engine = BlockStore(engine_path, network_id, "engine")
         self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault)
-        self.mempool: list[str] = []  # in arrival order; change it only through _set_mempool
-        self._mempool_set: set[str] = set()
-        self._mempool_bytes = 0
+        self.pool = Mempool(self.max_mempool_txs, self.max_mempool_bytes)
         self.app.init_chain(network_id)
         if legacy:
             self._import()
@@ -671,22 +890,16 @@ class SingleValidatorOrderer:
         A full mempool refuses a new operation before CheckTx, with CODE_MEMPOOL_FULL. The room
         check, CheckTx and the append are one step under the orderer's lock."""
         with self.lock:
-            size = len(tx.encode("utf-8"))
-            if tx not in self._mempool_set and (
-                    len(self.mempool) >= self.max_mempool_txs or
-                    self._mempool_bytes + size > self.max_mempool_bytes):
-                return Result(CODE_MEMPOOL_FULL, f"mempool full ({len(self.mempool)} operations, "
-                                                 f"{self._mempool_bytes} bytes); submit again later")
-            result = self.app.check_tx(tx)
-            if result.applied and tx not in self._mempool_set:
-                self.mempool.append(tx)
-                self._mempool_set.add(tx)
-                self._mempool_bytes += size
-            return result
+            return submit_to(self.app, self.pool, tx)
+
+    @property
+    def mempool(self) -> list[str]:
+        with self.lock:
+            return self.pool.txs()
 
     def mempool_bytes(self) -> int:
         with self.lock:
-            return self._mempool_bytes
+            return self.pool.total_bytes
 
     def execute(self, tx: str) -> Result:
         """Submit an operation and wait for the block that holds it: its result in that block.
@@ -703,16 +916,10 @@ class SingleValidatorOrderer:
     def make_block(self) -> tuple[Block, list[Result]]:
         """Make the next block from the mempool and run it to Commit, then recheck the mempool."""
         with self.lock:
-            txs = self.app.prepare_proposal(list(self.mempool), self.app.info()[0] + 1)
+            txs = self.app.prepare_proposal(self.pool.txs(), self.app.info()[0] + 1)
             block, results = self._make(txs)
-            included = set(block.txs)
-            self._set_mempool([tx for tx in self.mempool if tx not in included and self.app.check_tx(tx).applied])
+            recheck(self.app, self.pool, block)
             return block, results
-
-    def _set_mempool(self, txs: list[str]) -> None:
-        self.mempool = txs
-        self._mempool_set = set(txs)
-        self._mempool_bytes = sum(len(tx.encode("utf-8")) for tx in txs)
 
     def advance(self, blocks: int = 1) -> None:
         """Let time pass: clock mode only (§4 item 3, §11.6 item 2)."""
@@ -749,8 +956,8 @@ class SingleValidatorOrderer:
 
 
 __all__ = [
-    "APP_VERSION", "CODE_APPLIED", "CODE_DUPLICATE", "CODE_MEMPOOL_FULL", "CODE_REJECTED", "DUPLICATE_MESSAGE", "MAX_BLOCK_BYTES",
-    "MAX_OPERATION_BYTES", "Application", "Block", "BlockStore", "NodeStopped", "RecoveryError",
+    "APP_VERSION", "CODE_APPLIED", "CODE_AT_CAP", "CODE_DUPLICATE", "CODE_MEMPOOL_FULL", "CODE_REJECTED", "DUPLICATE_MESSAGE", "MAX_BLOCK_BYTES",
+    "MAX_OPERATION_BYTES", "Application", "Block", "BlockStore", "Mempool", "NodeStopped", "RecoveryError",
     "SingleValidatorOrderer", "StateHasher", "StructureError", "blocks_from_log", "decode_operation",
-    "encode_operation",
+    "encode_operation", "recheck", "submit_to",
 ]
