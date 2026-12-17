@@ -3,8 +3,8 @@
 - **Status:** Proposed (2026-12-16). Nothing is built yet. Its check (§9) is fixed here, before any code is written.
 - **Date:** 2026-12-16
 - **Amended by:**
-  - §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised three times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11);
-  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does.
+  - §10, Amendment 1: application lifecycle and crash recovery (proposed); its §10.6, deadlines and the proposer, revised four times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6);
+  - §11, Amendment 2: blocks with several operations, the reveal, and determinism (proposed). It changes §3.1, §4, §6.2, §7.1, §7.3, §7.4, §7.5, §8, §9, §10.4, §10.6.6 and §10.8, each marked where it does. Its §11.5 is revised once (Revision 1: the comparison is a probabilistic identity test, specified in §11.5.1; it changes §6.3).
 - **Spec sections:** §8.4–§8.6 (the state machine and its operations), §8.10 (replay protection), §8.12 (consistency classes), §8.14 (checkpoint payload), §9.1–§9.4 (consensus), §10 (gateways)
 - **Related:**
   - [START_HERE §3, §4](../phase2/START_HERE.md#3-what-phase-1-hands-on-to-phase-2): what Phase 1 hands on, and this task;
@@ -155,7 +155,9 @@ Final says that every validator recorded the operation in the same place, with t
 A synthesis record carries one new field, `outcomes`:
 
 - `derived`: the task has no objective check, and the state machine worked the outcomes out from the answers alone (ADR 0006 §7.2 item 3). Nothing is taken on trust.
-- `recomputed`: the state machine ran a comparison check itself against the revealed reference (§7.3). Nothing is taken on trust except the supplier's reference.
+- `recomputed`: the state machine ran a comparison check itself against the revealed reference (§7.3). Nothing is taken on trust except the supplier's reference. Each recomputed outcome also names its method (§11.5.1, Revision 1 of §11.5):
+  - `exact`: exact rational arithmetic decided it. No error is possible.
+  - `identity_test`: a probabilistic identity test, using exact arithmetic, found two expressions equal. The record carries the test's error bound. A finding that they differ is a proof, and is recorded as `exact`.
 - `attested`: an executed check whose outcomes were signed by checkers (§7.4). Final in the ledger, and open to reproduction by anyone, since the tests are public after the reveal.
 
 Acceptance policies (ADR 0003) may require a particular kind. Nothing changes for the default policy in this ADR.
@@ -321,6 +323,7 @@ Inside `FinalizeBlock` there are two kinds of failure, and they are handled diff
 - **Revision 1** (2026-12-16), after the owner's review. It replaces the first version of this section, which is kept in §10.6.5.
 - **Revision 2** (2026-12-16), after the owner's review. It adds §10.6.6: how `ProcessProposal` establishes that the reports belong to the commit for h. Revision 1 checked the extensions' signatures against the validator set at h, which a proposer can satisfy with extensions from a round that did not commit. Items 3 and 4 of §10.6.3 and the guarantee of §10.6.4 now point to §10.6.6.
 - **Revision 3** (2026-12-16), after the owner's review: capacity. Revisions 1 and 2 let a validator report "oldest first, up to a size limit", and capped forced operations per block with a quota. So an operation held by every honest validator could still go unreported, and the guarantee was conditional on the quota. Worse, a grant holder could exploit it: checkpoints with different contents have different operation ids, and all pass `CheckTx` until one is committed, so one Byzantine role holder could fill every honest extension with its own operations and crowd out an honest checkpoint. Different arrival orders could also split honest reports below the threshold. Revision 3 makes capacity a protocol rule: at most one reported operation per open role (item 2), a cap on open roles (item 11), every reportable operation reported in one order (item 2), and every forced operation included (item 6). The guarantee of §10.6.4 now requires the operation to be the only one its role's holder submitted, not merely held.
+- **Revision 4** (2026-12-17), after the owner's review: global capacity. Revision 3 limited each validator to one report per open role, and concluded that at most `G_max` operations could be forced. That does not follow. The limit holds per validator, while forcing counts across validators: with four validators of equal power, a Byzantine validator and one honest validator reporting A, and two honest validators reporting B, both A and B have half the power and both are forced. Three operations cannot each have more than a third, so at most two per role, and up to 2 × `G_max` in all. That is more than the invariant of item 6 makes room for. A Byzantine role holder that sends different operations for its role to different validators, together with a Byzantine validator, could then make every proposal fail `ProcessProposal` and halt the chain. Revision 4 forces **at most one operation per role**: reports name the role (item 2), and among a role's operations with more than a third of the power, only the lowest operation id is forced (item 3). The guarantee of §10.6.4 is unchanged.
 
 #### 10.6.1 The problem
 
@@ -350,20 +353,25 @@ What can force an operation in is that **honest validators refuse a block that l
    Every other operation is ordered as before.
 2. **Validators report what they hold, all of it, one per open role.** Each time a validator precommits for a block at height h, in any round, its vote extension (§10.3 item 4) lists its **reportable** operations:
    - a reportable operation is a deadline-sensitive operation it holds in its mempool that passes `CheckTx` against its committed state;
+   - **each entry names its role:** it is a pair, the **role key** and the operation id. The role key is the hash of the grant id of the open role the operation is for, as committed state records it (Revision 4);
    - **at most one per open role.** If it holds more than one for the same role, it reports the one with the lowest operation id. Only a role's holder or the holder's operator can sign for a role, so extra operations for a role can crowd out only that role's own report;
-   - **all of them**, never a selection. The extension's size limit is at least `G_max` operation ids (item 11), so they always fit;
-   - **in one order:** by the role's deadline, then by operation id. Honest validators holding the same operations produce the same list, whatever order the operations arrived in.
+   - **all of them**, never a selection. The extension's size limit is at least `G_max` entries (item 11), so they always fit;
+   - **in one order:** by the role's deadline, then by role key. Honest validators holding the same operations produce the same list, whatever order the operations arrived in.
 
-   (Revised with Revision 3. Revisions 1 and 2 reported "oldest first, up to a size limit".)
-3. **The next proposer must include them.** The proposer at h + 1 receives the extended votes of the commit for h. Its block must start with an `inclusionReports` operation that carries them as **full extended votes** (§10.6.6 item 3). The votes that pass §10.6.6 must come from validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them: an operation is forced if extensions signed by **more than a third** of the voting power report it, unless it is already committed.
+   (Revised with Revision 3. Revisions 1 and 2 reported "oldest first, up to a size limit". Revision 4 adds the role key.)
+3. **The next proposer must include them.** The proposer at h + 1 receives the extended votes of the commit for h. Its block must start with an `inclusionReports` operation that carries them as **full extended votes** (§10.6.6 item 3). The votes that pass §10.6.6 must come from validators holding **more than two thirds** of the voting power at h. After it comes every operation **forced** by them:
+   - a **candidate** for a role is an operation that extensions signed by **more than a third** of the voting power report under that role's key;
+   - for each role with at least one candidate, **only the candidate with the lowest operation id is forced**, unless an operation for that role is already committed (Revision 4).
+
+   So at most one operation per role is forced, whatever the reports say. With an honest holder, honest validators report only its one operation, and any other operation for that role is reported by Byzantine validators alone, with less than a third of the power, so it is no candidate. A holder that submitted several operations for its role only decides which of its own is forced. (Revision 4. Revision 3 forced every operation reported by more than a third, which allows two per role.)
 4. **`ProcessProposal` enforces it.**
    - It verifies every vote by §10.6.6, which binds each one to the commit for h.
    - It checks that the votes that pass carry more than two thirds of the voting power at h.
-   - It checks that every forced operation is in the block.
+   - It checks that every forced operation is in the block, and that each is for the role it was forced under: the role key of the grant that the operation itself names (a checkpoint's grant, or the active grant for a withdrawal's workflow, role and node in committed state) must match. A forced pair has more than a third of the power behind it, so at least one honest validator reported it, and honest validators name roles correctly; a mismatch cannot happen under the assumptions of §5.2, and a proposal with one is rejected (Revision 4).
 
    A block that fails any of these is rejected, and the height goes to another round and another proposer. Each round's proposal is checked the same way.
-5. **Why the thresholds hold.** Honest validators hold more than two thirds of the voting power, and the extensions in a block carry more than two thirds. So the honest validators among them carry more than a third, whichever extensions the proposer chose to leave out. An operation reported by **every** honest validator is therefore always forced. Validators below a third of the power, all Byzantine, cannot force anything by themselves.
-6. **Every forced operation is included.** There is no per-block quota. At most one operation per open role can be forced, so at most `G_max` per block. Room for them is guaranteed by an invariant on the consensus parameters:
+5. **Why the thresholds hold.** Honest validators hold more than two thirds of the voting power, and the extensions in a block carry more than two thirds. So the honest validators among them carry more than a third, whichever extensions the proposer chose to leave out. An operation reported by **every** honest validator is therefore always forced. Validators below a third of the power, all Byzantine, cannot force anything by themselves, nor make a second operation a candidate for a role whose holder submitted only one.
+6. **Every forced operation is included.** There is no per-block quota. At most one operation per role can be forced (item 3), and only for roles open at h, so at most `G_max` per block. (Revision 4: Revision 3 claimed this bound from the per-validator limit alone, which does not give it.) Room for them is guaranteed by an invariant on the consensus parameters:
 
    > `G_max` × the maximum size of a deadline-sensitive operation + the full extended votes of §10.6.6 + the inclusion reports ≤ the block size limit.
 
@@ -383,16 +391,16 @@ What can force an operation in is that **honest validators refuse a block that l
 
 > **Guarantee.** Byzantine validators holding less than a third of the voting power cannot cause a missed deadline for the deadline-sensitive operation of an open role, if every honest validator held it in its mempool before its **first** precommit at height *deadline − 1*, and the role's holder and its operator submitted no other deadline-sensitive operation for that role.
 
-Every honest validator then reports it (item 2: one per open role, all of them, room guaranteed by item 11), so it is forced (item 5) and included (item 6). The reports that count are bound to the commit for that height by §10.6.6. An honest node submits exactly one deadline-sensitive operation per role, so the last condition holds for it by construction.
+Every honest validator then reports it (item 2: one per open role, all of them, room guaranteed by item 11), so it is a candidate (item 5), the only one for its role (item 3), and so forced and included (item 6). The reports that count are bound to the commit for that height by §10.6.6. An honest node submits exactly one deadline-sensitive operation per role, so the last condition holds for it by construction.
 
-(Revision 2: "before precommitting" became "before its first precommit": a validator can precommit in several rounds of one height, and only the commit round's extension counts. Revision 3: "held" now comes with "the only operation for its role", and the condition "while forced operations stay within the quota" is gone, since there is no quota.)
+(Revision 2: "before precommitting" became "before its first precommit": a validator can precommit in several rounds of one height, and only the commit round's extension counts. Revision 3: "held" now comes with "the only operation for its role", and the condition "while forced operations stay within the quota" is gone, since there is no quota. Revision 4 leaves the guarantee as it is, and makes item 6's bound, which it rests on, hold.)
 
 The guarantee does not cover:
 
 - **An operation that does not reach the honest validators.** The node's own network failed, or a partition cut it off. Its deadline can still be missed. That cannot be told apart from a node outage, so it is a liveness event under ADR 0004, and the gate's tolerance (25% of grants) is there for it.
 - **An operation that only some honest validators hold.** It may be forced, depending on which extensions the proposer includes, but nothing guarantees it. Sending to every validator (item 8) is how a client avoids this.
 - **Delay below the deadline.** A Byzantine proposer can still order operations within its block and delay unforced ones by a block. ADR 0004 already counts only whether a deadline was met.
-- **A role whose holder submitted more than one operation for it.** Different validators may then hold different ones, and their reports may split below the threshold. This affects only that role: a holder that floods its own role gives up the guarantee for itself, and for no one else.
+- **A role whose holder submitted more than one operation for it.** Different validators may then hold different ones, and their reports may split below the threshold. This affects only that role: a holder that floods its own role gives up the guarantee for itself, and for no one else. At most one of its operations is forced (Revision 4), so it cannot use the flood to push forced operations past the room item 6 reserves.
 - **New work at the cap.** While `G_max` roles are open, new workflows wait (item 11). Running workflows, and roles moving on, are not affected. Who may use the cap is left open (§8).
 
 This sets a floor (3 blocks) for ADR 0004 §6's open default. It does not choose the default.
@@ -451,7 +459,7 @@ In the commit round, every honest validator's non-nil precommit is for the commi
 - **Sign bytes.** The canonical precommit and vote-extension sign bytes must match CometBFT's encoding byte for byte. The build tests them against votes and extensions produced by a real CometBFT node of the pinned version, not against our own reading of the format.
 - **Signature rules.** Ed25519 libraries differ on some edge-case signatures. Every validator runs the same pinned library (§5.4), so validators agree with each other. A difference from CometBFT's own rules can change only which votes count, never whether validators agree.
 - **No forcing at the first height**, or at the first height after vote extensions are turned on: there is no extended commit before it. Once the chain is running, the minimum deadline of 3 blocks (§10.6.3 item 9) is unaffected.
-- **Size.** Full extended votes add a few hundred bytes per validator to each block, and each extension carries up to `G_max` operation ids of 32 bytes (Revision 3). With `G_max` = 1,000 and four validators, that is about 128 KB per block. Both count in the invariant of §10.6.3 item 6. The spike confirms CometBFT's limit on vote-extension size (§5.4), and `G_max` is chosen within it.
+- **Size.** Full extended votes add a few hundred bytes per validator to each block, and each extension carries up to `G_max` entries of 64 bytes, a 32-byte role key and a 32-byte operation id (Revisions 3 and 4). With `G_max` = 1,000 and four validators, that is about 256 KB per block (128 KB before Revision 4). Both count in the invariant of §10.6.3 item 6. The spike confirms CometBFT's limit on vote-extension size (§5.4), and `G_max` is chosen within it.
 
 ### 10.7 The single-validator orderer uses the same lifecycle
 
@@ -498,8 +506,13 @@ In tests, on the single-validator orderer:
        - **Same report:** two honest validators holding the same operations, received in different orders, produce identical extensions.
        - **The invariant:** a genesis file whose `G_max`, maximum operation size and block size limit break §10.6.3 item 6 is refused, and so is a later change of parameters that would break it.
        - **Oversized operations:** a deadline-sensitive operation above the maximum size is refused by `CheckTx`, and a proposal holding one is rejected.
+   11. **One forced operation per role** (Revision 4).
+       - **Split support:** four validators of equal power. For one role, the Byzantine validator and one honest validator report A, and two honest validators report B. Only the lower of A's and B's operation ids is forced: a proposal holding it and not the other is accepted, and one holding neither is rejected. This test fails on the rule of Revision 3, under which a proposal without both is rejected.
+       - **Capacity under splits:** with `G_max` open roles, each with two operations split as above, the forced operations number `G_max` and fit the block, and the chain keeps making blocks.
+       - **An honest role is not split:** for a role whose holder submitted one operation, a Byzantine validator reporting a different operation under the same role key does not make it a candidate.
+       - **A wrong role key:** a proposal whose forced operation names a grant other than the role key it was forced under is rejected.
 
-   (Revised with §10.6 Revision 1; the first version tested n simulated validators in rotation against a deadline of n blocks. Items 8 and 9 added with Revision 2. Item 5 replaced and item 10 added with Revision 3.)
+   (Revised with §10.6 Revision 1; the first version tested n simulated validators in rotation against a deadline of n blocks. Items 8 and 9 added with Revision 2. Item 5 replaced and item 10 added with Revision 3. Item 11 added with Revision 4.)
 
 With CometBFT (§5.1 step 2):
 - item 3 is repeated by stopping one validator's process at each point, and it must rejoin with the same app hash as the others;
@@ -569,14 +582,54 @@ The leak cannot be closed without taking the reveal out of the requester's hands
 
 ### 11.5 Comparison checks inside consensus
 
+- **Revision 1** (2026-12-17), after the owner's review. The first version said that two rational expressions "are compared exactly" at points derived from the salt, and that "the range of the points makes a false match less likely than 2⁻⁶⁴". Comparing values at points is a probabilistic identity test, not a proof of equality, and a range alone does not give a bound: the bound depends on the degree of the polynomial tested and on the number of points. Revision 1 specifies the test (§11.5.1) and changes how records describe its result (§6.3).
+
 1. **The state machine runs a bounded comparison, not today's `check`.** The build writes it, under these rules:
    - **Input limits before parsing.** Today's limits stay: 400 characters, and the character and identifier allow-lists of `safe_parse`. Parsing does not evaluate: integers and exponents above a fixed size, and expression trees above a fixed number of nodes, stop the comparison.
    - **No call without a bound.** The bounded comparison calls none of `simplify`, `nsimplify`, `solve` or any other function whose running time has no bound.
    - **A step counter.** The comparison counts its own steps, and stops at a fixed limit. The same input stops at the same step on every validator.
-   - **Exact or not at all.** It never decides equality from floating-point arithmetic. Two rational expressions are compared exactly, at points derived from the reveal's salt, which no node knows when it answers; the range of the points makes a false match less likely than 2⁻⁶⁴.
+   - **Exact arithmetic, and a stated error.** It never uses floating-point arithmetic. Values without variables are compared exactly. Expressions with variables are compared by the probabilistic identity test of §11.5.1, which uses exact arithmetic and states its error bound in the record. (Revision 1. The first version called this an exact comparison.)
 2. **What it cannot settle is attested.** If the bounded comparison stops, or does not cover a kind of check (an antiderivative, say), the check is settled as an executed check is: by checker attestations of today's comparison (§7.4). The record's `outcomes` is then `attested`, not `recomputed`. This replaces the `inconclusive` of §7.3's first version: a hard expression is a reason for slower settlement, not for a different outcome.
 3. **The environment is part of the application's version** (§5.4): the Python version, the versions of sympy and mpmath, and `PYTHONHASHSEED=0`. A validator whose process differs in any of them refuses to start.
-4. **Measured, not assumed.** §9 item 7 now also reports how many comparison checks were `recomputed` and how many fell back to `attested`. It sets no threshold for the share. Outcomes must still differ in 0 cases.
+4. **Measured, not assumed.** §9 item 7 now also reports how many comparison checks were `recomputed`, by method (`exact` or `identity_test`), and how many fell back to `attested`. It sets no threshold for the shares. Outcomes must still differ in 0 cases.
+5. **`high_stakes` does not rest on a probabilistic test.** Under `high_stakes` (ADR 0003 §7), an identity test that finds two expressions equal does not settle the check; it is settled by attestation (§7.4), as a check the bounded comparison does not cover. A finding that they differ settles it, since it is a proof. Other policies accept `identity_test`. (Revision 1.)
+
+#### 11.5.1 The identity test (Revision 1)
+
+The test decides whether an answer f and a reference g, both rational expressions, are the same rational function. It finds a difference with certainty, and equality with a stated probability of error.
+
+1. **What it covers.** Expressions built from integer literals, the allowed variables of `safe_parse` (k ≤ 9 of them), `+`, `−`, `×`, `÷`, and integer literal exponents m with |m| ≤ 64. Anything else (`sqrt`, `sin`, `exp`, `log`, `Abs`, `pi`, `E`, `I`, `oo`, a symbolic or fractional exponent) is not covered, and the check falls back to attestation (§11.5 item 2). Numbers without variables are a case of it with k = 0.
+2. **A degree bound, from the tree.** Each node of an expression tree gets a pair (n, d): a bound on the total degree of its numerator and of its denominator, written as a fraction of polynomials without cancelling anything. Bottom up:
+
+   | Node | (n, d) |
+   |---|---|
+   | integer literal | (0, 0) |
+   | variable | (1, 0) |
+   | a + b, a − b | (max(nₐ + d_b, n_b + dₐ), dₐ + d_b) |
+   | a × b | (nₐ + n_b, dₐ + d_b) |
+   | a ÷ b | (nₐ + d_b, dₐ + n_b) |
+   | aᵐ, m ≥ 0 | (m·nₐ, m·dₐ) |
+   | aᵐ, m < 0 | (\|m\|·dₐ, \|m\|·nₐ) |
+
+   With f = N_f / D_f and g = N_g / D_g written this way, f and g are the same rational function exactly when the polynomial P = N_f·D_g − N_g·D_f is the zero polynomial. P has total degree at most **D = max(n_f + d_g, n_g + d_f)**. The test never expands P; it only bounds its degree. If D > 2¹⁰, the check is not covered and falls back.
+3. **The points.** The test uses **t = 2** points. Coordinate i of point j is the integer formed by the first 64 bits of SHA-256(`"dgi-identity-test-v1"` ‖ network id ‖ workflow id ‖ salt ‖ j ‖ the name of variable i), with each field length-prefixed. So each coordinate is taken from **S = {0, 1, …, 2⁶⁴ − 1}**, |S| = 2⁶⁴.
+4. **Evaluation.** Both trees are evaluated at each point with integers as unreduced numerator and denominator pairs: no floating point and no gcd, so the work depends only on the tree and the point.
+   - A point is **bad** if any division, or any negative power, meets a zero value on the way. If any point is bad, the test does not decide, and the check falls back to attestation. Bad points are never replaced by others, so the bound of item 5 needs no conditioning on which points were used.
+   - If no point is bad, every syntactic denominator is nonzero there, so D_f·D_g is nonzero there, and f and g have equal values at the point exactly when P is zero there.
+   - A denominator that is zero everywhere, such as `1/(x − x)`, makes every point bad, so the check always falls back.
+5. **The decision, and its error.**
+   - If f and g differ at any good point, P is not the zero polynomial: **they differ, with certainty.** The outcome's method is `exact`.
+   - If they agree at both points, the outcome is that they are equal, with method `identity_test`. By the Schwartz–Zippel lemma, a nonzero polynomial of total degree at most D vanishes at a point drawn uniformly from Sᵏ with probability at most D / |S|. The two points are independent, so the probability that a wrong answer passes is at most **ε = (D / 2⁶⁴)ᵗ**. With D ≤ 2¹⁰ and t = 2, ε ≤ 2⁻¹⁰⁸.
+   - The record stores the bound for the actual D, as log₂ ε = t·(log₂ D − 64), not a fixed figure.
+   - With k = 0, P is a constant and D = 0: the comparison is plain exact rational arithmetic, and its method is `exact`.
+6. **Why the points are unpredictable enough.** The bound of item 5 holds if the points are uniform and independent of f, the answer. The assumptions are:
+   - **SHA-256 is modelled as a random oracle**, so its first 64 bits, over a salt not known to the answerer, are uniform on S and independent across j and i. The record names this assumption.
+   - **The salt has at least 128 bits of entropy**, and is fixed in the commitment at registration (§7.1). A reveal whose salt is shorter is refused.
+   - **No node knows the salt when it answers.** The salt becomes public only with the reveal, which waits until no solving role is open (§11.3). Every answer is signed and recorded before that.
+   - **The requester knows the salt from the start.** A requester that told a node the points could help it craft a wrong answer that passes. But a requester can as well tell it the reference answer, which §7.5 already leaves trusted. The test adds no trust in the requester beyond that.
+   - **Grinding.** A requester that tries Q salts before committing, looking for one under which some wrong answer it expects would pass, succeeds with probability at most Q·ε. With Q = 2⁴⁰, that is at most 2⁻⁶⁸.
+7. **Bounded work.** With 64-bit coordinates, D ≤ 2¹⁰ and the input limits of §11.5 item 1, every integer met in evaluation has a bounded bit length. The step counter charges each multiplication the product of its operands' bit lengths, and each addition or comparison their sum, so its limit bounds the real work done, not only the number of operations. The build fixes the limit and records it here.
+8. **What the record claims.** An `identity_test` outcome is probabilistic verification with exact arithmetic. Reports and records name it so, with ε, and never describe it as exact equality.
 
 ### 11.6 Smaller changes
 
@@ -612,6 +665,14 @@ In tests, on the single-validator orderer, which may hold several operations in 
    - An answer built to run long, within the input limits, stops at the same step count in two copies of the state machine, and the check falls back to attestation.
    - The state machine's comparison calls no unbounded function: the test replaces `sympy.simplify` with one that fails, and the comparison still settles what it covers.
    - A validator started with a different `PYTHONHASHSEED` refuses to start.
+   - **The identity test** (§11.5.1, Revision 1):
+     - the degree bound of item 2 is checked against sympy's total degree of the expanded P on a fixed set of expressions, and is never below it;
+     - an answer that equals the reference as a rational function passes with method `identity_test`, and its record carries log₂ ε = t·(log₂ D − 64);
+     - an answer that differs is found to differ with method `exact`, including one built to agree with the reference at points from a salt other than the revealed one;
+     - an answer with a denominator that vanishes at one of the points falls back to attestation, and so does `1/(x − x)`;
+     - an answer with D above 2¹⁰, or with a function outside item 1, falls back;
+     - a reveal with a salt shorter than 128 bits is refused;
+     - under `high_stakes`, an `identity_test` equality does not settle the check, and an `exact` difference does.
 8. **The app hash covers state** (§11.6 item 5). Two copies of the state machine that differ only in one record value give different app hashes after the next block.
 9. **Checkers who disagree** (§11.6 item 8). Two agreeing attestations from different operators and one differing attestation settle the outcome, and the record keeps the differing one; `high_stakes` does not accept it. One attestation against one is not settled.
 10. **ABCI fields** (§11.6 item 4). The spike records which fields `PrepareProposal` gives. If items 4.2 and 4.4 of §10.6.6 are dropped, the round attack of §10.8 item 6.8 is still rejected, with real votes.
