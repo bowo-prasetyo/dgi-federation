@@ -40,7 +40,11 @@ deadline: which are open (``RegistryState.open_grants``), the cap on them
 (``G_max``, refused with ``CODE_AT_CAP``), which role a deadline-sensitive
 operation is for (:meth:`StateMachine.role_of`), and the ``inclusionReports``
 operation, checked by the application and recorded in its block but not in the
-Phase 1 log. ``roleAssignment``, ``recordWithdrawal`` and ``assignCorroboration``
+Phase 1 log. A workflow ends when a withdrawal finds no replacement or its first
+synthesis is recorded; the end takes effect at the end of the block, where the
+workflow's grants still active are closed. A grant past its expiry leaves the
+open grants at the end of the block it expires in (ADR 0007 §15, Amendment 4).
+``roleAssignment``, ``recordWithdrawal`` and ``assignCorroboration``
 may carry only their request (§11.2): the state machine works out the rest at
 the operation's position, and the Phase 1 log still shows the full payload.
 """
@@ -130,7 +134,9 @@ class WorkflowState:
     withdrawn_operators: set[str] = field(default_factory=set)
     withdrawals: list[dict[str, Any]] = field(default_factory=list)
     grants: dict[str, dict[str, Any]] = field(default_factory=dict)
-    grant_status: dict[str, str] = field(default_factory=dict)  # grant_id -> active | used | revoked
+    # grant_id -> active | used | revoked | closed (its workflow ended, ADR 0007 §15). A grant past
+    # its expiry keeps its status: expiry is read from its constraints.
+    grant_status: dict[str, str] = field(default_factory=dict)
     contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
     syntheses: list[dict[str, Any]] = field(default_factory=list)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
@@ -164,8 +170,9 @@ class RegistryState:
     withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
     calibration_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # set_id -> commit and reveal
     suppliers: dict[str, str] = field(default_factory=dict)  # supplier_id -> public key
-    # Grants of open roles (ADR 0007 §10.6.3 item 11): issued, neither used nor revoked.
-    # grant_id -> workflow_id. A grant past its expiry stays here and is not counted.
+    # Grants of open roles (ADR 0007 §10.6.3 item 11): issued, neither used, revoked nor closed.
+    # grant_id -> workflow_id. After block h is committed, no grant here expires at or before h
+    # (Amendment 4, §15.2 item 5).
     open_grants: dict[str, str] = field(default_factory=dict)
 
 
@@ -389,6 +396,9 @@ class StateMachine:
         # The open block's inclusion reports (§10.6.6): None if it has none to carry, "" if the
         # application found them valid, else why not.
         self._reports: str | None = None
+        # Workflows ended by an operation of the open block -> whether the end is ``insufficient``.
+        # The end takes effect at the end of the block (Amendment 4, §15.2 item 2).
+        self._ending: dict[str, bool] = {}
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
     def begin_block(self, block: BlockContext, reports: str | None = None) -> None:
@@ -402,19 +412,46 @@ class StateMachine:
         if block.height != self.state.height + 1:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
+        self._ending = {}
 
     def end_block(self) -> None:
         if self._block is None:
             raise RuntimeError("no block is open")
+        self._end_workflows()
+        self._drop_expired(self._block.height)
         self.state.height = self._block.height
         self._block = None
         self._checked.clear()
+
+    def _end_workflows(self) -> None:
+        """The end of the workflows the block ended (Amendment 4, §15.2 items 1 to 3). Until now
+        they ran, so no operation of the block was invalidated by their end, a forced one
+        included (§10.6.3 item 14). Closing records nothing about the nodes."""
+        for wid, insufficient in sorted(self._ending.items()):
+            wf = self.state.workflows[wid]
+            if insufficient:
+                wf.outcome = "insufficient"
+            for gid, status in wf.grant_status.items():
+                if status == "active":
+                    wf.grant_status[gid] = "closed"
+                    self.state.open_grants.pop(gid, None)
+            self.touched["workflows"].add(wid)
+        self._ending = {}
+
+    def _drop_expired(self, height: int) -> None:
+        """Remove from the open grants those that cannot be used after ``height`` (Amendment 4,
+        §15.2 item 5). The rules read expiry from the grant itself, so no result changes."""
+        expired = [gid for gid, wid in self.state.open_grants.items()
+                   if self.state.workflows[wid].grants[gid]["constraints"]["expires_at"] <= height]
+        for gid in expired:
+            del self.state.open_grants[gid]
 
     def skip_to(self, height: int) -> None:
         """Empty blocks up to ``height``: they change nothing but the height. Used to read a
         Phase 1 log, which does not show empty blocks or rejected operations (§3.5)."""
         if self._block is not None or height < self.state.height:
             raise RuntimeError("cannot skip back, or inside a block")
+        self._drop_expired(height)
         self.state.height = height
 
     def apply(self, operation: str, payload: Any, context: Context) -> Result:
@@ -1402,7 +1439,8 @@ class StateMachine:
         operator = self._operator_of(wf, body)
         grant_id = self.active_grant(wf, body["role"], body["node_id"])
         if grant_id is None:
-            raise RegistryError("the role was already contributed (or its grant revoked); it cannot be withdrawn")
+            raise RegistryError("the role was already contributed (or its grant revoked or closed); it cannot be "
+                                "withdrawn")
         signers = {"withdrawn": ("operator", operator), "no_answer": ("node", body["node_id"]),
                    "missed_deadline": ("ledger", "")}
         if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
@@ -1444,8 +1482,9 @@ class StateMachine:
                 self._commit_grants(wf, payload["grants"])
                 return
             if result["outcome"] == "insufficient":
-                wf.outcome = "insufficient"
+                # The workflow ends, at the end of the block (Amendment 4, §15.2 item 2).
                 wf.current = [a for a in wf.current if a["role"] != body["role"]]
+                self._ending[wf.workflow_id] = True
                 return
             new = next(a for a in result["assignments"] if a["role"] == body["role"])
             wf.current = [dict(new) if a["role"] == body["role"] else a for a in wf.current]
@@ -1510,6 +1549,8 @@ class StateMachine:
         def commit() -> None:
             first = not wf.syntheses
             wf.syntheses.append(payload)
+            if first:  # the workflow ends, at the end of the block (Amendment 4, §15.2 item 1)
+                self._ending.setdefault(wf.workflow_id, False)
             if first:  # a repeat submission (other environment, or a fault) is recorded but not counted twice
                 records.apply_synthesis(self.state.records, task_kind=wf.requirements["task_kind"],
                                         holders=holders, record=payload["record"])
