@@ -282,8 +282,8 @@ def test_a_validator_that_lost_its_store_rejoins_by_block_sync(chain):
     _all_lazy(chain, cp)
     height, position, code = net.commit(cp)
     assert (position, code) == (1, CODE_APPLIED)
-    net.wait_height(height, 3)
-    assert net.find(cp, 3)[:2] == (height, 1)
+    # CometBFT indexes a block's operations after it commits, so the index may lag the height.
+    assert net.wait(lambda: net.find(cp, 3), 60, "the checkpoint in validator 3's index")[:2] == (height, 1)
 
 
 def test_a_validator_killed_at_each_point_of_a_block_rejoins_with_the_same_state(chain):
