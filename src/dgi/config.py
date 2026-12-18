@@ -17,6 +17,7 @@ since ADR 0001 §14.8.
 from __future__ import annotations
 
 import hashlib
+import os
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -266,8 +267,23 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
 
     ``clock``: run the ledger in clock mode, where empty blocks let time pass (ADR 0007 §11.6
     item 2). The default, replay mode, reproduces Phase 1.
+
+    With ``DGI_ORDERER=cometbft`` in the environment, the ledger is ordered by four local CometBFT
+    validators started for this federation (ADR 0007 §19; :mod:`dgi.cometbft.orderer`) in place
+    of the single-validator orderer. It needs the extra ``cometbft`` and ``DGI_COMETBFT_BIN``,
+    and keeps nothing between runs, so it takes no ``state_dir``.
     """
-    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock)
+    orderer = None
+    kind = os.environ.get("DGI_ORDERER", "single")
+    if kind == "cometbft":
+        if state_dir is not None:
+            raise ValueError("DGI_ORDERER=cometbft keeps no ledger between runs: give no state directory")
+        from .cometbft.orderer import start_network_orderer
+        orderer = start_network_orderer(cfg.network_id, clock=clock)
+    elif kind != "single":
+        raise ValueError(f"DGI_ORDERER must be single or cometbft, not {kind!r}")
+    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock,
+                             orderer=orderer)
     store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
     bus = LocalBus(registry)
     clock = LogicalClock()

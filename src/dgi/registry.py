@@ -1662,14 +1662,21 @@ class LocalRegistry:
     :meth:`advance` makes empty blocks, and :meth:`wait_past` waits for blocks (§11.6 item 2).
     """
 
-    def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False) -> None:
+    def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
+                 orderer: Any = None) -> None:
+        """``orderer``: another ordering layer with the single-validator orderer's interface
+        (``app``, ``execute``, ``advance``), such as validators on CometBFT
+        (:class:`dgi.cometbft.orderer.NetworkOrderer`). By default, the single-validator orderer."""
         from .orderer import SingleValidatorOrderer
 
         self.network_id = network_id
         self.path = path
         self.clock = clock
-        self.orderer = SingleValidatorOrderer(network_id, path, clock=clock)
+        self.orderer = orderer if orderer is not None else SingleValidatorOrderer(network_id, path, clock=clock)
         self.machine: StateMachine = self.orderer.app.machine
+        # Where heights pass by themselves, a full payload prepared for the next block can land
+        # later and no longer match: the requests are sent instead (§11.2; ADR 0007 §19).
+        self.requests = bool(getattr(self.orderer, "requests_only", False))
 
     # -- committed state --------------------------------------------------------------
     @property
@@ -1757,13 +1764,15 @@ class LocalRegistry:
         return self._append("beaconRound", self.machine.beacon_round(beacon_seed))
 
     def record_role_assignment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.requests:
+            payload = {"network_id": payload["network_id"], "workflow_id": payload["workflow_id"]}
         return self._append("roleAssignment", payload)
 
     def record_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("recordWithdrawal", payload)
+        return self._append("recordWithdrawal", self._request(payload))
 
     def assign_corroboration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._append("assignCorroboration", payload)
+        return self._append("assignCorroboration", self._request(payload))
 
     def commit_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("commitCalibration", payload)
@@ -1817,6 +1826,13 @@ class LocalRegistry:
             raise RegistryError("replayed head hash does not match")
 
     # -- internals -----------------------------------------------------------
+    def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """A prepared withdrawal or corroboration as its request: without the effects the state
+        machine works out at the operation's position (§11.2)."""
+        if not self.requests:
+            return payload
+        return {k: v for k, v in payload.items() if k not in ("result", "grants")}
+
     def _append(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         result = self.submit(operation, payload)
         if not result.applied:

@@ -67,7 +67,7 @@ jobs:
   cometbft:
     # ADR 0007 §17: the state machine behind four CometBFT v0.40.1 validators, as local processes.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -95,7 +95,22 @@ jobs:
       - name: Four validators (tests/test_cometbft.py)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
-          python -m pytest tests/test_cometbft.py tests/test_extension_vectors.py tests/test_block_interval.py -v -s --basetemp=.cmt-tmp
+          python -m pytest tests/test_cometbft.py tests/test_cometbft_workflow.py tests/test_extension_vectors.py \
+            tests/test_block_interval.py tests/test_submit_fanout.py -v -s --basetemp=.cmt-tmp
+      - name: The mock runs on four validators equal the single-validator orderer's (ADR 0007 §19)
+        run: |
+          export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
+          for orderer in single cometbft; do
+            DGI_ORDERER=$orderer dgi eval --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl \
+              --out ".cmt-runs/$orderer/eval"
+            DGI_ORDERER=$orderer dgi experiment --config configs/pool-mock.toml --tasks benchmarks/phase1-smoke.jsonl \
+              --seeds 2 --configurations A,F --out ".cmt-runs/$orderer/experiment"
+          done
+          # Heights now depend on timing (§17.2): only the ledger's height and head hash may differ.
+          diff -r .cmt-runs/single/experiment .cmt-runs/cometbft/experiment
+          diff <(grep -v '"height":\|"head_hash":' .cmt-runs/single/eval/report.json) \
+               <(grep -v '"height":\|"head_hash":' .cmt-runs/cometbft/eval/report.json)
+          diff .cmt-runs/single/eval/progress.jsonl .cmt-runs/cometbft/eval/progress.jsonl
       - name: Upload the validators' logs
         if: failure()
         uses: actions/upload-artifact@v4

@@ -131,6 +131,9 @@ class LocalNet:
             ("p2p", "allow_duplicate_ip"): "true",
             ("p2p", "addr_book_strict"): "false",
             ("consensus", "timeout_commit"): f'"{self.params.block_interval_ms}ms"',
+            # Validators on one machine: gossip votes and block parts every 10 ms, not 100 ms. A
+            # local setting, which changes how fast a block is agreed, not what is agreed.
+            ("consensus", "peer_gossip_sleep_duration"): '"10ms"',
         }
         for line in path.read_text().splitlines():
             stripped = line.strip()
@@ -201,6 +204,13 @@ class LocalNet:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"drop": drop, "forced_too": forced_too}))
 
+    def insert(self, i: int, txs: list[str]) -> None:
+        """Validator ``i`` adds ``txs`` to the end of each of its proposals, whatever CheckTx says.
+        An empty list makes it honest again."""
+        path = self.nodes[i].app_home / "byzantine.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"insert": txs}))
+
     def crash(self, i: int, point: str, height: int) -> None:
         """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3)."""
         path = self.nodes[i].app_home / "crash.json"
@@ -246,20 +256,33 @@ class LocalNet:
         for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
             self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
 
+    def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
+        """CheckTx of ``tx`` on validator ``i``: (code, log), or the error if the call failed.
+        An operation already in the validator's cache counts as admitted."""
+        raw = "0x" + tx.encode("utf-8").hex()
+        try:
+            body = _get(f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}")
+        except (OSError, RuntimeError, ValueError) as e:  # unreachable, or not an RPC answer
+            return f"validator {i}: {e}"
+        if "error" in body:
+            if "tx already exists in cache" in json.dumps(body["error"]):
+                return 0, ""
+            return f"validator {i}: {body['error']}"
+        return int(body["result"]["code"]), body["result"].get("log", "")
+
     def submit(self, tx: str, *indices: int) -> list[int]:
         """Send an operation to each validator named (all running ones by default), as a client
-        does (§10.6.3 item 8). Returns the CheckTx codes."""
-        raw = "0x" + tx.encode("utf-8").hex()
-        codes = []
+        does (§10.6.3 item 8). Returns the CheckTx codes. Every validator is tried; if any call
+        failed, raises once all were tried, naming each failure."""
+        codes, errors = [], []
         for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
-            url = f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}"
-            body = _get(url)
-            if "error" in body:
-                if "tx already exists in cache" in json.dumps(body["error"]):
-                    codes.append(0)
-                    continue
-                raise RuntimeError(f"broadcast to validator {i}: {body['error']}")
-            codes.append(int(body["result"]["code"]))
+            answer = self.broadcast(tx, i)
+            if isinstance(answer, str):
+                errors.append(answer)
+            else:
+                codes.append(answer[0])
+        if errors:
+            raise RuntimeError("broadcast failed: " + "; ".join(errors))
         return codes
 
     def block(self, height: int, i: int = 0) -> dict[str, Any]:

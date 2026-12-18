@@ -194,3 +194,35 @@ def test_a_request_refused_at_the_cap_is_applied_later_with_the_same_id(staged):
     result = _block(app, [txs["roleAssignment"]])[0]
     assert result.applied and app.machine.open_role_count() == k + 2
     assert result.entry["entry"]["payload"]["grants"]  # the log has the full payload
+
+
+# -- the registry sends requests where heights pass by themselves (ADR 0007 §19.1 item 3) -------
+
+
+def _ledger(monkeypatch, requests_only):
+    from dgi.orderer import SingleValidatorOrderer
+    from dgi.providers import ProviderError
+
+    monkeypatch.setattr(SingleValidatorOrderer, "requests_only", requests_only, raising=False)
+    cfg = load_config(ROOT / "configs" / "pool-mock.toml")
+    cfg = replace(cfg, selection=replace(cfg.selection, acceptance="high_stakes"))
+    tasks = load_tasks(ROOT / "benchmarks" / "nocheck-confirm.jsonl")[:12]
+    fed = build_federation(cfg, tasks)
+    assert fed.registry.requests is requests_only
+
+    def silent(task, hypothesis):  # a reviewer that never answers: its role moves on (recordWithdrawal)
+        raise ProviderError("simulated outage")
+    fed.nodes["node-d"].provider.review = silent
+    records = [fed.workflow.run(t).record for t in tasks]
+    fed.registry.verify_log()
+    return records, fed.registry.entries
+
+
+def test_requests_write_the_ledger_the_full_payloads_write(monkeypatch):
+    """Sent as requests, ``roleAssignment``, ``recordWithdrawal`` and ``assignCorroboration``
+    give the same records and the same Phase 1 log, full payloads and op_ids included."""
+    full = _ledger(monkeypatch, False)
+    requested = _ledger(monkeypatch, True)
+    assert requested == full
+    operations = {e["entry"]["operation"] for e in full[1]}
+    assert {"roleAssignment", "recordWithdrawal", "assignCorroboration"} <= operations
