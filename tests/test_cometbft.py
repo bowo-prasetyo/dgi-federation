@@ -176,6 +176,21 @@ def test_heights_and_so_deadlines_advance_with_no_operations_submitted(chain):
         assert len(txs) == 1 and json.loads(txs[0])["operation"] == INCLUSION_REPORTS
 
 
+def test_a_validator_configured_with_another_block_interval_does_not_start(tmp_path):
+    """Amendment 6 (§18): the application refuses a node whose ``timeout_commit`` is not the
+    genesis block interval, before it serves CometBFT."""
+    net = LocalNet(tmp_path / "net", "interval-check").init()
+    config = net.nodes[0].home / "config" / "config.toml"
+    assert 'timeout_commit = "300ms"' in config.read_text()  # set from the genesis parameter
+    config.write_text(config.read_text().replace('timeout_commit = "300ms"', 'timeout_commit = "1s"'))
+    try:
+        with pytest.raises(RuntimeError, match="exited"):
+            net.start(0)
+    finally:
+        net.stop()
+    assert "the genesis block interval is 300 ms" in (net.nodes[0].home / "app.out").read_text()
+
+
 # -- §17.3 item 2: forced inclusion with real votes ------------------------------------------
 
 

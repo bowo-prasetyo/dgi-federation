@@ -83,6 +83,10 @@ class ConsensusParams:
     g_max: int = G_MAX
     e_max: int = E_MAX
     vote_extensions: bool = False  # on from the first height, or never (§10.6.3 item 10)
+    # The pause after each block, in milliseconds: CometBFT's ``timeout_commit``, which every
+    # validator must be configured with (Amendment 6). A deadline of N blocks lasts at least
+    # about N times this; failed rounds and faulty proposers make it longer.
+    block_interval_ms: int = 1000
 
     @property
     def max_extension_bytes(self) -> int:
@@ -114,6 +118,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
+    if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:
+        raise GenesisError("block_interval_ms must be a non-negative integer (ADR 0007 §18)")
     if params.e_max > E_MAX_LIMIT:
         raise GenesisError(f"E_max {params.e_max} is above {E_MAX_LIMIT} bytes, which a precommit cannot carry "
                            "(ADR 0007 §12.2 item 2)")

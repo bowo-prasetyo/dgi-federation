@@ -21,6 +21,10 @@ What the adapter adds to the application:
   the consensus parameters of §10.6.3 from its ``app_state`` (``{"dgi": {"params": ...}}``);
   vote extensions are on from height 1 exactly when the parameters say so. ``InitChain``
   refuses a request that differs.
+* **The block interval** (Amendment 6, ADR 0007 §18). The application does not start unless
+  its node's ``config.toml`` sets ``timeout_commit`` to the genesis ``block_interval_ms`` and
+  leaves ``skip_timeout_commit`` off. This catches an honest validator's mistake; it cannot
+  show what another validator runs with.
 
 A test may make a validator Byzantine with ``byzantine.json`` in its home (read at each
 ``PrepareProposal``): ``{"drop": [op_id, ...], "forced_too": bool}`` leaves those operations
@@ -36,11 +40,14 @@ import argparse
 import base64
 import json
 import os
+import re
 import socket
 import sys
 import threading
+import tomllib
 import traceback
 from dataclasses import fields
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +104,45 @@ def load_genesis(path: Path) -> Genesis:
             raise GenesisMismatch(f"validator key type {v['pub_key']['type']}: only Ed25519 keys are supported")
         validators.append(Validator(base64.b64decode(v["pub_key"]["value"]), int(v["power"])))
     return Genesis(doc["chain_id"], tuple(validators), params)
+
+
+_DURATION_UNITS = {"ns": 1, "us": 10**3, "µs": 10**3, "μs": 10**3, "ms": 10**6, "s": 10**9, "m": 60 * 10**9,
+                   "h": 3600 * 10**9}
+_DURATION_PART = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
+
+
+def parse_duration(text: str) -> int:
+    """A Go duration (``"300ms"``, ``"1s"``, ``"1m0.5s"``, ``"0"``) in nanoseconds, as CometBFT
+    reads ``timeout_commit``. Negative durations are refused."""
+    if text == "0":
+        return 0
+    pos, total = 0, Fraction(0)
+    while pos < len(text):
+        m = _DURATION_PART.match(text, pos)
+        if m is None:
+            raise ValueError(f"not a duration: {text!r}")
+        total += Fraction(m.group(1)) * _DURATION_UNITS[m.group(2)]
+        pos = m.end()
+    if pos == 0:
+        raise ValueError(f"not a duration: {text!r}")
+    return int(total)
+
+
+def check_node_config(path: Path, params: ConsensusParams) -> None:
+    """The node's ``config.toml`` keeps the genesis block interval (Amendment 6, ADR 0007 §18)."""
+    consensus = tomllib.loads(path.read_text()).get("consensus", {})
+    raw = consensus.get("timeout_commit")
+    try:
+        got = parse_duration(raw) if isinstance(raw, str) else None
+    except ValueError:
+        got = None
+    want = params.block_interval_ms * 10**6
+    if got != want:
+        raise GenesisMismatch(f"timeout_commit is {raw!r} in {path}, but the genesis block interval is "
+                              f"{params.block_interval_ms} ms (ADR 0007 §18)")
+    if consensus.get("skip_timeout_commit", False) is not False:
+        raise GenesisMismatch(f"skip_timeout_commit is on in {path}: it would shorten the genesis block interval "
+                              "(ADR 0007 §18)")
 
 
 def _uvarint(n: int) -> bytes:
@@ -359,8 +405,10 @@ def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
         conn.close()
 
 
-def serve(home: Path, cmt_genesis: Path, port: int) -> None:
-    app = AbciApplication(home, load_genesis(cmt_genesis))
+def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path) -> None:
+    genesis = load_genesis(cmt_genesis)
+    check_node_config(cmt_config, genesis.params)
+    app = AbciApplication(home, genesis)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", port))
@@ -376,12 +424,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--home", type=Path, required=True, help="the application's directory")
     parser.add_argument("--genesis", type=Path, required=True, help="CometBFT's genesis.json")
     parser.add_argument("--port", type=int, required=True, help="the ABCI port on 127.0.0.1")
+    parser.add_argument("--config", type=Path, required=True, help="CometBFT's config.toml, checked against "
+                        "the genesis block interval")
     args = parser.parse_args(argv)
-    serve(args.home, args.genesis, args.port)
+    serve(args.home, args.genesis, args.port, args.config)
 
 
 if __name__ == "__main__":
     main()
 
 
-__all__ = ["AbciApplication", "GenesisMismatch", "load_genesis", "main", "serve"]
+__all__ = ["AbciApplication", "GenesisMismatch", "check_node_config", "load_genesis", "main", "parse_duration",
+           "serve"]

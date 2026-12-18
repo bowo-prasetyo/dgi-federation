@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §18, Amendment 6: the block interval is a consensus parameter (proposed 2026-12-18, with its build). It adds `block_interval_ms` to §10.6.3 and changes §17.1 item 7;
   - §16, Amendment 5: recovery when no validator holds the last extended commit (accepted 2026-12-18, built with it). It changes §10.6.6 (Details) and §10.6.7 item 4. Its Revision 1 (§16.7, accepted 2026-12-18, built with it): no recovery while the extended commit can be produced; it changes §16.2 items 3 and 7 and adds to §10.6.7 item 3;
   - §15, Amendment 4: the end of a workflow and expired grants (accepted 2026-12-18, built with it). It changes §7.1 item 2 and §10.6.3 items 11 and 14;
   - §12, Amendment 3: what the CometBFT spike found (accepted 2026-12-17). It changes §10.3 item 4, §10.6.3 item 6, §10.6.6 item 4 and §10.6.7 item 2, and pins the version and the Python side of ABCI (§5.4);
@@ -426,6 +427,8 @@ What can force an operation in is that **honest validators refuse a block that l
     - **its workflow's state:** a workflow ends only at the end of a block, so no operation in the block, a forced one included, ends the workflow under a later forced operation (Amendment 4, §15.2 item 4). Before it, a forced withdrawal that left its workflow `insufficient` made a later forced withdrawal of the same workflow invalid, against the next paragraph.
 
     Two forced operations are for different roles, so neither touches the state the other's validity reads. The build keeps this true: a new rule that makes a deadline-sensitive operation's validity depend on another operation's effects must be checked against this item, and §10.8 item 6.13 tests it.
+
+15. **The block interval** (Amendment 6, §18). A consensus parameter, `block_interval_ms`, fixes how long a deadline of N blocks lasts at least: every validator's `timeout_commit` must equal it.
 
 #### 10.6.4 What it guarantees, and what it does not
 
@@ -1197,7 +1200,7 @@ On the simulated network of four validators, each with its stores on disk (`test
 4. **The operations an extension reports.** `ExtendVote` receives no mempool, so the adapter keeps the operations CometBFT's mempool admitted: every new operation that passes `CheckTx` (under the mempool limits of §13.2 item 6), less those a committed block included or that no longer pass. `CheckTx` of type `RECHECK` is answered from that copy.
 5. **The genesis.** The application reads CometBFT's `genesis.json`: the chain id and the validators (Ed25519 keys and voting power) from it, the consensus parameters of §10.6.3 from its `app_state` (`{"dgi": {"params": ...}}`). Vote extensions must be on from height 1 exactly when the parameters say so. `InitChain` refuses a request that differs. CometBFT's block size limit is the application's plus 1 MiB for the header and the last commit. A restart configuration (Amendment 5) is refused: its CometBFT side is §16.4's question and is not built (§17.5).
 6. **An unexpected error ends the process** (§10.5). CometBFT loses its connection and stops, and the validator restarts from disk: the application replays its blocks (§10.4 item 6) and CometBFT's handshake gives it what it lacks.
-7. **A local network** (`src/dgi/cometbft/net.py`): four validators, each a CometBFT process and an application process with their own directory, ports taken free, `timeout_commit` 300 ms. Blocks come at that pace even when there is nothing to order, so deadlines in blocks run with the clock (§17.2); `create_empty_blocks` is left at CometBFT's default, since turning it off changes nothing once the first block is made. It submits operations through RPC, reads blocks, results and the application's state (ABCI queries `/state` and `/workflow`), stops validators with SIGKILL, and wipes one's store.
+7. **A local network** (`src/dgi/cometbft/net.py`): four validators, each a CometBFT process and an application process with their own directory, ports taken free, `timeout_commit` 300 ms (set from the genesis's `block_interval_ms` since Amendment 6, §18). Blocks come at that pace even when there is nothing to order, so deadlines in blocks run with the clock (§17.2); `create_empty_blocks` is left at CometBFT's default, since turning it off changes nothing once the first block is made. It submits operations through RPC, reads blocks, results and the application's state (ABCI queries `/state` and `/workflow`), stops validators with SIGKILL, and wipes one's store.
 8. **Test hooks.** A validator becomes Byzantine with `byzantine.json` in its application's directory (it leaves the operations named out of its proposals, forced ones too if told), and crashes at a point of a block with `crash.json`. They are read only if present. A production build would leave them out; until there is one, they stay, named here.
 9. **CI** runs the CometBFT tests in a job of their own: it builds CometBFT v0.40.1 with Go 1.25 (the binary is cached), installs the extra, and runs `tests/test_cometbft.py` with `DGI_COMETBFT_BIN` set. Without the binary, the module is skipped.
 
@@ -1207,7 +1210,7 @@ The state's height is part of the state, so every block changes the app hash. Co
 
 That is what §9 item 6 needs: deadlines are kept by blocks alone. But it has two consequences, for the owner to decide in part 2:
 
-1. **A deadline counted in blocks is a time span set by the timeouts.** The tests use a deadline of 400 blocks. The deadline parameter, and the timeouts, belong together in the genesis.
+1. **A deadline counted in blocks is a time span set by the timeouts.** The tests use a deadline of 400 blocks. The deadline parameter, and the timeouts, belong together in the genesis. Settled by Amendment 6 (§18): the interval is the consensus parameter `block_interval_ms`, and each application checks its node's `timeout_commit` against it.
 2. **§9 item 3 cannot hold as written.** It asks the two replays of item 1, run through four validators, to "give the same tables as item 1, with one operation per block". Under CometBFT, which heights operations land at depends on timing, and so do the deadlines reached. A proposal: run the replays with deadlines long enough that no role of an honest replay reaches one; then the experiment tables and evaluation results must be identical to item 1, and every validator must reach the same app hash at every height. Item 6's test of deadlines reached through blocks alone stays on the single-validator orderer, where heights are exact.
 
 ### 17.3 Checks
@@ -1243,3 +1246,41 @@ The whole module takes about two and a half minutes. The censoring test passed f
 ### 17.6 The build order
 
 §9's build order puts commit and reveal (§7; §9 items 5 and 7, §11.7 items 5 to 9) before CometBFT. They are not built yet: `publishAnswer` and the reveal of reference answers still wait. This part brings CometBFT in first. It does not depend on commit and reveal, and they do not depend on it: both run on the same state machine. **The owner's decision** (2026-12-18): keep this order. CometBFT comes first, and commit and reveal follows as its own step. §9's build order is amended to match: (1) the split and the new clock; (2) CometBFT, items 3 and 4 and §10.8's repeats; (3) commit and reveal, items 5 and 7. §9 item 3's replays, restated as §17.2 proposes, wait for commit and reveal only where item 7 needs them.
+
+## 18. Amendment 6: the block interval is a consensus parameter
+
+- **Status:** Proposed (2026-12-18), with its build. It settles §17.2 item 1 as the owner decided: deadlines stay counted in blocks, and the time a block takes is fixed in the genesis. It changes §10.6.3 (a new parameter) and §17.1 item 7.
+
+### 18.1 Context
+
+1. **A deadline is a number of blocks, and a block's length is set by each node.** Blocks come at the pace of CometBFT's `timeout_commit` (§17.2), but that is a line of each validator's own `config.toml`. The genesis fixed the deadlines and nothing about how long they last. Validators could agree on every height and still mean different spans of time by a deadline.
+2. **CometBFT v0.40.1 has no chain-wide setting for it.** Its documentation describes `FinalizeBlock`'s `next_block_delay`, which lets the application set the pause in place of `timeout_commit`, but the v0.40.1 code does not have the field (neither its `.proto` files nor its Go code): it is documented for a later release. `timeout_commit` is the only control.
+3. **Who sets the pace.** A height starts once validators with more than two thirds of the power have committed the last one and waited their `timeout_commit`; the proposer of the height then proposes. A validator with a longer `timeout_commit` delays mostly the heights it proposes, by up to `timeout_propose` (3 s by default), after which the next round's proposer takes over. Failed rounds and network delay lengthen blocks whatever the settings.
+
+### 18.2 Decision
+
+1. **Deadlines stay counted in blocks** (§9 item 6, unchanged). The alternative, counting them in the block header's time (agreed by every validator), was considered and not taken: it would change item 6 and the simulated network, which has no clock.
+2. **A new consensus parameter, `block_interval_ms`** (§10.6.3): the pause after each block, in milliseconds, a non-negative integer, 1,000 by default (CometBFT's default `timeout_commit`). It is in the genesis's `app_state`, with the other parameters, and so in the genesis hash a recovery vote signs (§16). Like the other parameters, it is not in the app hash: nothing changes it after genesis.
+3. **Every validator runs with it.** The application does not start unless its node's `config.toml` sets `consensus.timeout_commit` to exactly `block_interval_ms` (any Go duration of the same length) and leaves `skip_timeout_commit` off. The ABCI adapter reads the file named by its `--config` argument, which is required. This catches an honest operator's mistake. It cannot show what another validator runs with: a faulty validator can still change its own timeouts, and, by item 1.3, slow mainly the heights it proposes.
+4. **What a deadline means in time.** A deadline of N blocks lasts at least about N × `block_interval_ms`, plus the time to agree on each block, and longer when rounds fail or proposers are slow. A deadline that must give a member a certain time sets N from that minimum. The local network uses 300 ms; the tests' deadline of 400 blocks is therefore at least about two minutes.
+5. **When CometBFT has `next_block_delay`.** If the pinned version moves to one that has it, `FinalizeBlock` returns `block_interval_ms` there, and the check of item 3 is dropped. That is a version change (§12.2), proposed when it comes.
+
+### 18.3 Build
+
+- `ConsensusParams.block_interval_ms` and its check in `check_params` (`src/dgi/consensus.py`).
+- `parse_duration`, which reads a Go duration as CometBFT does, and `check_node_config`, in `src/dgi/cometbft/app.py`. `serve` checks the node's configuration before it opens its port; the command line takes `--config`.
+- The local network (`src/dgi/cometbft/net.py`) writes every node's `timeout_commit` from the genesis parameter (300 ms) and passes `--config` to each application. Its own `timeout_commit` setting is gone.
+- CI's CometBFT job also runs `tests/test_block_interval.py`.
+
+### 18.4 Checks
+
+| Check | Test | Result |
+|---|---|---|
+| `block_interval_ms` is a non-negative integer (0 allowed, as CometBFT allows `0s`); 1,000 by default | `tests/test_block_interval.py::test_the_block_interval_is_a_non_negative_integer_of_the_genesis` | passes |
+| It is part of the genesis hash | `test_the_block_interval_is_part_of_the_genesis_hash` | passes |
+| Go durations are read as CometBFT reads them (`0`, `300ms`, `1.5s`, `1m0.5s`, `10µs`, ...), and malformed or negative ones are refused | `test_go_durations_are_read_as_cometbft_reads_them`, `test_a_malformed_duration_is_refused` | passes |
+| A node whose `timeout_commit` equals the interval may run, however it is written; one with another value, a value that is not a duration, no value, or `skip_timeout_commit` on is refused | `test_a_node_whose_timeout_commit_is_the_genesis_interval_may_run`, `test_a_node_configured_otherwise_is_refused` | passes |
+| CometBFT's `genesis.json` carries the interval to the application | `test_the_genesis_file_carries_the_interval` | passes |
+| On a real node: each node's `timeout_commit` is set from the genesis, and a validator set to 1 s against a genesis of 300 ms does not start, with the reason in its log | `tests/test_cometbft.py::test_a_validator_configured_with_another_block_interval_does_not_start` | passes |
+| With nothing submitted, heights advance and an open role's remaining blocks shrink (§17.2) | `test_heights_and_so_deadlines_advance_with_no_operations_submitted` | passes |
+| The other CometBFT tests, with the interval now from the genesis | `tests/test_cometbft.py` | pass |
