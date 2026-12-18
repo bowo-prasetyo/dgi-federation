@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §21, Amendment 7: the CometBFT side of recovery (proposed 2026-12-18, with its build). It answers §16.4 and adds §21.2 items 3 and 5 to the procedure of §16.2;
   - §18, Amendment 6: the block interval is a consensus parameter (accepted 2026-12-18, built with it). It adds `block_interval_ms` to §10.6.3 and changes §17.1 item 7;
   - §16, Amendment 5: recovery when no validator holds the last extended commit (accepted 2026-12-18, built with it). It changes §10.6.6 (Details) and §10.6.7 item 4. Its Revision 1 (§16.7, accepted 2026-12-18, built with it): no recovery while the extended commit can be produced; it changes §16.2 items 3 and 7 and adds to §10.6.7 item 3;
   - §15, Amendment 4: the end of a workflow and expired grants (accepted 2026-12-18, built with it). It changes §7.1 item 2 and §10.6.3 items 11 and 14;
@@ -1136,7 +1137,7 @@ The simulator's proposers rotate by index, while CometBFT gives each validator t
 
 ### 16.4 Not settled here: the CometBFT side
 
-How CometBFT v0.40.1 restarts at H + 1 without the extended commit of H (a new genesis with an initial height, or a repair of its stores), whether it accepts the same chain id, how the application puts the certificate first in block H + 1 (in `PrepareProposal`, where there is no last extended commit), and how a remote signer signs the recovery bytes, are the spike's questions in build step 2, when CometBFT is integrated. Nothing here depends on the answers but the mechanics of the restart.
+How CometBFT v0.40.1 restarts at H + 1 without the extended commit of H (a new genesis with an initial height, or a repair of its stores), whether it accepts the same chain id, how the application puts the certificate first in block H + 1 (in `PrepareProposal`, where there is no last extended commit), and how a remote signer signs the recovery bytes, are the spike's questions in build step 2, when CometBFT is integrated. Nothing here depends on the answers but the mechanics of the restart. (Answered in §21, Amendment 7.)
 
 ### 16.5 Build
 
@@ -1240,7 +1241,7 @@ The whole module takes about two and a half minutes. The censoring test passed f
 - **§9 items 3 and 4** (built in §19): the replays through four validators (with item 3 restated, §17.2), and one faulty validator of four (a workflow finishes with one stopped; a forged synthesis in a proposal is rejected). They need the workflow runner on this network.
 - **§10.8 item 6.8, the round attack with real votes** (built in §20). An application never receives another validator's round 0 extension signature: `VerifyVoteExtension` gives the extension without it, and `local_last_commit` holds the commit round only. A proposer presenting round 0 extensions needs a modified CometBFT node. Part 2 decides whether to build one, or to rest on the simulated network's test together with CometBFT giving the commit round (shown above).
 - **§12.3 item 3:** a validator without the extended commit does not start. It needs a store without it, as after an offline state sync.
-- **Amendment 5's CometBFT side** (§16.4): restarting at H + 1 with a certificate, the chain id, and a remote signer for recovery votes.
+- **Amendment 5's CometBFT side** (§16.4; built in §21, but for the remote signer): restarting at H + 1 with a certificate, the chain id, and a remote signer for recovery votes.
 - **§11.7 item 10** (ABCI fields), with the round attack (built in §20).
 
 ### 17.6 The build order
@@ -1358,4 +1359,62 @@ The fields this rests on, as ABCI gives them: `ProcessProposal` and `FinalizeBlo
 
 ### 20.4 Still to do in part 2
 
-§12.3 item 3 (a validator without the extended commit does not start), and Amendment 5's CometBFT side (§16.4), as its own amendment.
+§12.3 item 3 (a validator without the extended commit does not start). Amendment 5's CometBFT side is Amendment 7 (§21).
+
+## 21. Amendment 7: the CometBFT side of recovery
+
+- **Status:** Proposed (2026-12-18), with its build. It answers the questions §16.4 left to build step 2, and builds Amendment 5 on CometBFT v0.40.1. It changes no rule of §16.2. It adds what CometBFT needs (item 2.3), and one duty for a validator that signs a recovery vote (item 2.5).
+
+### 21.1 Context
+
+Amendment 5 restarts a chain that no validator can continue: every validator has lost the extended commit of the last height H, so no proposer can make the reports of H + 1. A recovery certificate stands in for them. §16.4 left four questions to CometBFT's integration: how CometBFT restarts at H + 1 without the extended commit of H, whether it keeps the chain id, how the certificate gets first into block H + 1, and how a remote signer signs a recovery vote. Until now the ABCI adapter refused a genesis with recoveries.
+
+### 21.2 Decision
+
+1. **The restart configuration is CometBFT's `genesis.json`.** It is the chain's genesis with:
+   - the new recovery appended to `app_state.dgi.recoveries`, after any earlier ones;
+   - `initial_height` set to H + 1;
+   - `app_hash` set to the app hash at H (hex).
+
+   The chain id, the validators and the consensus parameters are unchanged (§16.2 item 2). CometBFT accepts the same chain id: it keeps no record of past chains. The application refuses a genesis whose `initial_height` and `app_hash` are not those of its last recovery, or, without a recovery, not 1 and empty. CometBFT writes `initial_height` "0" for 1, and so does the check.
+2. **The validators restart from an empty CometBFT store.** Each validator replaces its `genesis.json`, clears CometBFT's store and its signer's last-signed state (`cometbft unsafe-reset-all`), keeps its application's store, and starts. Clearing the signer's state lets a validator sign at H + 1 again, though it may have signed prevotes or precommits at H + 1 on the old chain before it stopped. Those were for a block that was never committed, and no block of the old chain at H + 1 can be committed after the recovery (§16.2 item 4). CometBFT could still treat an old vote and a new one as a duplicate vote if someone submits them as evidence. The state machine takes no action on evidence. The application must hold the blocks up to H: one whose store ends below H does not start, and says so. CometBFT's block sync cannot give it those blocks, since the new store begins at H + 1. It needs a copy of another validator's application store, which it checks block by block as it loads (§10.4).
+3. **What CometBFT v0.40.1 needs: `InitChain` at H + 1.** If CometBFT starts with an empty store and an application that reports height H, its handshake only checks the app hash against the genesis. It saves no state, and the node then fails with a nil validator set before it starts. So, under a restart configuration and until the application commits past H, the adapter reports no block (`Info` height 0). CometBFT then calls `InitChain` with the genesis, and the adapter answers with the app hash at H. It checks that `InitChain`'s initial height is H + 1, and leaves the application's state as it is. This is what a chain that begins at `initial_height` H + 1 is to CometBFT. After the first block it reports its height as before.
+4. **The certificate is first in block H + 1.** `PrepareProposal` at H + 1 gives no `local_last_commit`. The adapter puts the certificate of the recovery package in its place. The operators install the package as `recovery.json` in each application's directory (§16.2 item 7). The application refuses to start with a package for another configuration. A validator without a package proposes no certificate: its proposal is rejected and a later round's proposer proposes, and the adapter logs the reason. `ProcessProposal` and `FinalizeBlock` check the certificate as §16.2 item 5 says, as before.
+5. **A validator keeps the operations its recovery vote reports.** A recovery vote's extension is made over the operations clients sent again before the cutoff (§16.2 item 3). Mempools are empty after the restart. If nobody sent a forced operation again, no proposer would hold it, every honest validator would reject a block H + 1 without it, and the chain would wait until a client sent it again, forever if none did. §11.6 item 3 rests on "the validators that reported the operation hold it". To keep that true, a validator keeps the operations it reported with its vote (`recovery-votes.json`), and its proposal for H + 1 offers them. More than a third of the power reported each forced operation, so a later round's proposer holds it.
+6. **The tool.** `python -m dgi.cometbft.recovery` gives the procedure's steps (§16.2 item 7) as commands:
+   - `stop-point`: a validator's stop point, from its application's store;
+   - `restart`: the restart configuration, from the genesis and the stop point;
+   - `vote`: a validator's recovery vote, with its consensus key and the operations sent again;
+   - `certificate`: the recovery package, checked.
+
+   `vote` keeps §16.2 items 1 and 4 and Revision 1. It refuses while the validator's CometBFT store is present (the extended commit may be in it; §16.7). It refuses a key that is not a validator's, and a stop point that is not the validator's own. It gives the same vote again for the same configuration, and refuses another configuration for the same number.
+7. **A remote signer cannot sign a recovery vote.** Recovery bytes are not a message CometBFT's signer protocol carries (§16.2 item 3 makes them unlike any). The tool signs with the key in `priv_validator_key.json`. A validator whose key is held by a remote signer (a KMS) signs with the key's holder's own tool, outside CometBFT. This is not built.
+
+### 21.3 Build
+
+- `src/dgi/cometbft/recovery.py`: the tool of item 2.6, and `load_package` and `kept_operations` for the adapter.
+- `src/dgi/cometbft/app.py`:
+  - `load_genesis` reads the recoveries and checks `initial_height` and `app_hash` (item 2.1);
+  - the adapter loads the package and the kept operations at start, and refuses an application store that ends below H (item 2.2);
+  - `Info` and `InitChain` follow item 2.3;
+  - `PrepareProposal` at H + 1 follows items 2.4 and 2.5.
+- `src/dgi/cometbft/net.py`: `LocalNet.lose_engine` deletes a stopped validator's CometBFT store and keeps its application's; `LocalNet.install_restart` installs the configuration and package and resets the store.
+- CI's CometBFT job runs `tests/test_cometbft_recovery.py` and `tests/test_restart_genesis.py`.
+
+### 21.4 Checks
+
+| Check | Test | Result |
+|---|---|---|
+| On four validators: the chain stops at a height all four committed, every validator loses its CometBFT store, the tool gives the stop point, the configuration, four votes and the package. CometBFT restarts at H + 1 under the same chain id. Block H + 1 carries the certificate first and the operation it forces at position 1, applied, although every proposer leaves it out unless forced and no client sends it again. The chain goes on, and the validators agree on the app hash | `tests/test_cometbft_recovery.py::test_a_chain_no_validator_can_continue_recovers_under_a_certificate` | passes |
+| The tool refuses a vote while the CometBFT store is present, gives the same vote again for the same configuration, and refuses a second configuration for the same number. The application refuses a package for another configuration | the same test | passes |
+| A validator whose application store ends below the stop point does not start under the restart configuration, and says why | `tests/test_cometbft_recovery.py::test_an_application_refuses_a_restart_it_cannot_serve` | passes |
+| The restart configuration keeps the chain id, validators and parameters, starts at H + 1 on the app hash at H, and a second recovery leaves the first's configuration hash unchanged | `tests/test_restart_genesis.py::test_the_restart_configuration_keeps_the_chain_and_starts_after_the_stop_point` | passes |
+| A genesis whose `initial_height` or `app_hash` disagrees with its last recovery, or that is not 1 and empty without one, is refused; so are unknown fields of `app_state.dgi` | `test_a_restart_configuration_whose_start_disagrees_with_its_recovery_is_refused`, `test_a_genesis_without_a_recovery_starts_at_height_one_on_no_state`, `test_unknown_fields_of_the_application_state_are_refused` | passes |
+| A package is loaded only for its configuration, and votes with two thirds of the power, not more, make none | `test_a_package_is_installed_only_for_its_configuration` | passes |
+| The rest of the CometBFT tests, with the genesis check | `tests/test_cometbft.py` and the others | pass |
+
+### 21.5 Not settled here
+
+1. **A remote signer** (item 2.7).
+2. **A validator whose application store was lost too** (item 2.2) restarts from a copy of another's. Copying and checking are not built.
+3. **Light clients across a restart.** Block H + 1 has no last block id, and its header does not link to block H. A light client that follows headers one by one needs the restart configuration to cross it. It is not tested here; a light client is not part of the build.
