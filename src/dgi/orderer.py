@@ -63,6 +63,8 @@ from .consensus import (
     candidates,
     decode_extension,
     encode_extension,
+    is_certificate,
+    verify_certificate,
     verify_reports,
 )
 from .registry import (
@@ -419,7 +421,8 @@ class Application:
     # -- vote extensions (§10.6.3 item 2, Amendment 3 item 1) ----------------------------
     def extensions_at(self, height: int) -> bool:
         """Does the block at ``height`` carry inclusion reports? Not at the first height: there is
-        no extended commit before it (§10.6.6, Details)."""
+        no extended commit before it (§10.6.6, Details). After a recovery, the first block carries
+        the recovery certificate in their place (Amendment 5)."""
         return self.params.vote_extensions and height >= 2
 
     def extend_vote(self, block_hash: str, txs: list[str]) -> bytes:
@@ -461,8 +464,17 @@ class Application:
         """The operations the reports force into the block at ``height``, in their order (§10.6.3
         items 3 and 12): (deadline, role key, op_id). Raises ``ReportsError`` if the reports fail
         §10.6.6. Reads committed state, which must be at ``height - 1``."""
-        votes = verify_reports(self.genesis, payload, height=height - 1, commit_round=commit_round,
-                               block_hash=self.last_block_hash)
+        rec = next((r for r in self.genesis.recoveries if r.height + 1 == height), None)
+        if rec is not None:
+            # The first block after a recovery forces from the certificate, never from nothing
+            # (Amendment 5, §16.2 item 5), checked against the configuration it was signed for.
+            votes = verify_certificate(self.genesis.restart(rec.number), payload, block_hash=self.last_block_hash,
+                                       app_hash=self.info()[1])
+        elif is_certificate(payload):
+            raise ReportsError("a recovery certificate is carried only by the first block after its recovery")
+        else:
+            votes = verify_reports(self.genesis, payload, height=height - 1, commit_round=commit_round,
+                                   block_hash=self.last_block_hash)
         roles = self.machine.roles_with_deadline(height)
         chosen = candidates(votes, self.genesis.total_power)
         return sorted((roles[key], key, op_id) for key, op_id in chosen.items() if key in roles)

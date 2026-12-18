@@ -20,6 +20,16 @@ its block, with payload ``{"height": h, "round": r, "votes": [...]}``; each vote
 no precommit signature or block id to the application, so a vote is bound to the
 committed block by its extension's first 32 bytes and its extension signature
 (§10.6.6 item 4, as Amendment 3 item 1 amends it).
+
+**Recovery** (§16, Amendment 5). If no validator holds the extended commit of the last
+height H, the chain stops, and resumes only with a **recovery certificate**: recovery
+votes from validators with more than two thirds of the power, each signed with the
+validator's consensus key over sign bytes of its own (:func:`recovery_sign_bytes`),
+naming the recovery's number, the block H and its app hash, the restart configuration
+(the genesis with its :class:`Recovery`, by :func:`genesis_hash`), and carrying a fresh
+extension. The first block after the restart starts with it, as ``inclusionReports``
+with payload ``{"recovery": n, "height": H, "block_hash", "app_hash", "config_hash",
+"votes": [...]}``, and forces as the reports would (:func:`verify_certificate`).
 """
 
 from __future__ import annotations
@@ -27,8 +37,9 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import struct
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -118,14 +129,45 @@ def check_params(params: ConsensusParams, validators: int) -> None:
 
 
 @dataclass(frozen=True)
+class Recovery:
+    """What a restart configuration adds to the genesis (Amendment 5, §16.2 item 2): the
+    recovery's number, counting from 1, and the last committed block H, by its hash and its
+    app hash. The chain resumes at H + 1. A restart configuration is the chain's genesis with
+    every recovery so far, in order, and changes nothing else."""
+
+    number: int
+    height: int
+    block_hash: str
+    app_hash: str
+
+    def __post_init__(self) -> None:
+        for name in ("number", "height"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise GenesisError(f"a recovery's {name} is a positive integer")
+        for name in ("block_hash", "app_hash"):
+            try:
+                hash_bytes(getattr(self, name))
+            except ValueError as e:
+                raise GenesisError(f"a recovery's {name} is a sha256 hash") from e
+
+
+@dataclass(frozen=True)
 class Genesis:
     chain_id: str
     validators: tuple[Validator, ...] = ()
     params: ConsensusParams = field(default_factory=ConsensusParams)
+    recoveries: tuple[Recovery, ...] = ()  # in a restart configuration, every recovery so far (Amendment 5)
 
     def __post_init__(self) -> None:
         if self.params.vote_extensions and not self.validators:
             raise GenesisError("vote extensions need a validator set")
+        if self.recoveries and not self.params.vote_extensions:
+            raise GenesisError("a recovery restores the extended commit, which exists only with vote extensions")
+        if [r.number for r in self.recoveries] != list(range(1, len(self.recoveries) + 1)):
+            raise GenesisError("recoveries are numbered 1, 2, ... in order")
+        if any(a.height >= b.height for a, b in zip(self.recoveries, self.recoveries[1:])):
+            raise GenesisError("each recovery is at a later height than the one before")
         addresses = [v.address for v in self.validators]
         if len(set(addresses)) != len(addresses):
             raise GenesisError("a validator appears twice")
@@ -139,6 +181,29 @@ class Genesis:
 
     def validator(self, address: str) -> Validator | None:
         return next((v for v in self.validators if v.address == address), None)
+
+    @property
+    def recovery(self) -> Recovery | None:
+        """The latest recovery, or None."""
+        return self.recoveries[-1] if self.recoveries else None
+
+    def restart(self, number: int) -> Genesis:
+        """The restart configuration of recovery ``number``: this genesis with the recoveries up to
+        it. Its certificate was signed for that configuration, and is checked against it."""
+        return replace(self, recoveries=self.recoveries[:number])
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"chain_id": self.chain_id,
+                "validators": [{"public_key": v.public_key.hex(), "power": v.power} for v in self.validators],
+                "params": asdict(self.params),
+                "recoveries": [asdict(r) for r in self.recoveries]}
+
+
+def genesis_hash(genesis: Genesis) -> str:
+    """The hash of a genesis or restart configuration: canonical JSON (sorted keys, no
+    whitespace). A recovery vote signs it, so every signer agrees on one restart."""
+    data = json.dumps(genesis.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -316,9 +381,131 @@ def candidates(votes: list[VerifiedVote], total_power: int) -> dict[bytes, str]:
     return chosen
 
 
+# ---------------------------------------------------------------------------
+# Recovery (Amendment 5)
+# ---------------------------------------------------------------------------
+
+# CometBFT signs ``uvarint(len(body)) || body`` (votes, proposals, vote extensions). A first byte
+# 0 says the body is empty, so the whole of those sign bytes is the single byte 0; these are
+# longer, and so never equal sign bytes CometBFT makes or accepts (§16.2 item 3).
+RECOVERY_DOMAIN = b"\x00DGI recovery vote v1\x00"
+CERTIFICATE_FIELDS = {"recovery", "height", "block_hash", "app_hash", "config_hash", "votes"}
+
+
+def recovery_sign_bytes(*, chain_id: str, recovery: int, height: int, block_hash: str, app_hash: str,
+                        config_hash: str, extension: bytes) -> bytes:
+    """What a recovery vote signs (§16.2 item 3): the domain, the chain id, the recovery's number,
+    the height H, the hashes of block H, its app hash and the restart configuration, and the
+    extension."""
+    cid = chain_id.encode("utf-8")
+    return (RECOVERY_DOMAIN + _uvarint(len(cid)) + cid + struct.pack(">QQ", recovery, height)
+            + hash_bytes(block_hash) + hash_bytes(app_hash) + hash_bytes(config_hash)
+            + _uvarint(len(extension)) + extension)
+
+
+def make_recovery_vote(key: Ed25519PrivateKey, genesis: Genesis, extension: bytes) -> dict[str, str]:
+    """A validator's recovery vote for the restart configuration ``genesis``."""
+    rec = genesis.recovery
+    if rec is None:
+        raise GenesisError("a recovery vote is for a restart configuration")
+    sign = recovery_sign_bytes(chain_id=genesis.chain_id, recovery=rec.number, height=rec.height,
+                               block_hash=rec.block_hash, app_hash=rec.app_hash, config_hash=genesis_hash(genesis),
+                               extension=extension)
+    return {"validator": Validator(public_bytes(key), 1).address,
+            "extension": base64.b64encode(extension).decode("ascii"),
+            "signature": base64.b64encode(key.sign(sign)).decode("ascii")}
+
+
+def certificate(genesis: Genesis, votes: list[dict[str, str]]) -> dict[str, Any]:
+    """The certificate payload for ``genesis`` (a restart configuration) and its votes."""
+    rec = genesis.recovery
+    if rec is None:
+        raise GenesisError("a certificate is for a restart configuration")
+    return {"recovery": rec.number, "height": rec.height, "block_hash": rec.block_hash, "app_hash": rec.app_hash,
+            "config_hash": genesis_hash(genesis), "votes": votes}
+
+
+def is_certificate(payload: Any) -> bool:
+    return isinstance(payload, dict) and "recovery" in payload
+
+
+def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None = None,
+                       app_hash: str | None = None) -> list[VerifiedVote]:
+    """§16.2 items 2 to 5 on a recovery certificate, under the restart configuration ``genesis``.
+
+    The certificate must name the configuration's recovery number, height H, block H and app
+    hash, and the configuration itself by its hash; a validator also passes its own committed
+    ``block_hash`` and ``app_hash`` at H, which must be the same. Every vote must pass, as in
+    §10.6.6: its validator is in the set, once; its extension is well formed and names block H;
+    its signature verifies over :func:`recovery_sign_bytes`. The votes must carry more than two
+    thirds of the voting power."""
+    rec = genesis.recovery
+    if rec is None:
+        raise ReportsError("a recovery certificate is valid only under a restart configuration")
+    if not isinstance(payload, dict) or set(payload) != CERTIFICATE_FIELDS:
+        raise ReportsError("a recovery certificate has exactly the fields " + ", ".join(sorted(CERTIFICATE_FIELDS)))
+    config = genesis_hash(genesis)
+    for name, want in (("recovery", rec.number), ("height", rec.height)):
+        if type(payload[name]) is not int or payload[name] != want:
+            raise ReportsError(f"a certificate for {name} {payload[name]!r}, not {want}")
+    for name, want in (("block_hash", rec.block_hash), ("app_hash", rec.app_hash), ("config_hash", config)):
+        if payload[name] != want:
+            raise ReportsError(f"a certificate naming {name} {payload[name]!r}, not {want}")
+    for name, have, want in (("block", block_hash, rec.block_hash), ("app hash", app_hash, rec.app_hash)):
+        if have is not None and have != want:
+            raise ReportsError(f"the restart names {name} {want} at height {rec.height}, but this validator "
+                               f"committed {have}")
+    votes = payload["votes"]
+    if not isinstance(votes, list):
+        raise ReportsError("the votes are a list")
+    verified, seen = [], set()
+    for vote in votes:
+        if not isinstance(vote, dict) or set(vote) != {"validator", "extension", "signature"}:
+            raise ReportsError("a vote has exactly the fields validator, extension and signature")
+        validator = genesis.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
+        if validator is None:
+            raise ReportsError(f"recovery vote from {vote['validator']!r}, not in the validator set")
+        if validator.address in seen:
+            raise ReportsError(f"two recovery votes from {validator.address}")
+        seen.add(validator.address)
+        extension, signature = _b64(vote["extension"], "extension"), _b64(vote["signature"], "signature")
+        named, entries = decode_extension(extension, genesis.params)
+        if named != rec.block_hash:
+            raise ReportsError(f"the extension of {validator.address} names block {named}, not {rec.block_hash}")
+        sign = recovery_sign_bytes(chain_id=genesis.chain_id, recovery=rec.number, height=rec.height,
+                                   block_hash=rec.block_hash, app_hash=rec.app_hash, config_hash=config,
+                                   extension=extension)
+        try:
+            Ed25519PublicKey.from_public_bytes(validator.public_key).verify(signature, sign)
+        except (InvalidSignature, ValueError) as e:
+            raise ReportsError(f"the recovery vote of {validator.address} does not verify") from e
+        verified.append(VerifiedVote(validator, tuple(entries)))
+    power = sum(v.validator.power for v in verified)
+    if 3 * power <= 2 * genesis.total_power:
+        raise ReportsError(f"the recovery votes carry {power} of {genesis.total_power} voting power: not more than "
+                           "two thirds")
+    return verified
+
+
+def recovery_equivocations(first: tuple[Genesis, dict[str, Any]], second: tuple[Genesis, dict[str, Any]]) -> list[str]:
+    """The validators that signed two different recovery votes for the same chain and recovery
+    number: public evidence (§16.2 item 4). Each argument is a restart configuration and a
+    certificate that passes :func:`verify_certificate` under it."""
+    (g1, c1), (g2, c2) = first, second
+    verify_certificate(g1, c1)
+    verify_certificate(g2, c2)
+    if g1.chain_id != g2.chain_id or c1["recovery"] != c2["recovery"]:
+        return []
+    signed = {v["validator"]: (c1["config_hash"], v["extension"]) for v in c1["votes"]}
+    return sorted(v["validator"] for v in c2["votes"]
+                  if v["validator"] in signed and signed[v["validator"]] != (c2["config_hash"], v["extension"]))
+
+
 __all__ = [
     "E_MAX", "G_MAX", "MAX_BLOCK_BYTES", "MAX_DEADLINE_OPERATION_BYTES", "ConsensusParams", "Genesis",
-    "GenesisError", "ReportsError", "Validator", "VerifiedVote", "candidates", "check_params",
-    "decode_extension", "encode_extension", "hash_bytes", "make_vote", "private_key", "public_bytes",
-    "reports_bound", "role_key", "sign_extension", "verify_reports", "vote_extension_sign_bytes",
+    "GenesisError", "Recovery", "ReportsError", "Validator", "VerifiedVote", "candidates", "certificate",
+    "check_params", "decode_extension", "encode_extension", "genesis_hash", "hash_bytes", "is_certificate",
+    "make_recovery_vote", "make_vote", "private_key", "public_bytes", "recovery_equivocations",
+    "recovery_sign_bytes", "reports_bound", "role_key", "sign_extension", "verify_certificate", "verify_reports",
+    "vote_extension_sign_bytes",
 ]
