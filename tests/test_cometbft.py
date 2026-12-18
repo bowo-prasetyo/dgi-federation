@@ -340,3 +340,28 @@ def test_a_validator_killed_at_each_point_of_a_block_rejoins_with_the_same_state
         target = net.height(0)
         net.wait_height(target, 3, timeout=120)
         assert net.block(target, 3)["app_hash"] == net.block(target, 0)["app_hash"], point
+
+
+def test_a_client_sends_to_every_validator_so_one_that_keeps_an_operation_cannot_bury_it(chain):
+    """With no mempool gossip, and validator 0 leaving the checkpoint out of every proposal, the
+    checkpoint reaches a block only because the client sent it to the other validators too
+    (§10.6.3 item 8, §19.1). A client that stopped at the first validator to admit it would
+    leave it with validator 0 alone."""
+    from dgi.cometbft.orderer import NetworkOrderer
+
+    net = chain.net
+    cp = chain.checkpoint("hypothesis")
+    net.stop()
+    for node in net.nodes:  # no validator passes on what its mempool holds
+        path = node.home / "config" / "config.toml"
+        text = path.read_text()
+        assert text.count("\nbroadcast = true\n") == 1
+        path.write_text(text.replace("\nbroadcast = true\n", "\nbroadcast = false\n"))
+    net.byzantine(0, [_op_id(cp)], forced_too=True)
+    net.start()
+    net.wait_ready()
+    orderer = NetworkOrderer(net, chain.genesis())
+    assert orderer.submit(cp).applied
+    height, _, code = net.wait(lambda: net.find(cp), timeout=60, what="the checkpoint in a block")
+    assert code == CODE_APPLIED
+    assert net.block(height)["proposer"] != net.validator_address(0)

@@ -256,20 +256,33 @@ class LocalNet:
         for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
             self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
 
+    def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
+        """CheckTx of ``tx`` on validator ``i``: (code, log), or the error if the call failed.
+        An operation already in the validator's cache counts as admitted."""
+        raw = "0x" + tx.encode("utf-8").hex()
+        try:
+            body = _get(f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}")
+        except (OSError, RuntimeError, ValueError) as e:  # unreachable, or not an RPC answer
+            return f"validator {i}: {e}"
+        if "error" in body:
+            if "tx already exists in cache" in json.dumps(body["error"]):
+                return 0, ""
+            return f"validator {i}: {body['error']}"
+        return int(body["result"]["code"]), body["result"].get("log", "")
+
     def submit(self, tx: str, *indices: int) -> list[int]:
         """Send an operation to each validator named (all running ones by default), as a client
-        does (§10.6.3 item 8). Returns the CheckTx codes."""
-        raw = "0x" + tx.encode("utf-8").hex()
-        codes = []
+        does (§10.6.3 item 8). Returns the CheckTx codes. Every validator is tried; if any call
+        failed, raises once all were tried, naming each failure."""
+        codes, errors = [], []
         for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
-            url = f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}"
-            body = _get(url)
-            if "error" in body:
-                if "tx already exists in cache" in json.dumps(body["error"]):
-                    codes.append(0)
-                    continue
-                raise RuntimeError(f"broadcast to validator {i}: {body['error']}")
-            codes.append(int(body["result"]["code"]))
+            answer = self.broadcast(tx, i)
+            if isinstance(answer, str):
+                errors.append(answer)
+            else:
+                codes.append(answer[0])
+        if errors:
+            raise RuntimeError("broadcast failed: " + "; ".join(errors))
         return codes
 
     def block(self, height: int, i: int = 0) -> dict[str, Any]:

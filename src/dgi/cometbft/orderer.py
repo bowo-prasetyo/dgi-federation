@@ -24,7 +24,6 @@ run unchanged on a network of validators:
 from __future__ import annotations
 
 import atexit
-import json
 import os
 import shutil
 import tempfile
@@ -36,7 +35,7 @@ from typing import Any
 from ..consensus import ConsensusParams, Genesis, hash_bytes, hash_text
 from ..orderer import Application, Block, BlockStore
 from ..registry import Result, StateMachine
-from .net import LocalNet, _get
+from .net import LocalNet
 
 ORDERER_ENV = "DGI_ORDERER"
 INTERVAL_ENV = "DGI_COMETBFT_BLOCK_INTERVAL_MS"
@@ -115,22 +114,30 @@ class NetworkOrderer:
 
     # -- clients (§3.3) -----------------------------------------------------------------
     def submit(self, tx: str) -> Result:
-        """CheckTx on every running validator. Admitted if any admits it (code 0); otherwise the
-        first refusal."""
-        raw = "0x" + tx.encode("utf-8").hex()
+        """CheckTx on every running validator, as a client sends a deadline-sensitive operation
+        to every validator (§10.6.3 item 8): each validator reports from its own mempool, so an
+        operation one validator admits but does not pass on is still reported, and forced, by
+        the others (§10.6.4). Every validator is tried, whatever the earlier ones answered.
+        Admitted if any admits it (code 0); otherwise the first refusal. Raises only if no
+        validator could be reached, naming each failure."""
         refusal: Result | None = None
+        admitted = False
+        errors: list[str] = []
         for i in self._running():
-            body = _get(f"http://127.0.0.1:{self.net.nodes[i].rpc}/broadcast_tx_sync?tx={raw}")
-            if "error" in body:
-                if "tx already exists in cache" in json.dumps(body["error"]):
-                    return Result(0)
-                raise RuntimeError(f"broadcast to validator {i}: {body['error']}")
-            code = int(body["result"]["code"])
+            answer = self.net.broadcast(tx, i)
+            if isinstance(answer, str):
+                errors.append(answer)
+                continue
+            code, log = answer
             if code == 0:
-                return Result(0)
-            refusal = refusal or Result(code, body["result"].get("log", ""))
-        assert refusal is not None
-        return refusal
+                admitted = True
+            elif refusal is None:
+                refusal = Result(code, log)
+        if admitted:
+            return Result(0)
+        if refusal is not None:
+            return refusal
+        raise RuntimeError("no validator could be reached: " + "; ".join(errors))
 
     def execute(self, tx: str) -> Result:
         """Submit an operation and wait for the block that holds it: its result in that block."""

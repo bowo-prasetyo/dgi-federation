@@ -96,7 +96,7 @@ jobs:
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
           python -m pytest tests/test_cometbft.py tests/test_cometbft_workflow.py tests/test_extension_vectors.py \
-            tests/test_block_interval.py -v -s --basetemp=.cmt-tmp
+            tests/test_block_interval.py tests/test_submit_fanout.py -v -s --basetemp=.cmt-tmp
       - name: The mock runs on four validators equal the single-validator orderer's (ADR 0007 §19)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
