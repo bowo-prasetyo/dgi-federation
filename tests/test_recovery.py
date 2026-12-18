@@ -14,12 +14,14 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import sqlite3
 from dataclasses import replace
 
 import pytest
 from test_forced_inclusion import (  # noqa: F401  (cfg and tasks are fixtures)
     BYZ,
     Scenario,
+    _censor_once,
     _vote,
     _with_reports,
     accepted_by,
@@ -52,7 +54,7 @@ from dgi.consensus import (
 )
 from dgi.orderer import RecoveryError
 from dgi.registry import CODE_APPLIED, INCLUSION_REPORTS
-from dgi.simnet import PACKAGE, RecoveryRefused, drop_extended_commit
+from dgi.simnet import PACKAGE, SIGNED, RecoveryRefused, drop_extended_commit
 
 
 def _stop(s, directory):
@@ -323,3 +325,113 @@ def test_a_second_recovery_takes_the_next_number(stopped):
         verify_certificate(s.net.genesis, first)  # recovery 1's certificate is not recovery 2's
     verify_certificate(s.net.genesis.restart(1), first)  # it stays valid for its own configuration
     s.net.restart(0)  # and every block replays, the first after each recovery included
+
+
+# -- No recovery while the extended commit can be produced (§16.2, Revision 1) ----------------
+
+
+def _lose(s, directory, indices):
+    for i in indices:
+        drop_extended_commit(directory / f"validator-{i}")
+        s.net.restart(i)
+        assert s.net.validators[i].last_commit is None
+
+
+def _signed_nothing(directory, n):
+    return not any((directory / f"validator-{i}" / SIGNED).exists() for i in range(n))
+
+
+def test_a_validator_that_holds_the_extended_commit_does_not_sign_a_recovery_vote(cfg, tasks, tmp_path):
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    _censor_once(s, s.checkpoint(s.wids[0], "hypothesis"))
+    restart = _restart_config(s)
+    v = s.net.validators[2]
+    assert v.extended_commit_of(s.net.height) == v.last_commit
+    with pytest.raises(RecoveryRefused, match="holds the extended commit"):
+        v.recovery_vote(restart)  # at the stop point, with its app hash, and nothing signed before
+    assert _signed_nothing(tmp_path, s.net.n)  # a refusal is not a vote: nothing is kept
+    _lose(s, tmp_path, [2])
+    vote = s.net.validators[2].recovery_vote(restart)  # without it, the same validator signs
+    assert vote["validator"] == v.address
+
+
+def test_a_stored_extended_commit_that_does_not_verify_is_as_good_as_lost(cfg, tasks, tmp_path):
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    _censor_once(s, s.checkpoint(s.wids[0], "hypothesis"))
+    db = sqlite3.connect(tmp_path / "validator-2" / "engine.sqlite")
+    with db:
+        height, record = db.execute("SELECT height, record FROM blocks ORDER BY height DESC LIMIT 1").fetchone()
+        data = json.loads(record)
+        data["extended_commit"]["votes"] = data["extended_commit"]["votes"][:2]  # corrupt: under the quorum
+        db.execute("UPDATE blocks SET record = ? WHERE height = ?", (json.dumps(data, sort_keys=True), height))
+    db.close()
+    v = s.net.restart(2)
+    assert v.last_commit is not None and v.extended_commit_of(s.net.height) is None
+    assert v.recovery_vote(_restart_config(s))["validator"] == v.address
+
+
+def test_no_recovery_while_one_validator_holds_the_extended_commit(cfg, tasks, tmp_path):
+    """§10.6.7 item 3: one holder is enough, so the procedure stops at step 0, nobody signs, and
+    the holder's block forces the operation the extended commit reports."""
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    wid = s.wids[0]
+    cp = s.checkpoint(wid, "hypothesis")
+    deadline = s.deadline(wid, "hypothesis")
+    _censor_once(s, cp)
+    _lose(s, tmp_path, [0, 1, 2])
+    with pytest.raises(RecoveryError, match=r"held \(validator 3\)"):
+        s.net.recover()
+    assert s.net.genesis.recovery is None and _signed_nothing(tmp_path, s.net.n)
+    s.net.submit(cp, to=[0, 1, 2])  # their mempools were lost; the client sends it again
+    s.net.proposer_for = lambda height, round_: round_ % s.net.n
+    block = s.net.step()
+    assert [r.proposer for r in s.net.rounds if r.height == block.height and r.committed] == [3]
+    assert set(reports_of(block)) == {"height", "round", "votes"} and len(reports_of(block)["votes"]) == 4
+    assert block.txs[1] == cp
+    height, code = applied_at(s.net, cp)
+    assert code == CODE_APPLIED and height <= deadline
+
+
+def test_a_holder_that_is_down_does_not_stop_the_recovery(cfg, tasks, tmp_path):
+    """A holder that cannot answer cannot object. Once the recovery is made its extended commit
+    no longer counts: restarted under the configuration, it makes the first block from the
+    certificate, and its old commit is not accepted in place of it."""
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    cp = s.checkpoint(s.wids[0], "hypothesis")
+    _censor_once(s, cp)
+    old = s.net.validators[3].last_commit
+    _lose(s, tmp_path, [0, 1, 2])
+    s.net.validators[3].down = True
+    cert = s.net.recover()
+    assert len(cert["votes"]) == 3
+    v3 = s.net.validators[3]
+    assert not v3.down and v3.last_commit == old and v3.certificate == cert
+    s.net.submit(cp)
+    block = v3.proposal(s.net.height + 1, 0, s.net.commit_round)
+    assert reports_of(block) == cert and block.txs[1] == cp
+    assert accepted_by(s.net, block) == [0, 1, 2, 3]
+    assert accepted_by(s.net, _with_reports(s, block, old)) == []
+
+
+def test_only_an_extended_commit_that_verifies_stops_a_recovery(cfg, tasks, tmp_path):
+    """§16.2 item 7, step 0: a commit someone brings stops the recovery only if it verifies for
+    block H; one said to exist, forged, from another round or under the quorum does not."""
+    s = Scenario(cfg, tasks, directory=tmp_path)
+    _censor_once(s, s.checkpoint(s.wids[0], "hypothesis"))
+    kept = json.loads(json.dumps(s.net.validators[0].last_commit))  # a copy someone kept elsewhere
+    _stop(s, tmp_path)
+    with pytest.raises(RecoveryError, match=r"held \(someone else\)"):
+        s.net.recover(presented=[kept])
+    assert s.net.genesis.recovery is None and _signed_nothing(tmp_path, s.net.n)
+    votes = kept["votes"]
+    swapped = [{**votes[0], "signature": votes[1]["signature"]}, *votes[1:]]
+    forged = [
+        "I hold it",
+        {**kept, "votes": swapped},
+        {**kept, "votes": votes[:2]},
+        {**kept, "round": kept["round"] + 1},
+        {**kept, "height": kept["height"] - 1},
+        {**kept, "round": float(kept["round"])},
+    ]
+    cert = s.net.recover(presented=forged)
+    assert cert["recovery"] == 1 and len(cert["votes"]) == 4

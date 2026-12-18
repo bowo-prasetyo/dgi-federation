@@ -487,6 +487,17 @@ def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None
     return verified
 
 
+def verify_extended_commit(genesis: Genesis, commit: Any, *, height: int, block_hash: str) -> list[VerifiedVote]:
+    """An extended commit of block ``height`` that someone produces when a recovery is called for
+    (§16.2 item 7, step 0, Revision 1). It is checked as §10.6.6 checks reports, in the round it
+    names: every vote names block ``height``, is from a validator in the set, once, and verifies,
+    and the votes carry more than two thirds of the power. Only a commit that passes stops a
+    recovery: one said to exist does not."""
+    if not isinstance(commit, dict):
+        raise ReportsError("an extended commit has exactly the fields height, round and votes")
+    return verify_reports(genesis, commit, height=height, commit_round=commit.get("round"), block_hash=block_hash)
+
+
 def recovery_equivocations(first: tuple[Genesis, dict[str, Any]], second: tuple[Genesis, dict[str, Any]]) -> list[str]:
     """The validators that signed two different recovery votes for the same chain and recovery
     number: public evidence (§16.2 item 4). Each argument is a restart configuration and a
@@ -506,6 +517,7 @@ __all__ = [
     "GenesisError", "Recovery", "ReportsError", "Validator", "VerifiedVote", "candidates", "certificate",
     "check_params", "decode_extension", "encode_extension", "genesis_hash", "hash_bytes", "is_certificate",
     "make_recovery_vote", "make_vote", "private_key", "public_bytes", "recovery_equivocations",
-    "recovery_sign_bytes", "reports_bound", "role_key", "sign_extension", "verify_certificate", "verify_reports",
+    "recovery_sign_bytes", "reports_bound", "role_key", "sign_extension", "verify_certificate", "verify_extended_commit",
+    "verify_reports",
     "vote_extension_sign_bytes",
 ]
