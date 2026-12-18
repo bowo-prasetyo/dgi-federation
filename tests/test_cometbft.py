@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -156,6 +157,23 @@ def test_four_validators_order_the_federation_with_reports_in_every_block(chain)
     common = min(s["height"] for s in states)
     net.wait_height(common + 1)
     assert len({net.block(common + 1, i)["app_hash"] for i in range(net.n)}) == 1
+
+
+def test_heights_and_so_deadlines_advance_with_no_operations_submitted(chain):
+    """§17.2: the state's height is in the app hash, so CometBFT makes block after block when
+    idle, and an open role's remaining blocks run down with the clock."""
+    net = chain.net
+    role = chain.role("hypothesis")
+    start = net.state(0)["height"]
+    remaining = role["deadline"] - start
+    time.sleep(3)  # ten block intervals at 300 ms; nothing is submitted meanwhile
+    now = net.state(0)["height"]
+    assert now - start >= 3
+    assert chain.role("hypothesis") == role  # still open, with the same deadline
+    assert role["deadline"] - now < remaining
+    for h in range(start + 1, now + 1):  # the blocks carry only their inclusion reports
+        txs = net.block(h)["txs"]
+        assert len(txs) == 1 and json.loads(txs[0])["operation"] == INCLUSION_REPORTS
 
 
 # -- §17.3 item 2: forced inclusion with real votes ------------------------------------------

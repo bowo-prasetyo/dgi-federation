@@ -4,9 +4,12 @@ Each validator ``i`` is two processes: CometBFT (``cometbft start``) and the app
 (``python -m dgi.cometbft.app``), with its directory ``<dir>/node<i>``: CometBFT's home, and
 the application's store in ``app/``. Ports are taken free from the operating system.
 
-Blocks are made only when there is something to order (``create_empty_blocks = false``),
-so that heights, and therefore deadlines, advance with the work, as on the simulated
-network, and not with the wall clock.
+Heights advance with CometBFT's timeouts, not with the work: the state's height is part of
+the state, so every block changes the app hash, and CometBFT makes another block after each
+one, operations or none (ADR 0007 §17.2). A deadline in blocks is therefore a span of time:
+about that many times the block interval, which ``timeout_commit`` sets. CometBFT's
+``create_empty_blocks`` is left at its default; turning it off would change nothing here
+after the first block.
 """
 
 from __future__ import annotations
@@ -84,6 +87,8 @@ class LocalNet:
     n: int = 4
     powers: list[int] | None = None
     params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True))
+    # The pause after each block, and so the block interval while the network is healthy: it
+    # is what turns a deadline in blocks into time (blocks come even when idle, see above).
     timeout_commit: str = "300ms"
     nodes: list[Node] = field(default_factory=list)
 
@@ -125,7 +130,6 @@ class LocalNet:
             ("p2p", "allow_duplicate_ip"): "true",
             ("p2p", "addr_book_strict"): "false",
             ("consensus", "timeout_commit"): f'"{self.timeout_commit}"',
-            ("consensus", "create_empty_blocks"): "false",
         }
         for line in path.read_text().splitlines():
             stripped = line.strip()
