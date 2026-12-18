@@ -295,10 +295,17 @@ class AbciApplication:
     def process_proposal(self, req: Any) -> Any:
         r = req.process_proposal
         txs = [_text(tx) for tx in r.txs]
-        accept = None not in txs and self.app.process_proposal(
+        reason = "an operation is not UTF-8" if None in txs else self.app.proposal_error(
             self._block(r.height, r.hash, r.proposed_last_commit.round, txs))  # type: ignore[arg-type]
+        accept = reason is None
+        extra: dict[str, Any] = {}
+        if not accept:  # why, and the reports it carried, for the tests and the build record
+            extra["reason"] = reason
+            first = json.loads(txs[0]) if txs and txs[0] is not None and txs[0].startswith("{") else None
+            if isinstance(first, dict) and first.get("operation") == "inclusionReports":
+                extra["reports"] = first.get("payload")
         self.log("process_proposal", height=r.height, round=r.proposed_last_commit.round, accept=accept,
-                 proposer=r.proposer_address.hex().upper())
+                 proposer=r.proposer_address.hex().upper(), **extra)
         return abci.Response(process_proposal=abci.ResponseProcessProposal(status=ACCEPT if accept else REJECT))
 
     def extend_vote(self, req: Any) -> Any:

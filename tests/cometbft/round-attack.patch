@@ -1,0 +1,176 @@
+diff --git a/consensus/dgi_round_attack.go b/consensus/dgi_round_attack.go
+new file mode 100644
+index 0000000..63823ed
+--- /dev/null
++++ b/consensus/dgi_round_attack.go
+@@ -0,0 +1,112 @@
++package consensus
++
++// DGI test hook (DGI Federation, ADR 0007 §20): the round attack of §10.8 item 6.8, with real
++// votes. Not part of CometBFT; built only into a test binary.
++//
++// With DGI_ROUND_ATTACK_FROM=h in its environment, this validator waits for the first height
++// H >= h whose next height it proposes in round 0. In round 0 of H it precommits nil in public,
++// and signs a precommit for the block, with its vote extension, which it keeps back. If H then
++// commits the same block in a later round, the validator presents, when proposing H + 1 in
++// round 0, the round 0 extended votes (the others' and the one it kept) to its application as
++// the last commit, in place of the commit round's.
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"strconv"
++
++	"github.com/cometbft/cometbft/privval"
++	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
++	sm "github.com/cometbft/cometbft/state"
++	"github.com/cometbft/cometbft/types"
++)
++
++var (
++	dgiAttackFrom = func() int64 {
++		h, _ := strconv.ParseInt(os.Getenv("DGI_ROUND_ATTACK_FROM"), 10, 64)
++		return h
++	}()
++	dgiWithheld *types.Vote
++	dgiDone     bool
++)
++
++// dgiWithhold signs and keeps back the round 0 precommit, and sends a nil one. It reports whether
++// it did.
++func (cs *State) dgiWithhold(msgType cmtproto.SignedMsgType, hash []byte, header types.PartSetHeader,
++	block *types.Block,
++) bool {
++	if dgiAttackFrom == 0 || dgiDone || dgiWithheld != nil || msgType != cmtproto.PrecommitType ||
++		cs.Round != 0 || len(hash) == 0 || cs.Height < dgiAttackFrom {
++		return false
++	}
++	addr := cs.privValidatorPubKey.Address()
++	if !bytes.Equal(cs.state.NextValidators.GetProposer().Address, addr) {
++		return false
++	}
++	fpv, ok := cs.privValidator.(*privval.FilePV)
++	if !ok {
++		return false
++	}
++	idx, _ := cs.Validators.GetByAddress(addr)
++	vote := &types.Vote{
++		ValidatorAddress: addr, ValidatorIndex: idx, Height: cs.Height, Round: cs.Round,
++		Timestamp: cs.voteTime(), Type: msgType, BlockID: types.BlockID{Hash: hash, PartSetHeader: header},
++	}
++	ext, err := cs.blockExec.ExtendVote(context.TODO(), vote, block, cs.state)
++	if err != nil {
++		cs.Logger.Error("dgi round attack: extend vote", "err", err)
++		return false
++	}
++	vote.Extension = ext
++	p := vote.ToProto()
++	// Signed with the key itself: the signer's double-sign protection would refuse a second
++	// precommit for this round.
++	if vote.Signature, err = fpv.Key.PrivKey.Sign(types.VoteSignBytes(cs.state.ChainID, p)); err != nil {
++		return false
++	}
++	if vote.ExtensionSignature, err = fpv.Key.PrivKey.Sign(types.VoteExtensionSignBytes(cs.state.ChainID, p)); err != nil {
++		return false
++	}
++	dgiWithheld = vote
++	nilVote, err := cs.signVote(msgType, nil, types.PartSetHeader{}, nil)
++	if err == nil {
++		cs.sendInternalMessage(msgInfo{&VoteMessage{nilVote}, ""})
++	}
++	cs.Logger.Info("dgi round attack: withheld the round 0 precommit", "height", cs.Height)
++	return true
++}
++
++// dgiKeepRoundZero runs as height H is committed: if it committed the withheld vote's block in a
++// later round, it keeps H's round 0 extended votes for the proposal of H + 1.
++func (cs *State) dgiKeepRoundZero() {
++	w := dgiWithheld
++	if w == nil || w.Height != cs.Height {
++		return
++	}
++	dgiWithheld = nil
++	committed, ok := cs.Votes.Precommits(cs.CommitRound).TwoThirdsMajority()
++	if !ok || cs.CommitRound == 0 || !w.BlockID.Equals(committed) {
++		cs.Logger.Info("dgi round attack: no later round committed the block", "height", cs.Height,
++			"round", cs.CommitRound)
++		return
++	}
++	pre := cs.Votes.Precommits(0)
++	sigs := make([]types.ExtendedCommitSig, cs.Validators.Size())
++	for i := range sigs {
++		v := pre.GetByIndex(int32(i))
++		switch {
++		case int32(i) == w.ValidatorIndex:
++			sigs[i] = w.ExtendedCommitSig()
++		case v != nil && v.BlockID.Equals(committed):
++			sigs[i] = v.ExtendedCommitSig()
++		default:
++			sigs[i] = types.NewExtendedCommitSigAbsent()
++		}
++	}
++	sm.DGIRoundAttackCommit = &types.ExtendedCommit{
++		Height: cs.Height, Round: 0, BlockID: committed, ExtendedSignatures: sigs,
++	}
++	dgiDone = true
++	cs.Logger.Info("dgi round attack: kept the round 0 votes", "height", cs.Height, "commit_round", cs.CommitRound)
++}
+diff --git a/consensus/state.go b/consensus/state.go
+index 4b569bd..b93ad36 100644
+--- a/consensus/state.go
++++ b/consensus/state.go
+@@ -697,6 +697,7 @@ func (cs *State) updateToState(state sm.State) {
+ 		}
+ 
+ 		cs.LastCommit = cs.Votes.Precommits(cs.CommitRound)
++		cs.dgiKeepRoundZero() // DGI test hook
+ 
+ 	case cs.LastCommit == nil:
+ 		// NOTE: when consensus starts, it has no votes. reconstructLastCommit
+@@ -2531,6 +2532,10 @@ func (cs *State) signAddVote(
+ 		return
+ 	}
+ 
++	if cs.dgiWithhold(msgType, hash, header, block) { // DGI test hook
++		return
++	}
++
+ 	// TODO: pass pubKey to signVote
+ 	vote, err := cs.signVote(msgType, hash, header, block)
+ 	if err != nil {
+diff --git a/state/dgi_round_attack.go b/state/dgi_round_attack.go
+new file mode 100644
+index 0000000..cae40c8
+--- /dev/null
++++ b/state/dgi_round_attack.go
+@@ -0,0 +1,16 @@
++package state
++
++import "github.com/cometbft/cometbft/types"
++
++// DGIRoundAttackCommit is a DGI test hook (DGI Federation, ADR 0007 §20); see
++// consensus/dgi_round_attack.go. When set for the last height, the next proposal this node makes
++// gives its application these extended votes as the last commit, once.
++var DGIRoundAttackCommit *types.ExtendedCommit
++
++func dgiLocalCommit(last *types.ExtendedCommit) *types.ExtendedCommit {
++	if c := DGIRoundAttackCommit; c != nil && last != nil && c.Height == last.Height {
++		DGIRoundAttackCommit = nil
++		return c
++	}
++	return last
++}
+diff --git a/state/execution.go b/state/execution.go
+index b21acec..3e48074 100644
+--- a/state/execution.go
++++ b/state/execution.go
+@@ -155,7 +155,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
+ 		&abci.RequestPrepareProposal{
+ 			MaxTxBytes:         maxDataBytes,
+ 			Txs:                block.Txs.ToSliceOfBytes(),
+-			LocalLastCommit:    blockExec.buildExtendedCommitInfo(lastExtCommit, state.InitialHeight, state.ConsensusParams.ABCI),
++			LocalLastCommit:    blockExec.buildExtendedCommitInfo(dgiLocalCommit(lastExtCommit), state.InitialHeight, state.ConsensusParams.ABCI), // DGI test hook
+ 			Misbehavior:        block.Evidence.Evidence.ToABCI(),
+ 			Height:             block.Height,
+ 			Time:               block.Time,

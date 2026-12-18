@@ -92,6 +92,10 @@ class LocalNet:
     params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True,
                                                                             block_interval_ms=300))
     nodes: list[Node] = field(default_factory=list)
+    # A validator run from another CometBFT binary, with environment variables of its own: a test
+    # binary with a Byzantine behaviour (ADR 0007 §20).
+    node_binary: dict[int, str] = field(default_factory=dict)
+    node_env: dict[int, dict[str, str]] = field(default_factory=dict)
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
@@ -159,8 +163,9 @@ class LocalNet:
                     stdout=out, stderr=subprocess.STDOUT, env=env)
             self._wait_port(node.abci, node.app)
             with (node.home / "node.out").open("ab") as out:
-                node.cmt = subprocess.Popen([self.binary, "start", "--home", str(node.home)], stdout=out,
-                                            stderr=subprocess.STDOUT)
+                node.cmt = subprocess.Popen([self.node_binary.get(i, self.binary), "start", "--home", str(node.home)],
+                                            stdout=out, stderr=subprocess.STDOUT,
+                                            env={**os.environ, **self.node_env.get(i, {})})
 
     def _wait_port(self, port: int, proc: subprocess.Popen, timeout: float = 20) -> None:
         end = time.monotonic() + timeout
