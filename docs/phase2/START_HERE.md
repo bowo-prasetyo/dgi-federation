@@ -66,7 +66,7 @@ These are requirements the Phase 1 decisions already assume a real ledger will m
 - state what finality means for each operation class;
 - decide where the reference answers for real checks live (item 2 above).
 
-Proposed and accepted as [ADR 0007](../decisions/0007-consensus-boundary.md) (accepted 2026-12-17, as a design). Build step 1, part 1, the single-validator orderer, is recorded in its §13, and part 2, forced inclusion on a simulated network, in its §14.
+Proposed and accepted as [ADR 0007](../decisions/0007-consensus-boundary.md) (accepted 2026-12-17, as a design). Build step 1, part 1, the single-validator orderer, is recorded in its §13, and part 2, forced inclusion on a simulated network, in its §14. Amendment 4 (§15, proposed with its build): the end of a workflow closes its roles, and expired grants leave the index of open roles.
 
 The first build would run the existing test suite and replays unchanged through a single-validator engine, then several validators. Fix the test conditions before the run, as every Phase 1 change did.
 

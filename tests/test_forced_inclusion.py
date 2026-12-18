@@ -11,12 +11,14 @@ network: checkpoints for their roles, and ``no_answer`` events.
 from __future__ import annotations
 
 import base64
+import copy
 import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from dgi import records
 from dgi.config import build_federation, load_config
 from dgi.consensus import (
     ConsensusParams,
@@ -869,6 +871,117 @@ def test_candidates_sum_voting_power():
     assert candidates(votes({0: [(key, low)], 1: [(key, high)], 2: [(key, high)], 3: [(key, high)]}), 6) == \
         {key: high}
     assert candidates(votes({0: [(key, low), (other, high)], 1: [(other, high)]}), 6) == {other: high}
+
+
+# -- The end of a workflow (Amendment 4, §15) ---------------------------------------------------
+
+
+def _withdraw(s, wid, role):
+    """The role's holder answers ``no_answer``, on the federation and on the network; the
+    withdrawal is applied in the next block. Returns that block."""
+    tx = s.no_answer(wid, role)
+    s.fed.registry.record_withdrawal(s.fed.registry.prepare_withdrawal(json.loads(tx)["payload"]))
+    s.net.submit(tx)
+    block = s.net.step()
+    assert applied_at(s.net, tx)[1] == CODE_APPLIED
+    return block
+
+
+def _grants(s, wid):
+    wf = s.machine().state.workflows[wid]
+    return {wf.grants[g]["capability"]["scope"]["role"]: status for g, status in wf.grant_status.items()
+            if status != "revoked"}
+
+
+def _no_replacement_left(s, wid, role):
+    """Withdraw ``role`` until one more withdrawal would find no replacement."""
+    for _ in range(10):
+        wf = s.fed.registry.workflow(wid)
+        pool = {e["operator_id"] for e in wf.pool}
+        taken = {a["operator_id"] for a in wf.current} | wf.withdrawn_operators
+        if len(pool - taken) == 0:
+            return
+        _withdraw(s, wid, role)
+    raise AssertionError("the pool did not run out")
+
+
+def test_a_workflow_that_ends_insufficient_closes_its_other_roles(cfg, tasks):
+    """§15.2 items 1 to 3: at the end of the block, the grants still active are closed, leave the
+    open grants and free room under the cap, and nothing is recorded about their nodes."""
+    s = Scenario(cfg, tasks)
+    wid = s.wids[0]
+    _no_replacement_left(s, wid, "hypothesis")
+    m = s.machine()
+    others = {r: s.holder(wid, r) for r in ("derivation", "review")}
+    operators = {r: m.state.workflows[wid].holder(r)["operator_id"] for r in others}
+    before = {"open": m.open_role_count(), "records": copy.deepcopy(m.state.records),
+              "withdrawals": dict(m.state.withdrawals_by_operator)}
+    last = s.holder(wid, "hypothesis")
+    cp = s.checkpoint(wid, "derivation")
+    _withdraw(s, wid, "hypothesis")
+    m = s.machine()
+    wf = m.state.workflows[wid]
+    assert wf.outcome == "insufficient" and wf.withdrawals[-1]["outcome"] == "insufficient"
+    assert _grants(s, wid) == {"derivation": "closed", "review": "closed"}  # the hypothesis's are revoked
+    assert not [g for g, w in m.state.open_grants.items() if w == wid]
+    assert m.open_role_count() == before["open"] - 3
+    records.apply_liveness(before["records"], node_id=last, reason="no_answer")
+    assert m.state.records == before["records"]  # only the withdrawn node's liveness event
+    assert all(m.state.withdrawals_by_operator.get(o, 0) == before["withdrawals"].get(o, 0)
+               for o in operators.values())
+    result = s.net.validators[1].app.check_tx(cp)
+    assert result.code == CODE_REJECTED and "closed" in result.log
+    assert all(v.app.machine.state.workflows[wid].outcome == "insufficient" for v in s.net.validators)
+
+
+def test_a_closed_role_is_not_forced(cfg, tasks):
+    """§15.2 item 2: a role closed in block h is not forced in h + 1, though it was reported."""
+    s = Scenario(cfg, tasks)
+    wid = s.wids[0]
+    _no_replacement_left(s, wid, "hypothesis")
+    cp = s.checkpoint(wid, "derivation")
+    end = s.no_answer(wid, "hypothesis")
+    s.net.submit(cp)
+    s.net.submit(end)
+    s.net.validators[BYZ].propose = without(cp)
+    s.net.proposer_for = lambda height, round_: BYZ
+    s.net.step()
+    assert applied_at(s.net, end)[1] == CODE_APPLIED and applied_at(s.net, cp) is None
+    assert s.machine().state.workflows[wid].outcome == "insufficient"
+    h = s.net.height + 1
+    honest = s.net.validators[1].proposal(h, 0, s.net.commit_round)
+    reported = [base64.b64decode(v["extension"])[32:] for v in reports_of(honest)["votes"]]
+    assert sum(bytes.fromhex(op_id(cp).split(":")[1]) in e for e in reported) == 4  # reported by every validator
+    assert honest.txs == (honest.txs[0],)  # the reports alone: nothing forced, and the pools let it go
+    assert all(cp not in v.pool for v in s.net.validators)
+    assert accepted_by(s.net, rebuild(s.net, h, 0, 1, [honest.txs[0]])) == [0, 1, 2, 3]
+
+
+def test_two_forced_withdrawals_are_both_applied_when_the_first_ends_the_workflow(cfg, tasks):
+    """§15.2 item 4 (§10.6.3 item 14): the end of a workflow takes effect at the end of the
+    block, so it cannot invalidate a forced operation after it. Before Amendment 4 the second
+    withdrawal was refused: its workflow had already ended."""
+    s = Scenario(cfg, tasks)
+    wid = s.wids[0]
+    _no_replacement_left(s, wid, "hypothesis")
+    for _ in range(3):  # so that the derivation's deadline comes after the hypothesis's
+        s.net.step()
+    _withdraw(s, wid, "derivation")
+    assert s.deadline(wid, "hypothesis") < s.deadline(wid, "derivation")
+    a, b = s.no_answer(wid, "hypothesis"), s.no_answer(wid, "derivation")
+    s.net.submit(a)
+    s.net.submit(b)
+    s.net.validators[BYZ].propose = without(a, b)
+    s.net.proposer_for = lambda height, round_: BYZ if round_ == 0 else (height + round_) % s.net.n
+    s.net.step()
+    block = s.net.step()
+    assert block.txs[1:3] == (a, b)  # forced, the one that ends the workflow first
+    assert s.net.results(block)[1][:3] == [CODE_APPLIED] * 3
+    wf = s.machine().state.workflows[wid]
+    assert [w["outcome"] for w in wf.withdrawals[-2:]] == ["insufficient", wf.withdrawals[-1]["outcome"]]
+    assert wf.outcome == "insufficient"
+    assert "active" not in wf.grant_status.values()
+    assert not [g for g, w in s.machine().state.open_grants.items() if w == wid]
 
 
 # -- §11.7 items 3 and 4 --------------------------------------------------------------------
