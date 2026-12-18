@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,7 @@ from .consensus import (
     private_key,
     public_bytes,
     verify_certificate,
+    verify_extended_commit,
 )
 from .orderer import (
     MAX_MEMPOOL_BYTES,
@@ -171,6 +172,20 @@ class SimValidator:
         record = self.engine.get(height) if height else None
         return None if record is None else record.get("extended_commit")
 
+    def extended_commit_of(self, height: int) -> dict[str, Any] | None:
+        """The extended commit of block ``height`` it holds, if that is its latest decided height
+        and the commit passes :func:`verify_extended_commit` for the block it stored; else None.
+        A stored commit that does not verify is as good as lost."""
+        commit = self.last_commit
+        if commit is None or self.engine.last_height() != height:
+            return None
+        try:
+            verify_extended_commit(self.genesis, commit, height=height,
+                                   block_hash=Block.from_dict(self.engine.get(height)).hash)
+        except ReportsError:
+            return None
+        return commit
+
     @property
     def address(self) -> str:
         return self.validator.address
@@ -215,8 +230,9 @@ class SimValidator:
         It signs only for the block it committed last, with that app hash: never for a height
         below a block it has applied, nor for another block at H. It signs at most one vote per
         recovery number, kept on disk: asked again for the same configuration it returns the
-        same vote; asked for another, it refuses. The extension is fresh, over its mempool now,
-        made as for a precommit on block H."""
+        same vote; asked for another, it refuses. It refuses while it holds an extended commit of
+        H that verifies (Revision 1): the chain can continue from that. The extension is fresh,
+        over its mempool now, made as for a precommit on block H."""
         rec = restart.recovery
         if rec is None or self.directory is None:
             raise RecoveryRefused("a recovery vote is for a restart configuration, by a validator with its store")
@@ -229,6 +245,9 @@ class SimValidator:
                 raise RecoveryRefused(f"validator {self.index} already signed recovery {rec.number} for another "
                                       "configuration")
             return previous["vote"]
+        if self.extended_commit_of(rec.height) is not None:
+            raise RecoveryRefused(f"validator {self.index} holds the extended commit of height {rec.height}: the "
+                                  "chain continues from it, without a recovery (§10.6.7 item 3)")
         height, app_hash = self.app.info()
         if (rec.height, rec.block_hash, rec.app_hash) != (height, self.app.last_block_hash, app_hash):
             raise RecoveryRefused(f"validator {self.index} committed block {self.app.last_block_hash} at height "
@@ -297,9 +316,15 @@ class SimulatedNetwork:
                             max_mempool_bytes=self.max_mempool_bytes,
                             directory=None if self.directory is None else self.directory / f"validator-{i}")
 
-    def recover(self, assemble: Callable[[list[dict[str, str]]], list[dict[str, str]]] | None = None
-                ) -> dict[str, Any]:
+    def recover(self, assemble: Callable[[list[dict[str, str]]], list[dict[str, str]]] | None = None, *,
+                presented: Iterable[Any] = ()) -> dict[str, Any]:
         """The recovery procedure, once the chain has stopped (§16.2).
+
+        0. No validator can produce the extended commit of H (Revision 1). Every running
+           validator is asked for it, and ``presented`` holds commits anyone else brings. If one
+           passes :func:`verify_extended_commit` for block H, there is no recovery
+           (``RecoveryError``): the chain continues from it. A commit that does not verify is
+           ignored.
 
         1. The stop point: the last committed block and app hash of each running validator.
            Validators with more than two thirds of the power must name the same, or there is no
@@ -325,6 +350,17 @@ class SimulatedNetwork:
             raise RecoveryError("no stop point is held by validators with more than two thirds of the power: "
                                 "the chain stays stopped (ADR 0007 §16.2 item 1)")
         height, block_hash, app_hash = agreed[0]
+        holders = [v.index for v in self.running if v.extended_commit_of(height) is not None]
+        for commit in presented:
+            try:
+                verify_extended_commit(self.genesis, commit, height=height, block_hash=block_hash)
+            except ReportsError:
+                continue
+            holders.append(-1)
+        if holders:
+            who = ", ".join("someone else" if i < 0 else f"validator {i}" for i in holders)
+            raise RecoveryError(f"the extended commit of height {height} is held ({who}): the chain continues "
+                                "from it, without a recovery (ADR 0007 §16.2 item 7, step 0)")
         number = (self.genesis.recovery.number if self.genesis.recovery else 0) + 1
         restart = replace(self.genesis, recoveries=self.genesis.recoveries + (Recovery(number, height, block_hash,
                                                                                      app_hash),))
