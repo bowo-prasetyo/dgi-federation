@@ -28,7 +28,8 @@ What the adapter adds to the application:
 
 A test may make a validator Byzantine with ``byzantine.json`` in its home (read at each
 ``PrepareProposal``): ``{"drop": [op_id, ...], "forced_too": bool}`` leaves those operations
-out of its proposals, even forced ones if ``forced_too``. And ``crash.json``,
+out of its proposals, even forced ones if ``forced_too``; ``{"insert": [tx, ...]}`` adds those
+operations to the end of its proposals, though CheckTx would refuse them. And ``crash.json``,
 ``{"point": ..., "height": h}``, kills the process at a point of block h (§10.8 item 3):
 ``finalize`` (during ``FinalizeBlock``), ``before_commit`` (between ``FinalizeBlock`` and
 ``Commit``), ``commit_write`` (during the write at ``Commit``) or ``committed`` (after it).
@@ -284,6 +285,9 @@ class AbciApplication:
                     pass
             drop = set(byz["drop"]) - forced
             chosen = [tx for tx in chosen if _op_id(tx) not in drop]
+        for tx in byz.get("insert", []):  # operations no honest validator would admit (§9 item 4)
+            if tx not in chosen:
+                chosen.append(tx)
         self.log("prepare_proposal", height=r.height, txs=len(chosen),
                  votes=None if reports is None else len(reports["votes"]))
         return abci.Response(prepare_proposal=abci.ResponsePrepareProposal(txs=[t.encode("utf-8") for t in chosen]))

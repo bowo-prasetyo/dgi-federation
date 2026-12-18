@@ -67,6 +67,11 @@ on:
         description: "The code to replay with"
         required: false
         default: "main"
+      orderer:
+        description: "The ordering layer: single, or cometbft for four local CometBFT validators (ADR 0007 §19; about half a second an operation: replay one configuration at a time; not with sealed_answers)"
+        type: choice
+        options: ["single", "cometbft"]
+        default: "single"
 
 permissions:
   contents: read
@@ -74,7 +79,7 @@ permissions:
 jobs:
   replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: ${{ inputs.orderer == 'cometbft' && 360 || 180 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +89,35 @@ jobs:
           python-version: "3.13"
       - name: Install
         run: python -m pip install -e .
+      - name: Four CometBFT validators (ADR 0007 §19)
+        if: ${{ inputs.orderer == 'cometbft' }}
+        env:
+          SEALED: ${{ inputs.sealed_answers }}
+        run: |
+          # The sealed calibration run keeps its ledger in a state directory between commands, which a network
+          # started for each federation does not keep.
+          [ "$SEALED" != true ] || { echo "sealed_answers needs orderer single"; exit 2; }
+          python -m pip install -e ".[cometbft]"
+          echo "DGI_COMETBFT_BIN=$HOME/cometbft-bin/cometbft" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        if: ${{ inputs.orderer == 'cometbft' }}
+        with:
+          go-version: "1.25"
+          cache: false
+      - name: Cache the CometBFT binary
+        if: ${{ inputs.orderer == 'cometbft' }}
+        id: cmt-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/cometbft-bin
+          key: cometbft-v0.40.1-go1.25-${{ runner.os }}-${{ runner.arch }}
+      - name: Build CometBFT v0.40.1
+        if: ${{ inputs.orderer == 'cometbft' && steps.cmt-cache.outputs.cache-hit != 'true' }}
+        run: |
+          mkdir -p ~/cometbft-bin /tmp/cmt-mod && cd /tmp/cmt-mod
+          go mod download github.com/cometbft/cometbft@v0.40.1
+          cd "$(go env GOMODCACHE)/github.com/cometbft/cometbft@v0.40.1"
+          go build -o ~/cometbft-bin/cometbft ./cmd/cometbft
       - name: Code sandbox (bubblewrap)
         if: ${{ inputs.code_execution }}
         run: |
@@ -132,6 +166,7 @@ jobs:
           THIRD_SOLVER: ${{ inputs.third_solver }}
           WARM_UP: ${{ inputs.warm_up }}
           WARM_NOTEBOOK: ${{ inputs.warm_up_notebook }}
+          DGI_ORDERER: ${{ inputs.orderer }}
           OUT: replay
         run: |
           if [ -n "$WARM_UP" ]; then

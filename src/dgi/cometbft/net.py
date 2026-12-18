@@ -131,6 +131,9 @@ class LocalNet:
             ("p2p", "allow_duplicate_ip"): "true",
             ("p2p", "addr_book_strict"): "false",
             ("consensus", "timeout_commit"): f'"{self.params.block_interval_ms}ms"',
+            # Validators on one machine: gossip votes and block parts every 10 ms, not 100 ms. A
+            # local setting, which changes how fast a block is agreed, not what is agreed.
+            ("consensus", "peer_gossip_sleep_duration"): '"10ms"',
         }
         for line in path.read_text().splitlines():
             stripped = line.strip()
@@ -200,6 +203,13 @@ class LocalNet:
         path = self.nodes[i].app_home / "byzantine.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"drop": drop, "forced_too": forced_too}))
+
+    def insert(self, i: int, txs: list[str]) -> None:
+        """Validator ``i`` adds ``txs`` to the end of each of its proposals, whatever CheckTx says.
+        An empty list makes it honest again."""
+        path = self.nodes[i].app_home / "byzantine.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"insert": txs}))
 
     def crash(self, i: int, point: str, height: int) -> None:
         """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3)."""
