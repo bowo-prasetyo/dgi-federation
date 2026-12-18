@@ -1,0 +1,303 @@
+"""Validators of the application on CometBFT, as local processes (ADR 0007 §5.1 step 2, §17).
+
+Each validator ``i`` is two processes: CometBFT (``cometbft start``) and the application
+(``python -m dgi.cometbft.app``), with its directory ``<dir>/node<i>``: CometBFT's home, and
+the application's store in ``app/``. Ports are taken free from the operating system.
+
+Blocks are made only when there is something to order (``create_empty_blocks = false``),
+so that heights, and therefore deadlines, advance with the work, as on the simulated
+network, and not with the wall clock.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..consensus import ConsensusParams
+
+BINARY_ENV = "DGI_COMETBFT_BIN"
+CMT_BLOCK_OVERHEAD = 1024 * 1024  # room in CometBFT's block for the header, the last commit and evidence
+
+
+def _get(url: str) -> dict[str, Any]:
+    """A CometBFT RPC call. An error comes back as HTTP 500 with a JSON body: both are returned."""
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise RuntimeError(f"{url}: HTTP {e.code}") from e
+
+
+def _free_ports(n: int) -> list[int]:
+    socks = [socket.socket() for _ in range(n)]
+    for s in socks:
+        s.bind(("127.0.0.1", 0))
+    ports = [s.getsockname()[1] for s in socks]
+    for s in socks:
+        s.close()
+    return ports
+
+
+@dataclass
+class Node:
+    index: int
+    home: Path
+    p2p: int
+    rpc: int
+    abci: int
+    cmt: subprocess.Popen | None = None
+    app: subprocess.Popen | None = None
+
+    @property
+    def app_home(self) -> Path:
+        return self.home / "app"
+
+    @property
+    def running(self) -> bool:
+        return self.cmt is not None and self.cmt.poll() is None
+
+
+@dataclass
+class LocalNet:
+    directory: Path
+    chain_id: str
+    binary: str = field(default_factory=lambda: os.environ.get(BINARY_ENV, "cometbft"))
+    n: int = 4
+    powers: list[int] | None = None
+    params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True))
+    timeout_commit: str = "300ms"
+    nodes: list[Node] = field(default_factory=list)
+
+    # -- set up --------------------------------------------------------------------------
+    def init(self) -> LocalNet:
+        if self.directory.exists():
+            shutil.rmtree(self.directory)
+        subprocess.run([self.binary, "testnet", "--v", str(self.n), "--o", str(self.directory),
+                        "--populate-persistent-peers=false"], check=True, capture_output=True)
+        ports = _free_ports(3 * self.n)
+        self.nodes = [Node(i, self.directory / f"node{i}", *ports[3 * i:3 * i + 3]) for i in range(self.n)]
+        genesis = json.loads((self.nodes[0].home / "config" / "genesis.json").read_text())
+        genesis["chain_id"] = self.chain_id
+        genesis["consensus_params"]["abci"]["vote_extensions_enable_height"] = "1" if self.params.vote_extensions \
+            else "0"
+        genesis["consensus_params"]["block"]["max_bytes"] = str(self.params.max_block_bytes + CMT_BLOCK_OVERHEAD)
+        genesis["app_state"] = {"dgi": {"params": asdict(self.params)}}
+        for v, power in zip(genesis["validators"], self.powers or [1] * self.n):
+            v["power"] = str(power)
+        peers = ",".join(f"{self._node_id(node)}@127.0.0.1:{node.p2p}" for node in self.nodes)
+        for node in self.nodes:
+            (node.home / "config" / "genesis.json").write_text(json.dumps(genesis, indent=2))
+            self._configure(node, peers)
+        return self
+
+    def _node_id(self, node: Node) -> str:
+        out = subprocess.run([self.binary, "show-node-id", "--home", str(node.home)], check=True,
+                             capture_output=True, text=True)
+        return out.stdout.strip()
+
+    def _configure(self, node: Node, peers: str) -> None:
+        path = node.home / "config" / "config.toml"
+        section, lines = "", []
+        settings = {
+            ("", "proxy_app"): f'"tcp://127.0.0.1:{node.abci}"',
+            ("rpc", "laddr"): f'"tcp://127.0.0.1:{node.rpc}"',
+            ("p2p", "laddr"): f'"tcp://127.0.0.1:{node.p2p}"',
+            ("p2p", "persistent_peers"): f'"{peers}"',
+            ("p2p", "allow_duplicate_ip"): "true",
+            ("p2p", "addr_book_strict"): "false",
+            ("consensus", "timeout_commit"): f'"{self.timeout_commit}"',
+            ("consensus", "create_empty_blocks"): "false",
+        }
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1]
+            key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else None
+            if key is not None and (section, key) in settings:
+                line = f"{key} = {settings[(section, key)]}"
+            lines.append(line)
+        path.write_text("\n".join(lines) + "\n")
+
+    # -- processes -----------------------------------------------------------------------
+    def start(self, *indices: int) -> None:
+        for i in indices or range(self.n):
+            node = self.nodes[i]
+            node.app_home.mkdir(parents=True, exist_ok=True)
+            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            with (node.home / "app.out").open("ab") as out:
+                node.app = subprocess.Popen(
+                    [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),
+                     "--genesis", str(node.home / "config" / "genesis.json"), "--port", str(node.abci)],
+                    stdout=out, stderr=subprocess.STDOUT, env=env)
+            self._wait_port(node.abci, node.app)
+            with (node.home / "node.out").open("ab") as out:
+                node.cmt = subprocess.Popen([self.binary, "start", "--home", str(node.home)], stdout=out,
+                                            stderr=subprocess.STDOUT)
+
+    def _wait_port(self, port: int, proc: subprocess.Popen, timeout: float = 20) -> None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if proc.poll() is not None:
+                raise RuntimeError(f"process exited with {proc.returncode} before listening on {port}")
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return
+            time.sleep(0.05)
+        raise TimeoutError(f"nothing listening on {port}")
+
+    def stop(self, *indices: int, hard: bool = True) -> None:
+        """Stop validators: SIGKILL, as a crash would, unless ``hard`` is False."""
+        for i in indices or range(self.n):
+            node = self.nodes[i]
+            for proc in (node.cmt, node.app):
+                if proc is not None and proc.poll() is None:
+                    proc.send_signal(signal.SIGKILL if hard else signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            node.cmt = node.app = None
+
+    def wipe(self, i: int) -> None:
+        """Delete a stopped validator's blocks, state and application store, keeping its keys and
+        the last height it signed (``priv_validator_state.json``), as after losing a disk."""
+        node = self.nodes[i]
+        data = node.home / "data"
+        for child in data.iterdir():
+            if child.name != "priv_validator_state.json":
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+        shutil.rmtree(node.app_home, ignore_errors=True)
+
+    def byzantine(self, i: int, drop: list[str], *, forced_too: bool = False) -> None:
+        """Validator ``i`` leaves the operations ``drop`` (op_ids) out of its proposals; forced ones
+        too if ``forced_too``. An empty list makes it honest again."""
+        path = self.nodes[i].app_home / "byzantine.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"drop": drop, "forced_too": forced_too}))
+
+    def crash(self, i: int, point: str, height: int) -> None:
+        """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3)."""
+        path = self.nodes[i].app_home / "crash.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"point": point, "height": height}))
+
+    def close(self) -> None:
+        self.stop()
+
+    # -- RPC -----------------------------------------------------------------------------
+    def rpc(self, i: int, method: str, **params: Any) -> Any:
+        query = urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, str) and not v.startswith("0x") else v
+                                       for k, v in params.items()})
+        url = f"http://127.0.0.1:{self.nodes[i].rpc}/{method}" + (f"?{query}" if query else "")
+        body = _get(url)
+        if "error" in body:
+            raise RuntimeError(f"{method} on validator {i}: {body['error']}")
+        return body["result"]
+
+    def height(self, i: int = 0) -> int:
+        return int(self.rpc(i, "status")["sync_info"]["latest_block_height"])
+
+    def wait(self, predicate, timeout: float = 60, what: str = "condition") -> Any:
+        end = time.monotonic() + timeout
+        last: Exception | None = None
+        while time.monotonic() < end:
+            try:
+                value = predicate()
+                if value:
+                    return value
+            except (OSError, RuntimeError, ValueError) as e:  # a node starting up or catching up
+                last = e
+            time.sleep(0.1)
+        raise TimeoutError(f"timed out waiting for {what}" + (f" (last error: {last})" if last else ""))
+
+    def wait_ready(self, *indices: int, timeout: float = 60) -> None:
+        """Until each validator named (every running one by default) answers and has caught up."""
+        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+            self.wait(lambda i=i: not self.rpc(i, "status")["sync_info"]["catching_up"], timeout,
+                      f"validator {i} to catch up")
+
+    def wait_height(self, height: int, *indices: int, timeout: float = 60) -> None:
+        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+            self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
+
+    def submit(self, tx: str, *indices: int) -> list[int]:
+        """Send an operation to each validator named (all running ones by default), as a client
+        does (§10.6.3 item 8). Returns the CheckTx codes."""
+        raw = "0x" + tx.encode("utf-8").hex()
+        codes = []
+        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+            url = f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}"
+            body = _get(url)
+            if "error" in body:
+                if "tx already exists in cache" in json.dumps(body["error"]):
+                    codes.append(0)
+                    continue
+                raise RuntimeError(f"broadcast to validator {i}: {body['error']}")
+            codes.append(int(body["result"]["code"]))
+        return codes
+
+    def block(self, height: int, i: int = 0) -> dict[str, Any]:
+        """The block at ``height``: its hash, proposer, last commit round and operations."""
+        b = self.rpc(i, "block", height=height)
+        txs = [base64.b64decode(tx).decode("utf-8") for tx in b["block"]["data"]["txs"] or []]
+        return {"hash": b["block_id"]["hash"], "proposer": b["block"]["header"]["proposer_address"],
+                "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": b["block"]["last_commit"]["round"],
+                "txs": txs}
+
+    def results(self, height: int, i: int = 0) -> list[int]:
+        r = self.rpc(i, "block_results", height=height)
+        return [int(t.get("code", 0)) for t in r.get("txs_results") or []]
+
+    def state(self, i: int) -> dict[str, Any]:
+        """The application's committed height, app hash and registry head (ABCI query ``/state``)."""
+        r = self.rpc(i, "abci_query", path="/state")
+        return json.loads(base64.b64decode(r["response"]["value"]))
+
+    def validator_address(self, i: int) -> str:
+        key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())
+        return key["address"]
+
+    def find(self, tx: str, i: int = 0) -> tuple[int, int, int] | None:
+        """(height, position, result code) of ``tx`` in the chain, or None (CometBFT's tx index)."""
+        digest = hashlib.sha256(tx.encode("utf-8")).hexdigest().upper()
+        url = f"http://127.0.0.1:{self.nodes[i].rpc}/tx?hash=0x{digest}"
+        body = _get(url)
+        if "error" in body:
+            return None
+        r = body["result"]
+        return int(r["height"]), int(r["index"]), int(r["tx_result"].get("code", 0))
+
+    def commit(self, tx: str, *indices: int, timeout: float = 60) -> tuple[int, int, int]:
+        """Submit ``tx`` and wait until it is in a block: (height, position, result code)."""
+        codes = self.submit(tx, *indices)
+        if not any(code == 0 for code in codes):
+            raise RuntimeError(f"no validator admitted the operation (CheckTx codes {codes})")
+        return self.wait(lambda: self.find(tx), timeout, "the operation in a block")
+
+    def workflow(self, workflow_id: str, i: int = 0) -> dict[str, Any]:
+        r = self.rpc(i, "abci_query", path="/workflow", data="0x" + workflow_id.encode("utf-8").hex())
+        if int(r["response"].get("code", 0)):
+            raise RuntimeError(r["response"].get("log", "query failed"))
+        return json.loads(base64.b64decode(r["response"]["value"]))
+
+__all__ = ["BINARY_ENV", "LocalNet", "Node"]

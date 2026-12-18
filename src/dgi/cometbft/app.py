@@ -1,0 +1,387 @@
+"""ABCI 2.0 over a socket, for :class:`dgi.orderer.Application` (ADR 0007 §17.2).
+
+CometBFT calls the application on four connections (consensus, mempool, query, snapshot).
+Each message is a protobuf ``Request`` behind its length as a uvarint, answered by a
+``Response`` framed the same way. Every request is handled under one lock, so the
+application sees one call at a time, as it does in process.
+
+What the adapter adds to the application:
+
+* **Blocks.** CometBFT gives the hash of each block (``ProcessProposal``, ``ExtendVote``,
+  ``FinalizeBlock``) and checks the header chain itself. The adapter builds a
+  :class:`dgi.orderer.Block` with that hash as ``engine_hash``, the committed block and app
+  hash as its parent, and the commit round CometBFT gives (``proposed_last_commit`` or
+  ``decided_last_commit``).
+* **The inclusion reports** are made from ``local_last_commit`` in ``PrepareProposal``: one
+  vote per validator that precommitted the block, with its extension and extension signature.
+* **The mempool it reports from.** ``ExtendVote`` receives no mempool, so the adapter keeps
+  the operations CometBFT's mempool admitted: every new operation that passes ``CheckTx``,
+  less those a committed block included or that no longer pass (``recheck``).
+* **The genesis.** The validators and the chain id come from CometBFT's ``genesis.json``,
+  the consensus parameters of §10.6.3 from its ``app_state`` (``{"dgi": {"params": ...}}``);
+  vote extensions are on from height 1 exactly when the parameters say so. ``InitChain``
+  refuses a request that differs.
+
+A test may make a validator Byzantine with ``byzantine.json`` in its home (read at each
+``PrepareProposal``): ``{"drop": [op_id, ...], "forced_too": bool}`` leaves those operations
+out of its proposals, even forced ones if ``forced_too``. And ``crash.json``,
+``{"point": ..., "height": h}``, kills the process at a point of block h (§10.8 item 3):
+``finalize`` (during ``FinalizeBlock``), ``before_commit`` (between ``FinalizeBlock`` and
+``Commit``), ``commit_write`` (during the write at ``Commit``) or ``committed`` (after it).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import socket
+import sys
+import threading
+import traceback
+from dataclasses import fields
+from pathlib import Path
+from typing import Any
+
+from ..consensus import (
+    ConsensusParams,
+    Genesis,
+    ReportsError,
+    Validator,
+    hash_bytes,
+    hash_text,
+)
+from ..orderer import (
+    MAX_MEMPOOL_BYTES,
+    MAX_MEMPOOL_TXS,
+    Application,
+    Block,
+    BlockStore,
+    Mempool,
+    recheck,
+    submit_to,
+)
+from .proto.tendermint.abci import types_pb2 as abci
+
+BLOCK_ID_FLAG_COMMIT = 2
+CHECK_TX_RECHECK = 1
+ACCEPT, REJECT = 1, 2  # ProcessProposal and VerifyVoteExtension statuses
+BYZANTINE = "byzantine.json"
+CRASH = "crash.json"
+CRASH_POINTS = ("finalize", "before_commit", "commit_write", "committed")
+LOG = "abci.log"
+
+
+class GenesisMismatch(RuntimeError):
+    """CometBFT's genesis and the application's do not agree: the node must not run."""
+
+
+def load_genesis(path: Path) -> Genesis:
+    """The application's genesis from CometBFT's ``genesis.json`` (§17.2 item 4)."""
+    doc = json.loads(path.read_text())
+    app_state = doc.get("app_state") or {}
+    known = {f.name for f in fields(ConsensusParams)}
+    raw = (app_state.get("dgi") or {}).get("params", {})
+    unknown = set(raw) - known
+    if unknown:
+        raise GenesisMismatch(f"unknown consensus parameters in app_state: {sorted(unknown)}")
+    params = ConsensusParams(**raw)
+    enable = int(((doc.get("consensus_params") or {}).get("abci") or {}).get("vote_extensions_enable_height") or 0)
+    if params.vote_extensions != (enable == 1):
+        raise GenesisMismatch("vote extensions must be on from height 1 exactly when the parameters say so "
+                              f"(vote_extensions_enable_height {enable}; ADR 0007 §10.6.3 item 10)")
+    validators = []
+    for v in doc.get("validators", []):
+        if v["pub_key"]["type"] != "tendermint/PubKeyEd25519":
+            raise GenesisMismatch(f"validator key type {v['pub_key']['type']}: only Ed25519 keys are supported")
+        validators.append(Validator(base64.b64decode(v["pub_key"]["value"]), int(v["power"])))
+    return Genesis(doc["chain_id"], tuple(validators), params)
+
+
+def _uvarint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _read_uvarint(conn: socket.socket) -> int | None:
+    shift = result = 0
+    while True:
+        b = conn.recv(1)
+        if not b:
+            return None
+        result |= (b[0] & 0x7F) << shift
+        if not b[0] & 0x80:
+            return result
+        shift += 7
+        if shift > 63:
+            raise ConnectionError("malformed length")
+
+
+def _recv_exact(conn: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("closed")
+        buf += chunk
+    return bytes(buf)
+
+
+def _text(tx: bytes) -> str | None:
+    try:
+        return tx.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+class AbciApplication:
+    """The handlers. ``home`` holds the application's store; ``genesis`` is CometBFT's."""
+
+    def __init__(self, home: Path, genesis: Genesis) -> None:
+        self.home, self.genesis = home, genesis
+        home.mkdir(parents=True, exist_ok=True)
+        self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")
+        self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis)
+        self._crash: str | None = None
+        if genesis.recoveries:
+            # The CometBFT side of a recovery is the spike's question (§16.4), not built here.
+            raise GenesisMismatch("a restart configuration is not supported on CometBFT yet (ADR 0007 §17.5)")
+        self.app.load()
+        self.pool = Mempool(MAX_MEMPOOL_TXS, MAX_MEMPOOL_BYTES)
+        self.lock = threading.RLock()
+        self._finalized: Block | None = None
+
+    # -- logging, for the tests and the build record --------------------------------
+    def log(self, event: str, **data: Any) -> None:
+        with (self.home / LOG).open("a") as f:
+            f.write(json.dumps({"event": event, **data}, sort_keys=True) + "\n")
+
+    def _fault(self, point: str) -> None:
+        if point == self._crash:
+            self.log("crash", point=point)
+            os._exit(137)  # as SIGKILL would: nothing more is written
+
+    def _arm(self, height: int) -> None:
+        path = self.home / CRASH
+        plan = json.loads(path.read_text()) if path.exists() else {}
+        self._crash = plan["point"] if plan.get("height") == height else None
+
+    def _byzantine(self) -> dict[str, Any]:
+        path = self.home / BYZANTINE
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def _block(self, height: int, block_hash: bytes, commit_round: int, txs: list[str]) -> Block:
+        _, app_hash = self.app.info()
+        return Block(chain_id=self.genesis.chain_id, height=height, last_block_hash=self.app.last_block_hash,
+                     last_app_hash=app_hash, last_commit_round=commit_round, txs=tuple(txs),
+                     engine_hash=hash_text(block_hash))
+
+    def _reports(self, commit: Any, height: int) -> dict[str, Any] | None:
+        if not self.app.extensions_at(height):
+            return None
+        votes = [{"validator": v.validator.address.hex().upper(),
+                  "extension": base64.b64encode(v.vote_extension).decode("ascii"),
+                  "signature": base64.b64encode(v.extension_signature).decode("ascii")}
+                 for v in commit.votes if v.block_id_flag == BLOCK_ID_FLAG_COMMIT]
+        return {"height": height - 1, "round": commit.round, "votes": votes}
+
+    # -- handlers ----------------------------------------------------------------------
+    def info(self, req: Any) -> Any:
+        height, app_hash = self.app.info()
+        return abci.Response(info=abci.ResponseInfo(
+            data="dgi", version="0", app_version=1, last_block_height=height,
+            last_block_app_hash=hash_bytes(app_hash) if height else b""))
+
+    def init_chain(self, req: Any) -> Any:
+        r = req.init_chain
+        if r.chain_id != self.genesis.chain_id:
+            raise GenesisMismatch(f"InitChain for chain {r.chain_id!r}, not {self.genesis.chain_id!r}")
+        given = sorted((v.pub_key.ed25519, v.power) for v in r.validators)
+        if given != sorted((v.public_key, v.power) for v in self.genesis.validators):
+            raise GenesisMismatch("InitChain's validators are not the genesis file's")
+        if (r.consensus_params.abci.vote_extensions_enable_height == 1) != self.genesis.params.vote_extensions:
+            raise GenesisMismatch("InitChain's vote_extensions_enable_height disagrees with the parameters")
+        self.app.init_chain(r.chain_id)
+        return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1])))
+
+    def check_tx(self, req: Any) -> Any:
+        r = req.check_tx
+        tx = _text(r.tx)
+        if tx is None:
+            return abci.Response(check_tx=abci.ResponseCheckTx(code=1, log="not UTF-8"))
+        if r.type == CHECK_TX_RECHECK:  # the adapter rechecked its own copy after the block
+            code = 0 if tx in self.pool else 1
+            return abci.Response(check_tx=abci.ResponseCheckTx(code=code))
+        result = submit_to(self.app, self.pool, tx)
+        return abci.Response(check_tx=abci.ResponseCheckTx(code=result.code, log=result.log))
+
+    def prepare_proposal(self, req: Any) -> Any:
+        r = req.prepare_proposal
+        txs = [t for t in (_text(tx) for tx in r.txs) if t is not None]
+        reports = self._reports(r.local_last_commit, r.height)
+        chosen = self.app.prepare_proposal(txs, r.height, max_bytes=r.max_tx_bytes, reports=reports)
+        byz = self._byzantine()
+        if byz.get("drop"):
+            forced = set()
+            if reports is not None and not byz.get("forced_too"):
+                try:
+                    forced = {op_id for _, _, op_id in self.app.forced(reports, r.height, reports["round"])}
+                except ReportsError:
+                    pass
+            drop = set(byz["drop"]) - forced
+            chosen = [tx for tx in chosen if _op_id(tx) not in drop]
+        self.log("prepare_proposal", height=r.height, txs=len(chosen),
+                 votes=None if reports is None else len(reports["votes"]))
+        return abci.Response(prepare_proposal=abci.ResponsePrepareProposal(txs=[t.encode("utf-8") for t in chosen]))
+
+    def process_proposal(self, req: Any) -> Any:
+        r = req.process_proposal
+        txs = [_text(tx) for tx in r.txs]
+        accept = None not in txs and self.app.process_proposal(
+            self._block(r.height, r.hash, r.proposed_last_commit.round, txs))  # type: ignore[arg-type]
+        self.log("process_proposal", height=r.height, round=r.proposed_last_commit.round, accept=accept,
+                 proposer=r.proposer_address.hex().upper())
+        return abci.Response(process_proposal=abci.ResponseProcessProposal(status=ACCEPT if accept else REJECT))
+
+    def extend_vote(self, req: Any) -> Any:
+        r = req.extend_vote
+        ext = self.app.extend_vote(hash_text(r.hash), self.pool.txs())
+        return abci.Response(extend_vote=abci.ResponseExtendVote(vote_extension=ext))
+
+    def verify_vote_extension(self, req: Any) -> Any:
+        r = req.verify_vote_extension
+        ok = self.app.verify_vote_extension(r.vote_extension, hash_text(r.hash))
+        if not ok:
+            self.log("verify_vote_extension", height=r.height, accept=False,
+                     validator=r.validator_address.hex().upper())
+        return abci.Response(verify_vote_extension=abci.ResponseVerifyVoteExtension(status=ACCEPT if ok else REJECT))
+
+    def finalize_block(self, req: Any) -> Any:
+        r = req.finalize_block
+        txs = [_text(tx) for tx in r.txs]
+        if None in txs:
+            raise RuntimeError(f"decided block {r.height} holds an operation that is not UTF-8")
+        block = self._block(r.height, r.hash, r.decided_last_commit.round, txs)  # type: ignore[arg-type]
+        self._arm(r.height)
+        results, app_hash = self.app.finalize_block(block)
+        self._finalized = block
+        return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
+            tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
+            app_hash=hash_bytes(app_hash)))
+
+    def commit(self, req: Any) -> Any:
+        self._fault("before_commit")
+        self.app.commit()
+        if self._finalized is not None:
+            recheck(self.app, self.pool, self._finalized)
+            self._finalized = None
+        return abci.Response(commit=abci.ResponseCommit())
+
+    def query(self, req: Any) -> Any:
+        """Read-only views of committed state, as JSON. ``/state``: the height, app hash and the
+        registry's head hash. ``/workflow`` (data: its id): its registration height, seed delay,
+        outcome, and for each role held now, the holder, its grant and its deadline."""
+        height, app_hash = self.app.info()
+        if req.query.path == "/state":
+            head = self.app.query(lambda m: m.state.head_hash)
+            value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
+        elif req.query.path == "/workflow":
+            value = self.app.query(lambda m: _workflow_view(m, req.query.data.decode("utf-8")))
+            if value is None:
+                return abci.Response(query=abci.ResponseQuery(code=1, log="no such workflow", height=height))
+        else:
+            return abci.Response(query=abci.ResponseQuery(code=1, log="unknown path", height=height))
+        return abci.Response(query=abci.ResponseQuery(code=0, value=json.dumps(value).encode(), height=height))
+
+    def handle(self, req: Any) -> Any:
+        kind = req.WhichOneof("value")
+        simple = {
+            "echo": lambda q: abci.Response(echo=abci.ResponseEcho(message=q.echo.message)),
+            "flush": lambda q: abci.Response(flush=abci.ResponseFlush()),
+            "list_snapshots": lambda q: abci.Response(list_snapshots=abci.ResponseListSnapshots()),
+            "offer_snapshot": lambda q: abci.Response(offer_snapshot=abci.ResponseOfferSnapshot()),
+            "load_snapshot_chunk": lambda q: abci.Response(load_snapshot_chunk=abci.ResponseLoadSnapshotChunk()),
+            "apply_snapshot_chunk": lambda q: abci.Response(apply_snapshot_chunk=abci.ResponseApplySnapshotChunk()),
+        }
+        if kind in simple:
+            return simple[kind](req)
+        with self.lock:
+            return getattr(self, kind)(req)
+
+
+def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:
+    wf = machine.state.workflows.get(workflow_id)
+    if wf is None:
+        return None
+    roles = {}
+    for a in wf.current or []:
+        role, node = a["role"], a["node_id"]
+        roles[role] = {"node_id": node, "grant_id": machine.active_grant(wf, role, node),
+                       "deadline": machine.role_deadline(wf, role, node)}
+    return {"height": wf.height, "seed_delay": wf.body["seed_delay"], "outcome": wf.outcome, "roles": roles}
+
+
+def _op_id(tx: str) -> str | None:
+    try:
+        return json.loads(tx).get("op_id")
+    except (ValueError, AttributeError):
+        return None
+
+
+def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
+    try:
+        while True:
+            n = _read_uvarint(conn)
+            if n is None:
+                return
+            req = abci.Request()
+            req.ParseFromString(_recv_exact(conn, n))
+            try:
+                resp = app.handle(req)
+            except Exception:  # noqa: BLE001 (any error at all stops the node)
+                # An unexpected error stops the node (§10.5): CometBFT sees the connection drop.
+                traceback.print_exc()
+                sys.stderr.flush()
+                os._exit(1)
+            body = resp.SerializeToString()
+            conn.sendall(_uvarint(len(body)) + body)
+    except ConnectionError:
+        return
+    finally:
+        conn.close()
+
+
+def serve(home: Path, cmt_genesis: Path, port: int) -> None:
+    app = AbciApplication(home, load_genesis(cmt_genesis))
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen()
+    app.log("listening", port=port, height=app.app.info()[0])
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=_serve_connection, args=(app, conn), daemon=True).start()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m dgi.cometbft.app", description=__doc__.split("\n")[0])
+    parser.add_argument("--home", type=Path, required=True, help="the application's directory")
+    parser.add_argument("--genesis", type=Path, required=True, help="CometBFT's genesis.json")
+    parser.add_argument("--port", type=int, required=True, help="the ABCI port on 127.0.0.1")
+    args = parser.parse_args(argv)
+    serve(args.home, args.genesis, args.port)
+
+
+if __name__ == "__main__":
+    main()
+
+
+__all__ = ["AbciApplication", "GenesisMismatch", "load_genesis", "main", "serve"]

@@ -163,6 +163,10 @@ class Block:
     last_app_hash: str
     last_commit_round: int
     txs: tuple[str, ...]
+    # The engine's own hash of the block, where the engine gives one (CometBFT's header hash,
+    # ADR 0007 §17.2 item 2). Extensions name it and the next block's reports are checked against
+    # it, so it stands in for the hash of the header below. None in process (§10.7, simnet).
+    engine_hash: str | None = None
 
     @property
     def header(self) -> dict[str, Any]:
@@ -172,18 +176,21 @@ class Block:
 
     @property
     def hash(self) -> str:
-        return hash_value(self.header)
+        return self.engine_hash if self.engine_hash is not None else hash_value(self.header)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"chain_id": self.chain_id, "height": self.height, "last_block_hash": self.last_block_hash,
-                "last_app_hash": self.last_app_hash, "last_commit_round": self.last_commit_round,
-                "txs": list(self.txs), "block_hash": self.hash}
+        d = {"chain_id": self.chain_id, "height": self.height, "last_block_hash": self.last_block_hash,
+             "last_app_hash": self.last_app_hash, "last_commit_round": self.last_commit_round,
+             "txs": list(self.txs), "block_hash": self.hash}
+        if self.engine_hash is not None:
+            d["engine_hash"] = self.engine_hash
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Block:
         block = cls(chain_id=d["chain_id"], height=d["height"], last_block_hash=d["last_block_hash"],
                     last_app_hash=d["last_app_hash"], last_commit_round=d["last_commit_round"],
-                    txs=tuple(d["txs"]))
+                    txs=tuple(d["txs"]), engine_hash=d.get("engine_hash"))
         if d.get("block_hash", block.hash) != block.hash:
             raise RecoveryError(f"stored block {block.height} does not match its hash")
         return block
