@@ -25,10 +25,21 @@ back from the engine store. The mempool is not kept. A ``fault`` hook can stop a
 validator at a named point of committing a block (``decided``, ``finalized``); it
 is then down until restarted.
 
+**Recovery** (Amendment 5, §16). If no validator holds the extended commit of the last
+height H, no validator can propose and the chain stops. :meth:`SimulatedNetwork.recover`
+then runs the recovery procedure: validators with more than two thirds of the power must
+have committed the same block H with the same app hash, or the chain stays stopped; each
+running validator signs a recovery vote for the restart configuration (the genesis with
+its :class:`dgi.consensus.Recovery`), at most one per recovery number, with a fresh
+extension over its mempool; the certificate, with more than two thirds of the power, is
+written to every validator's directory with the configuration's hash, and every validator
+restarts under it. The first block after the restart must start with the certificate.
+
 There is no mempool gossip unless a test calls :meth:`SimulatedNetwork.gossip`.
 
 Byzantine behaviour is given per validator, as hooks: ``propose`` changes the
-operations of its proposals, and ``extend`` changes its extensions.
+operations of its proposals, ``extend`` changes its extensions, and ``recover`` the
+extension of its recovery vote.
 
 The commit round of the last height comes from the network, as it comes from
 CometBFT, not from the proposer (§10.6.6 item 2).
@@ -39,17 +50,23 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from .consensus import (
     ConsensusParams,
     Genesis,
+    Recovery,
+    ReportsError,
     Validator,
+    certificate,
+    genesis_hash,
+    make_recovery_vote,
     make_vote,
     private_key,
     public_bytes,
+    verify_certificate,
 )
 from .orderer import (
     MAX_MEMPOOL_BYTES,
@@ -66,10 +83,18 @@ from .registry import Result
 
 Propose = Callable[["SimValidator", int, int, list[str]], list[str]]
 Extend = Callable[["SimValidator", str, bytes], bytes]
+Recover = Callable[["SimValidator", bytes], bytes]
+
+PACKAGE = "recovery.json"  # the recovery package a validator restarts under
+SIGNED = "recovery-votes.json"  # the recovery votes a validator has signed, by number
 
 
 class Crash(Exception):
     """A validator's process stops here (raised by a ``fault`` hook)."""
+
+
+class RecoveryRefused(Exception):
+    """A validator will not sign this recovery vote (§16.2 items 1 and 4)."""
 
 
 @dataclass
@@ -101,10 +126,24 @@ class SimValidator:
         self.pool = Mempool(max_mempool_txs, max_mempool_bytes)
         self.propose: Propose | None = None
         self.extend: Extend | None = None
+        self.recover: Recover | None = None
         self.down = False
         self.app = Application(chain_id, self.store, None, genesis=genesis)
         self.app.init_chain(chain_id)
         self._handshake()
+        self.certificate = self._load_certificate()
+
+    def _load_certificate(self) -> dict[str, Any] | None:
+        """The certificate of the recovery this validator restarts under, from its package. A
+        package for another configuration is refused: the operator installed the wrong one."""
+        if self.genesis.recovery is None:
+            return None
+        if self.directory is None or not (self.directory / PACKAGE).exists():
+            return None
+        package = json.loads((self.directory / PACKAGE).read_text())
+        if package["config_hash"] != genesis_hash(self.genesis):
+            raise RecoveryError("the recovery package is for another restart configuration")
+        return package["certificate"]
 
     def _handshake(self) -> None:
         """Start from what is on disk (§10.4): the committed blocks, then a decided block not yet
@@ -147,7 +186,12 @@ class SimValidator:
         """Its proposal for ``height``, or None if it cannot make one: a validator without the
         extended commit of the last height does not propose (§10.6.7 item 2)."""
         reports = None
-        if self.app.extensions_at(height):
+        rec = self.genesis.recovery
+        if rec is not None and height == rec.height + 1:
+            if self.certificate is None:
+                return None
+            reports = self.certificate
+        elif self.app.extensions_at(height):
             last = self.last_commit
             if last is None or last["height"] != height - 1:
                 return None
@@ -164,6 +208,38 @@ class SimValidator:
         if self.extend is not None:
             ext = self.extend(self, block.hash, ext)
         return ext
+
+    def recovery_vote(self, restart: Genesis) -> dict[str, str]:
+        """Its recovery vote for the restart configuration ``restart`` (§16.2 items 1 and 4).
+
+        It signs only for the block it committed last, with that app hash: never for a height
+        below a block it has applied, nor for another block at H. It signs at most one vote per
+        recovery number, kept on disk: asked again for the same configuration it returns the
+        same vote; asked for another, it refuses. The extension is fresh, over its mempool now,
+        made as for a precommit on block H."""
+        rec = restart.recovery
+        if rec is None or self.directory is None:
+            raise RecoveryRefused("a recovery vote is for a restart configuration, by a validator with its store")
+        signed_path = self.directory / SIGNED
+        signed = json.loads(signed_path.read_text()) if signed_path.exists() else {}
+        config = genesis_hash(restart)
+        previous = signed.get(str(rec.number))
+        if previous is not None:
+            if previous["config_hash"] != config:
+                raise RecoveryRefused(f"validator {self.index} already signed recovery {rec.number} for another "
+                                      "configuration")
+            return previous["vote"]
+        height, app_hash = self.app.info()
+        if (rec.height, rec.block_hash, rec.app_hash) != (height, self.app.last_block_hash, app_hash):
+            raise RecoveryRefused(f"validator {self.index} committed block {self.app.last_block_hash} at height "
+                                  f"{height}, app hash {app_hash}: not the restart's")
+        ext = self.app.extend_vote(self.app.last_block_hash, self.pool.txs())
+        if self.recover is not None:
+            ext = self.recover(self, ext)
+        vote = make_recovery_vote(self.key, restart, ext)
+        signed[str(rec.number)] = {"config_hash": config, "vote": vote}
+        signed_path.write_text(json.dumps(signed, sort_keys=True))
+        return vote
 
     def decide(self, block: Block, extended_commit: dict[str, Any], fault: Callable[[str], None]) -> None:
         """Write the decided block with its extended commit, in one transaction, then run it to
@@ -220,6 +296,57 @@ class SimulatedNetwork:
         return SimValidator(i, self.chain_id, self._seeds[i], self.genesis, max_mempool_txs=self.max_mempool_txs,
                             max_mempool_bytes=self.max_mempool_bytes,
                             directory=None if self.directory is None else self.directory / f"validator-{i}")
+
+    def recover(self, assemble: Callable[[list[dict[str, str]]], list[dict[str, str]]] | None = None
+                ) -> dict[str, Any]:
+        """The recovery procedure, once the chain has stopped (§16.2).
+
+        1. The stop point: the last committed block and app hash of each running validator.
+           Validators with more than two thirds of the power must name the same, or there is no
+           recovery and the chain stays stopped (``RecoveryError``).
+        2. The restart configuration: the genesis with the next recovery number and that stop
+           point.
+        3. Each running validator signs its recovery vote, or refuses; ``assemble`` may choose
+           which votes go in, as whoever assembles the certificate can.
+        4. The certificate must pass :func:`verify_certificate`, with more than two thirds of the
+           power; it is written, with the configuration's hash, to every validator's directory,
+           and every validator restarts under the configuration.
+
+        Returns the certificate."""
+        if self.directory is None:
+            raise RuntimeError("a recovery restarts validators from disk: it needs the network's directory")
+        power: dict[tuple[int, str, str], int] = {}
+        for v in self.running:
+            height, app_hash = v.app.info()
+            point = (height, v.app.last_block_hash, app_hash)
+            power[point] = power.get(point, 0) + v.power
+        agreed = [point for point, p in power.items() if 3 * p > 2 * self.total_power]
+        if not agreed:
+            raise RecoveryError("no stop point is held by validators with more than two thirds of the power: "
+                                "the chain stays stopped (ADR 0007 §16.2 item 1)")
+        height, block_hash, app_hash = agreed[0]
+        number = (self.genesis.recovery.number if self.genesis.recovery else 0) + 1
+        restart = replace(self.genesis, recoveries=self.genesis.recoveries + (Recovery(number, height, block_hash,
+                                                                                     app_hash),))
+        votes = []
+        for v in self.running:
+            try:
+                votes.append(v.recovery_vote(restart))
+            except RecoveryRefused:
+                continue
+        if assemble is not None:
+            votes = assemble(votes)
+        cert = certificate(restart, votes)
+        try:
+            verify_certificate(restart, cert)
+        except ReportsError as e:
+            raise RecoveryError(f"no recovery: {e}") from e
+        package = json.dumps({"config_hash": genesis_hash(restart), "certificate": cert}, sort_keys=True)
+        self.genesis = restart
+        for i in range(self.n):
+            (self.directory / f"validator-{i}" / PACKAGE).write_text(package)
+            self.restart(i)
+        return cert
 
     def restart(self, i: int) -> SimValidator:
         """Discard validator ``i`` and start a new one from its directory alone. Its hooks and
@@ -316,4 +443,4 @@ class SimulatedNetwork:
         return [[code for code, _ in v.store.get(block.height)["results"]] for v in self.running]
 
 
-__all__ = ["Crash", "Round", "SimValidator", "SimulatedNetwork", "drop_extended_commit"]
+__all__ = ["Crash", "RecoveryRefused", "Round", "SimValidator", "SimulatedNetwork", "drop_extended_commit"]
