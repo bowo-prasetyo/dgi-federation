@@ -1,6 +1,6 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
@@ -260,6 +260,8 @@ The build comes in this order, each step in its own pull request:
 1. the split and the new clock: items 1, 2 and 6, §10.8 items 1 to 6, and §11.7 items 1 to 4;
 2. commit and reveal: items 5 and 7, and §11.7 items 5 to 9;
 3. CometBFT: items 3 and 4, §10.8's repeats with real processes (items 3, 6.1 and 6.8) and item 6.9, and §11.7 item 10.
+
+(Amended by §17.6, the owner's decision of 2026-12-18: CometBFT is built before commit and reveal.)
 
 ## 10. Amendment 1: application lifecycle and crash recovery
 
@@ -1182,3 +1184,62 @@ On the simulated network of four validators, each with its stores on disk (`test
 4. **What this cannot enforce.** A certificate cannot prove that the commit is gone. Item 1 binds honest validators and item 2 binds the procedure. A holder that is down while the procedure runs cannot object. Once the recovery is made, its commit no longer counts: the signers hold more than two thirds of the power and do not vote on the old chain at H + 1, so a block from it cannot be committed; the holder restarts under the restart configuration, and block H + 1 must carry the certificate (§16.2 item 5). A Byzantine signer is covered by §16.2 items 4 and 5. A statement "I do not hold it" in the sign bytes was considered and not adopted: a signed claim of absence proves nothing and cannot be checked later.
 
 **Build.** `src/dgi/consensus.py`: `verify_extended_commit`. `src/dgi/simnet.py`: `SimValidator.extended_commit_of` (the commit it holds for H, if it verifies); `recovery_vote` refuses while it holds one; `SimulatedNetwork.recover` runs the new first step over every running validator and the commits in `presented`, and raises `RecoveryError` if one verifies. The checks are the Revision 1 rows of §16.6. Each new rule, removed in turn, makes at least one of them fail.
+
+## 17. Build record: step 2, part 1 (CometBFT with four validators)
+
+- **Status:** **Proposed** (2026-12-18), with its build, for review. It is the first part of step 2 of §5.1: the state machine behind CometBFT v0.40.1, with four validators as local processes, in CI. It comes before the commit and reveal of §7, which §9's build order puts first (§17.6).
+
+### 17.1 What is built
+
+1. **An ABCI adapter** (`src/dgi/cometbft/app.py`). It serves the same `Application` as the single-validator orderer (§10.7) over ABCI 2.0's socket protocol, from protobuf classes generated from CometBFT v0.40.1's own definitions, with no Python ABCI library (§12.2 item 5). The generated classes are committed (`src/dgi/cometbft/proto`, made by `gen_protos.sh`), so running it needs only the protobuf runtime, the extra `cometbft`. Each request is handled under one lock, on any of CometBFT's four connections.
+2. **The block hash is CometBFT's.** CometBFT gives the hash of each block in `ProcessProposal`, `ExtendVote` and `FinalizeBlock`, and checks the header chain itself. The adapter builds the application's `Block` with that hash (`engine_hash`, written `sha256:<hex>` like every hash in the ledger), the committed block and app hash as its parent, and the commit round CometBFT gives (`proposed_last_commit` or `decided_last_commit`). Extensions name it (Amendment 3 item 1), and the next block's reports are checked against it. In process, `engine_hash` is unset and nothing changes: with the software hash pinned, a ledger run, a mock evaluation and a mock experiment give byte-identical files on `main` and on the branch, SQLite stores included.
+3. **The reports** are made in `PrepareProposal` from `local_last_commit`: one vote per validator that precommitted the block (`BLOCK_ID_FLAG_COMMIT`), with its extension and extension signature, in the payload of §10.6.6. `ProcessProposal`, `FinalizeBlock` and the rest of §10.6 are the application's, unchanged.
+4. **The operations an extension reports.** `ExtendVote` receives no mempool, so the adapter keeps the operations CometBFT's mempool admitted: every new operation that passes `CheckTx` (under the mempool limits of §13.2 item 6), less those a committed block included or that no longer pass. `CheckTx` of type `RECHECK` is answered from that copy.
+5. **The genesis.** The application reads CometBFT's `genesis.json`: the chain id and the validators (Ed25519 keys and voting power) from it, the consensus parameters of §10.6.3 from its `app_state` (`{"dgi": {"params": ...}}`). Vote extensions must be on from height 1 exactly when the parameters say so. `InitChain` refuses a request that differs. CometBFT's block size limit is the application's plus 1 MiB for the header and the last commit. A restart configuration (Amendment 5) is refused: its CometBFT side is §16.4's question and is not built (§17.5).
+6. **An unexpected error ends the process** (§10.5). CometBFT loses its connection and stops, and the validator restarts from disk: the application replays its blocks (§10.4 item 6) and CometBFT's handshake gives it what it lacks.
+7. **A local network** (`src/dgi/cometbft/net.py`): four validators, each a CometBFT process and an application process with their own directory, ports taken free, `create_empty_blocks = false`, `timeout_commit` 300 ms. It submits operations through RPC, reads blocks, results and the application's state (ABCI queries `/state` and `/workflow`), stops validators with SIGKILL, and wipes one's store.
+8. **Test hooks.** A validator becomes Byzantine with `byzantine.json` in its application's directory (it leaves the operations named out of its proposals, forced ones too if told), and crashes at a point of a block with `crash.json`. They are read only if present. A production build would leave them out; until there is one, they stay, named here.
+9. **CI** runs the CometBFT tests in a job of their own: it builds CometBFT v0.40.1 with Go 1.25 (the binary is cached), installs the extra, and runs `tests/test_cometbft.py` with `DGI_COMETBFT_BIN` set. Without the binary, the module is skipped.
+
+### 17.2 A finding: heights advance with the clock
+
+The state's height is part of the state, so every block changes the app hash. CometBFT makes a block after every block whose app hash changed, even with `create_empty_blocks = false`. So once the chain has started, blocks come at the pace of the consensus timeouts (`timeout_commit`, 300 ms in the tests; 1 s is CometBFT's default), work or no work.
+
+That is what §9 item 6 needs: deadlines are kept by blocks alone. But it has two consequences, for the owner to decide in part 2:
+
+1. **A deadline counted in blocks is a time span set by the timeouts.** The tests use a deadline of 400 blocks. The deadline parameter, and the timeouts, belong together in the genesis.
+2. **§9 item 3 cannot hold as written.** It asks the two replays of item 1, run through four validators, to "give the same tables as item 1, with one operation per block". Under CometBFT, which heights operations land at depends on timing, and so do the deadlines reached. A proposal: run the replays with deadlines long enough that no role of an honest replay reaches one; then the experiment tables and evaluation results must be identical to item 1, and every validator must reach the same app hash at every height. Item 6's test of deadlines reached through blocks alone stays on the single-validator orderer, where heights are exact.
+
+### 17.3 Checks
+
+On four CometBFT v0.40.1 validators with equal power, as local processes (`tests/test_cometbft.py`). Each test feeds them a federation's operations (12 node registrations and activations, a workflow, a beacon round once the seed delay has passed, and the role assignment as a request), then submits checkpoints signed by the role holders.
+
+| Check | Test | Result |
+|---|---|---|
+| The federation's operations are applied, each after its block's reports; from height 2 every block starts with reports from the commit round, with more than two thirds of the power, whose extensions all name the previous block (§12.3 item 1); every validator's header has the same app hash at every height | `test_four_validators_order_the_federation_with_reports_in_every_block` | passes |
+| §10.8 item 6 with real votes: a checkpoint every proposer leaves out unless forced is forced in by the reports of validators with more than a third of the power, at position 1, applied before its deadline | `test_an_operation_no_proposer_wants_is_forced_in_by_the_reports` | passes |
+| §10.8 item 6.1 with real proposers: validator 0 leaves the checkpoint out even when forced. It is sent so that the height that must carry it is validator 0's; the others reject validator 0's proposal in round 0, round 1 commits the checkpoint at position 1, before its deadline, and no honest proposal is ever rejected | `test_a_proposer_that_leaves_out_a_forced_operation_is_rejected` | passes (and fails if the adapter accepts every proposal) |
+| §10.8 item 6.14 with real processes: every validator is killed with SIGKILL between two heights and restarted; the next block carries the reports of the last height, and an operation they force is applied; every application's store then replays from genesis to the app hash in CometBFT's headers | `test_a_full_restart_keeps_the_extended_commit_and_the_next_block_still_forces` | passes |
+| §12.2 item 3: a validator that lost its store (keys and last signed height kept) rejoins by block sync, its application replaying every block, with the same app hash as the others, which never stopped | `test_a_validator_that_lost_its_store_rejoins_by_block_sync` | passes |
+| §10.8 item 3 with real processes: validator 3's application is killed during `FinalizeBlock`, between `FinalizeBlock` and `Commit`, during the write at `Commit`, and after `Commit`; each time the others go on, and validator 3 restarts from disk and reaches the same app hash | `test_a_validator_killed_at_each_point_of_a_block_rejoins_with_the_same_state` | passes |
+| §10.8 item 6.9: extension signatures made by the real nodes, from heights that committed in round 0 and in round 1, verify over `vote_extension_sign_bytes`, and not over another height, round or chain id. The vectors are in `tests/data/`, and this test runs in the main suite, without the binary | `tests/test_extension_vectors.py` | passes |
+
+The whole module takes about two and a half minutes. The censoring test passed four times in a row locally.
+
+### 17.4 What the ADR assumed, and what was found
+
+- The commit round in `ProcessProposal` matched the reports' in every block, round 1 included (as the spike found, §12.1).
+- `PrepareProposal` is called for heights a catching-up validator has passed (§12.2 item 4). The adapter's calls change no state, and the tests never count them.
+- A validator's application killed after `Commit`, before CometBFT saved its state, is one block ahead of CometBFT at restart; CometBFT's handshake handles it, and the app hashes agree.
+
+### 17.5 Not in this part (part 2)
+
+- **§9 items 3 and 4:** the replays through four validators (with item 3 restated, §17.2), and one faulty validator of four (a workflow finishes with one stopped; a forged synthesis in a proposal is rejected). They need the workflow runner on this network.
+- **§10.8 item 6.8, the round attack with real votes.** An application never receives another validator's round 0 extension signature: `VerifyVoteExtension` gives the extension without it, and `local_last_commit` holds the commit round only. A proposer presenting round 0 extensions needs a modified CometBFT node. Part 2 decides whether to build one, or to rest on the simulated network's test together with CometBFT giving the commit round (shown above).
+- **§12.3 item 3:** a validator without the extended commit does not start. It needs a store without it, as after an offline state sync.
+- **Amendment 5's CometBFT side** (§16.4): restarting at H + 1 with a certificate, the chain id, and a remote signer for recovery votes.
+- **§11.7 item 10** (ABCI fields), with the round attack.
+
+### 17.6 The build order
+
+§9's build order puts commit and reveal (§7; §9 items 5 and 7, §11.7 items 5 to 9) before CometBFT. They are not built yet: `publishAnswer` and the reveal of reference answers still wait. This part brings CometBFT in first. It does not depend on commit and reveal, and they do not depend on it: both run on the same state machine. **The owner's decision** (2026-12-18): keep this order. CometBFT comes first, and commit and reveal follows as its own step. §9's build order is amended to match: (1) the split and the new clock; (2) CometBFT, items 3 and 4 and §10.8's repeats; (3) commit and reveal, items 5 and 7. §9 item 3's replays, restated as §17.2 proposes, wait for commit and reveal only where item 7 needs them.

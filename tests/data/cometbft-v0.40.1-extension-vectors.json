@@ -1,0 +1,69 @@
+{
+ "source": "CometBFT v0.40.1, four validators of dgi.cometbft.net, extended votes from the inclusionReports of committed blocks (ADR 0007 \u00a710.8 item 6.9)",
+ "vectors": [
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 30,
+   "round": 1,
+   "public_key": "8aab80340a225feb941e9ddd3e0056cfc119fe55c24ad4528d31ed53b1e45e51",
+   "extension": "ptl5Zihy0MqEZ1V8byXGDHsITCJHM6WaoGlg3nG6LNZiBXLUNzPxs8nPiPjTV9EPrykAS9uPokIh3vG7kjkLgPkPc14TEwXcugY8g16IMs/rTObYh1J+jfmwvVPhQ0yn",
+   "signature": "zESaIM8IVW7fboksBkhpvWjJsxzza7j5pTLVMcGCN2812l0ZOycYrcjI7YeaC9XUlrU/slpKJlnKX29Q3vTuDw=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 30,
+   "round": 1,
+   "public_key": "64777be48cc4942d841fb3fadfd4fd764e31526a82f752044cd25f0dff932f83",
+   "extension": "ptl5Zihy0MqEZ1V8byXGDHsITCJHM6WaoGlg3nG6LNZiBXLUNzPxs8nPiPjTV9EPrykAS9uPokIh3vG7kjkLgPkPc14TEwXcugY8g16IMs/rTObYh1J+jfmwvVPhQ0yn",
+   "signature": "pg8esbBpcjyZUzpWED6nzCAdaETFo6LVLTZlfQnch9WdDoBPirOyDHAKgYfZ9VxXl9K38HIN9julZo4vP2ixCw=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 30,
+   "round": 1,
+   "public_key": "4edb9eb99955cfe4579f6d807fdfd68f634a87fade89f91604e2945c33222a82",
+   "extension": "ptl5Zihy0MqEZ1V8byXGDHsITCJHM6WaoGlg3nG6LNZiBXLUNzPxs8nPiPjTV9EPrykAS9uPokIh3vG7kjkLgPkPc14TEwXcugY8g16IMs/rTObYh1J+jfmwvVPhQ0yn",
+   "signature": "R5vEEwbbr+XF5GeaHZJkXaqltpbISMRe2wwL/HWUvkpqJLZPdEokJkwO9oGy4KZHTmu6duakT7riUYB4m4oXAg=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 30,
+   "round": 1,
+   "public_key": "9bf0aa15580cd9b953d959080bbfee442e362202e4179d22644419ecada39fa4",
+   "extension": "ptl5Zihy0MqEZ1V8byXGDHsITCJHM6WaoGlg3nG6LNZiBXLUNzPxs8nPiPjTV9EPrykAS9uPokIh3vG7kjkLgPkPc14TEwXcugY8g16IMs/rTObYh1J+jfmwvVPhQ0yn",
+   "signature": "fSZqct5ckOkORGpBzfHf6ye8tpdrIv5X7OShBUMMpjnuv/Qda14lh66rLNxsls4TK46Ac6usAZK4QXhEes5vBw=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 1,
+   "round": 0,
+   "public_key": "8aab80340a225feb941e9ddd3e0056cfc119fe55c24ad4528d31ed53b1e45e51",
+   "extension": "zOSY9MhHl2u9NPg7slRELko8aqdh72ei798dMw/KhVg=",
+   "signature": "Q82TMBtptb4KWoV8BbE7iY24gY5riekuYl88X5AJpFpkwZ+G0RnABoOdLM1TkbaQwZ30jHsbvP5h6vDSsb78Ag=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 1,
+   "round": 0,
+   "public_key": "64777be48cc4942d841fb3fadfd4fd764e31526a82f752044cd25f0dff932f83",
+   "extension": "zOSY9MhHl2u9NPg7slRELko8aqdh72ei798dMw/KhVg=",
+   "signature": "oOSJb2QpoYYhOE1F+BeZw2XwM8CEbedefDfPBvYM61AiKMndEey5cMgNP+Jkt5nqLFDhCSpp3+euwa+G3PVnCQ=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 1,
+   "round": 0,
+   "public_key": "4edb9eb99955cfe4579f6d807fdfd68f634a87fade89f91604e2945c33222a82",
+   "extension": "zOSY9MhHl2u9NPg7slRELko8aqdh72ei798dMw/KhVg=",
+   "signature": "4+3h1cK4pqUFh79HXrAIwAUBx9LHznMrkMBh8bb5L8TFY4DUQjyWdWJRORsEB95yr0EDJMs22rooVQDSUt5/DA=="
+  },
+  {
+   "chain_id": "dgi-local-pool-mock",
+   "height": 1,
+   "round": 0,
+   "public_key": "9bf0aa15580cd9b953d959080bbfee442e362202e4179d22644419ecada39fa4",
+   "extension": "zOSY9MhHl2u9NPg7slRELko8aqdh72ei798dMw/KhVg=",
+   "signature": "Td6G80B6pWaaA/FQnNzvrO+xLSYYlDFdjaZboL23J+yI65q50Tv1CQSpfhAvoT3ISXfn5KRaS/6Z4amM5ozwAg=="
+  }
+ ]
+}
