@@ -7,7 +7,9 @@ the application's store in ``app/``. Ports are taken free from the operating sys
 Heights advance with CometBFT's timeouts, not with the work: the state's height is part of
 the state, so every block changes the app hash, and CometBFT makes another block after each
 one, operations or none (ADR 0007 §17.2). A deadline in blocks is therefore a span of time:
-about that many times the block interval, which ``timeout_commit`` sets. CometBFT's
+at least about that many times the block interval. The interval is a consensus parameter,
+``block_interval_ms`` (Amendment 6, §18): every node's ``timeout_commit`` is set from it,
+and each application refuses to start if its node's differs. CometBFT's
 ``create_empty_blocks`` is left at its default; turning it off would change nothing here
 after the first block.
 """
@@ -86,10 +88,9 @@ class LocalNet:
     binary: str = field(default_factory=lambda: os.environ.get(BINARY_ENV, "cometbft"))
     n: int = 4
     powers: list[int] | None = None
-    params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True))
-    # The pause after each block, and so the block interval while the network is healthy: it
-    # is what turns a deadline in blocks into time (blocks come even when idle, see above).
-    timeout_commit: str = "300ms"
+    # The block interval, 300 ms here, is a parameter of the genesis (see above).
+    params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True,
+                                                                            block_interval_ms=300))
     nodes: list[Node] = field(default_factory=list)
 
     # -- set up --------------------------------------------------------------------------
@@ -129,7 +130,7 @@ class LocalNet:
             ("p2p", "persistent_peers"): f'"{peers}"',
             ("p2p", "allow_duplicate_ip"): "true",
             ("p2p", "addr_book_strict"): "false",
-            ("consensus", "timeout_commit"): f'"{self.timeout_commit}"',
+            ("consensus", "timeout_commit"): f'"{self.params.block_interval_ms}ms"',
         }
         for line in path.read_text().splitlines():
             stripped = line.strip()
@@ -150,7 +151,8 @@ class LocalNet:
             with (node.home / "app.out").open("ab") as out:
                 node.app = subprocess.Popen(
                     [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),
-                     "--genesis", str(node.home / "config" / "genesis.json"), "--port", str(node.abci)],
+                     "--genesis", str(node.home / "config" / "genesis.json"), "--port", str(node.abci),
+                     "--config", str(node.home / "config" / "config.toml")],
                     stdout=out, stderr=subprocess.STDOUT, env=env)
             self._wait_port(node.abci, node.app)
             with (node.home / "node.out").open("ab") as out:

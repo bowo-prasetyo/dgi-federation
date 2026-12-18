@@ -95,7 +95,7 @@ jobs:
       - name: Four validators (tests/test_cometbft.py)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
-          python -m pytest tests/test_cometbft.py tests/test_extension_vectors.py -v -s --basetemp=.cmt-tmp
+          python -m pytest tests/test_cometbft.py tests/test_extension_vectors.py tests/test_block_interval.py -v -s --basetemp=.cmt-tmp
       - name: Upload the validators' logs
         if: failure()
         uses: actions/upload-artifact@v4
