@@ -261,6 +261,8 @@ The build comes in this order, each step in its own pull request:
 2. commit and reveal: items 5 and 7, and §11.7 items 5 to 9;
 3. CometBFT: items 3 and 4, §10.8's repeats with real processes (items 3, 6.1 and 6.8) and item 6.9, and §11.7 item 10.
 
+(Amended by §17.6, the owner's decision of 2026-12-18: CometBFT is built before commit and reveal.)
+
 ## 10. Amendment 1: application lifecycle and crash recovery
 
 - **Status:** **Accepted** (2026-12-17), by the owner, together with this ADR. Proposed 2026-12-16, from the owner's review of §3 and §5. Nothing was built then. Its check (§10.8) is fixed here, before any code is written.
@@ -1240,4 +1242,4 @@ The whole module takes about two and a half minutes. The censoring test passed f
 
 ### 17.6 The build order
 
-§9's build order puts commit and reveal (§7; §9 items 5 and 7, §11.7 items 5 to 9) before CometBFT. They are not built yet: `publishAnswer` and the reveal of reference answers still wait. This part brings CometBFT in first. It does not depend on commit and reveal, and they do not depend on it: both run on the same state machine. Whether to keep this order, or to hold this part until commit and reveal is built, is for the owner.
+§9's build order puts commit and reveal (§7; §9 items 5 and 7, §11.7 items 5 to 9) before CometBFT. They are not built yet: `publishAnswer` and the reveal of reference answers still wait. This part brings CometBFT in first. It does not depend on commit and reveal, and they do not depend on it: both run on the same state machine. **The owner's decision** (2026-12-18): keep this order. CometBFT comes first, and commit and reveal follows as its own step. §9's build order is amended to match: (1) the split and the new clock; (2) CometBFT, items 3 and 4 and §10.8's repeats; (3) commit and reveal, items 5 and 7. §9 item 3's replays, restated as §17.2 proposes, wait for commit and reveal only where item 7 needs them.
