@@ -55,6 +55,13 @@ def _orderer(net):
     return orderer
 
 
+def _until(condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "condition not met in time"
+        time.sleep(0.005)
+
+
 def _drain(orderer):
     """Wait until every sender has sent what it holds, then stop them (close drops what is
     still queued)."""
@@ -218,6 +225,7 @@ def test_close_drops_queued_copies_and_returns_once_every_sender_has_ended():
     orderer = _orderer(net)
     for k in range(6):
         assert orderer.submit(f'{{"operation": "recordCheckpoint", "sequence": {k}}}').applied
+    _until(lambda: 1 in net.called)  # the first send to validator 1 is in progress
     senders = list(orderer.senders.values())
     start = time.monotonic()
     assert orderer.close() == []
@@ -243,6 +251,7 @@ def test_close_reports_a_sender_still_in_a_call_after_its_limit():
     net = _net([(0, ""), (0, "")], delays={1: 2.0})
     orderer = _orderer(net)
     assert orderer.submit(TX).applied
+    _until(lambda: 1 in net.called)  # validator 1's call has started (submit returns at validator 0's answer)
     with pytest.warns(RuntimeWarning, match="validators \\[1\\]"):
         assert orderer.close(wait=0.3) == [1]
 
