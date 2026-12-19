@@ -18,8 +18,12 @@ import pytest
 
 pytest.importorskip("google.protobuf")
 
-from dgi.cometbft.net import LocalNet
-from dgi.cometbft.orderer import NetworkOrderer
+import urllib.error
+
+from dgi.cometbft import net as net_module
+from dgi.cometbft.net import LocalNet, Unsure
+from dgi.cometbft.orderer import NetworkOrderer, SubmissionUndetermined
+from dgi.registry import Result
 
 TX = '{"operation": "recordCheckpoint"}'
 
@@ -116,18 +120,93 @@ def test_an_operation_no_validator_admits_gets_the_first_refusal():
     assert sorted(net.called) == [0, 1, 2, 3]
 
 
-def test_a_refused_operation_waits_for_answers_no_longer_than_the_limit():
-    net = _net([(7, "refused"), (8, "")], delays={1: 3.0})
+def test_a_refusal_while_a_validator_has_not_answered_is_undetermined_not_a_refusal():
+    """Validator 0 refuses; validator 1 has not answered when the wait ends, and may still admit
+    the operation. The call does not return validator 0's refusal, and waits no longer than its
+    limit."""
+    net = _net([(7, "refused"), (0, "")], delays={1: 3.0})
     start = time.monotonic()
-    result = _orderer(net).submit(TX, wait=0.5)
-    assert result.code == 7 and time.monotonic() - start < 1.5
-
-
-def test_only_a_network_no_validator_answers_raises_naming_each():
-    net = _net(["validator 0: refused", "validator 1: timed out", (0, "")], delays={2: 3.0})
-    with pytest.raises(RuntimeError, match="validator 0: refused; validator 1: timed out; "
-                                           "validator 2: no answer within 0.5 s"):
+    with pytest.raises(SubmissionUndetermined, match="validator 0: code 7 \\(refused\\); "
+                                                    "validator 1: no answer within 0.5 s"):
         _orderer(net).submit(TX, wait=0.5)
+    assert time.monotonic() - start < 1.5
+
+
+def test_a_refusal_beside_a_failure_after_which_the_operation_may_have_arrived_is_undetermined():
+    net = _net([(7, "refused"), Unsure("validator 1: timed out")])
+    with pytest.raises(SubmissionUndetermined, match="validator 1: timed out \\(it may have arrived\\)"):
+        _orderer(net).submit(TX)
+
+
+def test_an_operation_that_reached_no_validator_raises_naming_each():
+    net = _net(["validator 0: connection refused", "validator 1: connection refused"])
+    with pytest.raises(RuntimeError, match="no validator could be reached: validator 0: connection refused; "
+                                           "validator 1: connection refused") as caught:
+        _orderer(net).submit(TX)
+    assert not isinstance(caught.value, SubmissionUndetermined)
+
+
+def test_an_rpc_failure_is_unsure_unless_the_request_cannot_have_arrived(tmp_path, monkeypatch):
+    """A refused connection never delivered the operation. A timeout or a connection cut off
+    may have: the validator may have admitted it."""
+    net = LocalNet(tmp_path, "chain")
+    net.nodes = [SimpleNamespace(rpc=1)]
+    for error, unsure in [(urllib.error.URLError(ConnectionRefusedError(111, "refused")), False),
+                          (ConnectionRefusedError(111, "refused"), False),
+                          (TimeoutError("timed out"), True),
+                          (urllib.error.URLError(TimeoutError("timed out")), True),
+                          (ConnectionResetError(104, "reset"), True),
+                          (ValueError("not JSON"), True)]:
+        def fail(url, error=error):
+            raise error
+        monkeypatch.setattr(net_module, "_get", fail)
+        answer = net.broadcast(TX, 0)
+        assert isinstance(answer, str) and isinstance(answer, Unsure) == unsure, (error, answer)
+
+
+def _watching(net, commit_after=None, timeout=5.0):
+    """An orderer whose follower commits TX once ``commit_after()`` is true."""
+    orderer = _orderer(net)
+    orderer.lock, orderer.timeout = threading.RLock(), timeout
+    block = SimpleNamespace(txs=(TX,))
+    committed = []
+
+    def follow():
+        if commit_after is not None and commit_after() and not committed:
+            committed.append(1)
+            return [(block, [Result(0, "committed")])]
+        return []
+
+    orderer.follow = follow
+    return orderer
+
+
+def test_an_operation_a_late_validator_admits_is_watched_until_it_is_committed(monkeypatch):
+    """Validator 0 refuses; validator 1 admits after the wait has ended, and the operation is
+    committed. The client gets its result in the block, not validator 0's refusal."""
+    monkeypatch.setattr("dgi.cometbft.orderer.ANSWER_WAIT", 0.3)
+    net = _net([(7, "refused"), (0, "")], delays={1: 1.0})
+    orderer = _watching(net, commit_after=lambda: any(i == 1 for i, _ in orderer.sent))
+    monkeypatch.setattr(orderer, "submit", lambda tx: NetworkOrderer.submit(orderer, tx, wait=0.3))
+    result = orderer.execute(TX)
+    assert (result.code, result.log) == (0, "committed")
+
+
+def test_an_undetermined_operation_every_validator_then_refuses_gets_the_refusal(monkeypatch):
+    net = _net([(7, "first"), (8, "second")], delays={1: 1.0})
+    orderer = _watching(net)
+    monkeypatch.setattr(orderer, "submit", lambda tx: NetworkOrderer.submit(orderer, tx, wait=0.3))
+    result = orderer.execute(TX)
+    assert (result.code, result.log) == (7, "first")
+
+
+def test_an_operation_still_undetermined_at_the_limit_raises_and_is_not_refused(monkeypatch):
+    net = _net([(7, "refused"), Unsure("validator 1: timed out")])
+    orderer = _watching(net, timeout=0.5)
+    start = time.monotonic()
+    with pytest.raises(SubmissionUndetermined, match="still undetermined after 0.5 s"):
+        orderer.execute(TX)
+    assert time.monotonic() - start < 2.0
 
 
 def test_the_local_network_tries_every_validator_before_it_raises(tmp_path):
