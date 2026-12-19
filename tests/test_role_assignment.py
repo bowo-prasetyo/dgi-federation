@@ -818,6 +818,21 @@ def test_experiment_runs_all_configurations(pool_config, math_tasks):
     assert a_roles["node-a"]["hypothesis"] == 20 and a_roles["node-c"]["derivation"] == 20
 
 
+def test_a_range_of_seeds_gives_the_runs_a_longer_experiment_gives_for_them(pool_config, math_tasks):
+    """An experiment too long for one job is split into ranges of seeds: seeds 3 and 4 alone give
+    exactly the runs that seeds 1 to 4 give for seeds 3 and 4. A runs once, either way."""
+    tasks = math_tasks[:12]
+    whole = run_experiment(pool_config, tasks, seeds=4, configurations=("A", "F"))
+    part = run_experiment(pool_config, tasks, seeds=2, first_seed=3, configurations=("A", "F"))
+    assert [r["label"] for r in part["configurations"]["F"]["per_run"]] == ["s3", "s4"]
+    assert part["configurations"]["F"]["per_run"] == whole["configurations"]["F"]["per_run"][2:]
+    assert part["configurations"]["A"]["per_run"] == whole["configurations"]["A"]["per_run"]
+    assert part["first_seed"] == 3 and "first_seed" not in whole  # a full run's report is unchanged
+    assert "(seeds 3 to 4)" in experiment_markdown(part)
+    with pytest.raises(ValueError, match="first_seed"):
+        run_experiment(pool_config, tasks, seeds=1, first_seed=0)
+
+
 def test_experiment_compares_every_run_with_the_baselines(pool_config, math_tasks):
     tasks = math_tasks[:20]
     report = run_experiment(pool_config, tasks, seeds=2, configurations=("A", "C"))

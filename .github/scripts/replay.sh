@@ -6,6 +6,7 @@
 #
 # FETCHED: where the recording was downloaded (zips in it are unpacked). RECORDING: the recording's folder name.
 # SET: benchmarks/<SET>.jsonl. POOL: 5 or 6. CONFIGURATIONS (optional): experiment configurations, e.g. A,B,F.
+# SEEDS, FIRST_SEED (optional, default 20 and 1): the experiment runs seeds FIRST_SEED to FIRST_SEED + SEEDS - 1.
 # CODE (optional, default false): true replays with code execution on, in the bubblewrap sandbox, for code tasks
 #   recorded with `dgi record --code-tasks`.
 # WARM_UP_SET, WARM_UP_RECORDING (optional, together): tasks every experiment run works through first, unmeasured,
@@ -95,7 +96,7 @@ dgi reviews --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/r
 # The gating comparison (ADR 0002) is about accepting answers without a check; the code replay leaves it out, as before.
 [ "$CODE" = true ] || dgi gating --config "$run_config" --tasks "$tasks" --cache "$rec" --out "$OUT/gating"
 if [ -n "${CONFIGURATIONS:-}" ]; then
-  dgi experiment --config "$run_config" --tasks "$tasks" --replay "$rec" --seeds "${SEEDS:-20}" \
+  dgi experiment --config "$run_config" --tasks "$tasks" --replay "$rec" --seeds "${SEEDS:-20}" --first-seed "${FIRST_SEED:-1}" \
     --configurations "$CONFIGURATIONS" --out "$OUT/experiment" --acceptance "$ACCEPTANCE" "${warm[@]}"
 fi
 

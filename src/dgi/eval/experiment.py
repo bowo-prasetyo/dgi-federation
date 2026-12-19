@@ -160,20 +160,28 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
                    configurations: tuple[str, ...] = ("A", "B", "C", "D", "E", "F"),
                    progress: Callable[[str], None] | None = None,
                    providers: dict[str, ModelProvider] | None = None,
-                   warm_tasks: list[Task] | None = None) -> dict[str, Any]:
+                   warm_tasks: list[Task] | None = None, first_seed: int = 1) -> dict[str, Any]:
     """``providers`` replaces the config's providers, e.g. with replayed answers (``dgi.replay``).
 
     ``warm_tasks`` run unmeasured before the measured tasks in every run (see ``run_once``).
+
+    The randomised configurations run seeds ``first_seed`` to ``first_seed + seeds - 1``. Each
+    seed is a run of its own, drawn from its own beacon value, so a range of seeds gives exactly
+    the runs a longer experiment gives for those seeds: a long experiment can be split into
+    ranges, each within a job's time limit.
     """
     from ..replay import uses_replay
 
     if seeds < 1:
         raise ValueError("seeds must be at least 1")
+    if first_seed < 1:
+        raise ValueError("first_seed must be at least 1")
     tasks = [t for t in tasks if t.kind != "code" or cfg.allow_code_execution]
     warm_tasks = [t for t in (warm_tasks or []) if t.kind != "code" or cfg.allow_code_execution]
     out: dict[str, Any] = {"network_id": cfg.network_id, "tasks": len(tasks), "warm_up_tasks": len(warm_tasks),
                            "acceptance": cfg.selection.acceptance,
                            "seeds": seeds,
+                           **({"first_seed": first_seed} if first_seed != 1 else {}),
                            "nodes": len(cfg.nodes), "operators": len({n.spec.operator_id for n in cfg.nodes}),
                            "uses_mock_provider": any(n.spec.model.provider == "mock" for n in cfg.nodes),
                            "answers_replayed": uses_replay(providers or {}),
@@ -188,7 +196,7 @@ def run_experiment(cfg: FederationConfig, tasks: list[Task], *, seeds: int,
             out["skipped"][letter] = str(e)
             continue
         runs = []
-        for seed in ([0] if mode == "fixed" else range(1, seeds + 1)):
+        for seed in ([0] if mode == "fixed" else range(first_seed, first_seed + seeds)):
             label = f"s{seed}"
             if progress:
                 progress(f"{letter} ({mode}) seed {seed}")
@@ -405,7 +413,10 @@ def experiment_markdown(report: dict[str, Any]) -> str:
                   "> are served from that record, so every draw sees the same answer from the same model.",
                   "> Differences between draws come only from who was assigned which role.", ""]
     lines += [f"{report['tasks']} tasks; pool of {report['nodes']} nodes under {report['operators']} declared "
-              f"operators; {report['seeds']} seeds per randomised configuration (A is deterministic and runs once).",
+              f"operators; {report['seeds']} seeds per randomised configuration"
+              + (f" (seeds {report['first_seed']} to {report['first_seed'] + report['seeds'] - 1})"
+                 if report.get("first_seed", 1) != 1 else "")
+              + " (A is deterministic and runs once).",
               "Cells show the mean, and the range across seeds in brackets.",
               f"Every workflow registered the **{report.get('acceptance', 'default')}** acceptance policy (ADR 0003).", ""]
     if report.get("warm_up_tasks"):

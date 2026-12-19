@@ -108,7 +108,7 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
     if args.warm_up_replay and not (args.replay and warm):
         print("--warm-up-replay needs --replay and --warm-up-tasks", file=sys.stderr)
         return 2
-    report = run_experiment(cfg, tasks, seeds=args.seeds, configurations=configs,
+    report = run_experiment(cfg, tasks, seeds=args.seeds, first_seed=args.first_seed, configurations=configs,
                             progress=lambda t: print(f"  {t}", file=sys.stderr, flush=True),
                             providers=_replay(cfg, args, extra=args.warm_up_replay), warm_tasks=warm)
     md = experiment_markdown(report)
@@ -478,6 +478,9 @@ def main(argv: list[str] | None = None) -> int:
     _acceptance_flag(p)
     p.add_argument("--tasks", required=True)
     p.add_argument("--seeds", type=int, default=10, help="runs per randomised configuration (default 10)")
+    p.add_argument("--first-seed", type=int, default=1,
+                   help="the first seed: runs seeds FIRST_SEED to FIRST_SEED + SEEDS - 1, the same runs a longer "
+                        "experiment gives for them (default 1)")
     p.add_argument("--configurations", default="A,B,C,D,E,F", help="comma-separated subset of A,B,C,D,E,F,G (G is not in the default)")
     p.add_argument("--out", help="directory for experiment.json and experiment.md")
     p.add_argument("--warm-up-tasks", metavar="PATH",
