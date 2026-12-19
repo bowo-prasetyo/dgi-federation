@@ -56,11 +56,11 @@ def _orderer(net):
 
 
 def _drain(orderer):
-    """Wait until every sender has sent what it holds."""
-    senders = list(orderer.senders.values())
-    orderer.close()
-    for sender in senders:
-        sender.thread.join(timeout=30)
+    """Wait until every sender has sent what it holds, then stop them (close drops what is
+    still queued)."""
+    for sender in list(orderer.senders.values()):
+        sender.queue.join()
+    assert orderer.close() == []
 
 
 def test_every_validator_is_sent_the_operation_when_the_first_admits_it():
@@ -207,6 +207,44 @@ def test_an_operation_still_undetermined_at_the_limit_raises_and_is_not_refused(
     with pytest.raises(SubmissionUndetermined, match="still undetermined after 0.5 s"):
         orderer.execute(TX)
     assert time.monotonic() - start < 2.0
+
+
+def test_close_drops_queued_copies_and_returns_once_every_sender_has_ended():
+    """Validator 1 takes 1 s to answer and has five copies queued behind the one it is sending.
+    close() starts no new send, drops the queued copies, answering each "not sent", waits for
+    the send in progress, and returns once every sender's thread has ended: none is left to send
+    to a stopped validator, or to the next network's on the same port."""
+    net = _net([(0, ""), (0, "")], delays={1: 1.0})
+    orderer = _orderer(net)
+    for k in range(6):
+        assert orderer.submit(f'{{"operation": "recordCheckpoint", "sequence": {k}}}').applied
+    senders = list(orderer.senders.values())
+    start = time.monotonic()
+    assert orderer.close() == []
+    closed = time.monotonic()
+    assert closed - start < 2.5  # the send in progress, not the five queued (about 6 s)
+    assert not any(sender.thread.is_alive() for sender in senders)
+    assert [i for i, _, at in net.sent if at > closed] == []  # no send started after close returned
+    assert sum(1 for i, _, _ in net.sent if i == 1) == 1
+    dropped = [a for i, a in orderer.sent if i == 1 and isinstance(a, str)]
+    assert dropped == ["validator 1: not sent: the network was stopping"] * 5
+    ticket_net = _net([(0, "")])
+    late = _orderer(ticket_net)
+    late.submit(TX)
+    sender = late.senders[0]
+    late.close()
+    from dgi.cometbft.orderer import _Ticket
+    ticket = _Ticket([0])
+    sender.put(TX, ticket)  # a send after close is dropped at once, not left waiting
+    assert ticket.answers == {0: "validator 0: not sent: the network was stopping"}
+
+
+def test_close_reports_a_sender_still_in_a_call_after_its_limit():
+    net = _net([(0, ""), (0, "")], delays={1: 2.0})
+    orderer = _orderer(net)
+    assert orderer.submit(TX).applied
+    with pytest.warns(RuntimeWarning, match="validators \\[1\\]"):
+        assert orderer.close(wait=0.3) == [1]
 
 
 def test_the_local_network_tries_every_validator_before_it_raises(tmp_path):
