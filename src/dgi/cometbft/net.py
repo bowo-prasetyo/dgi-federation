@@ -328,6 +328,12 @@ class LocalNet:
         r = self.rpc(i, "abci_query", path="/state")
         return json.loads(base64.b64decode(r["response"]["value"]))
 
+    def committed(self, i: int = 0) -> int:
+        """The height validator ``i``'s application has committed. CometBFT saves a block, and
+        reports its height, before the application commits it, so this can be one below
+        ``height``: until it is not, the validator's CheckTx runs on the state before that block."""
+        return int(self.state(i)["height"])
+
     def validator_address(self, i: int) -> str:
         key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())
         return key["address"]

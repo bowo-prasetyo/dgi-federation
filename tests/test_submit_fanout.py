@@ -139,3 +139,20 @@ def test_the_local_network_tries_every_validator_before_it_raises(tmp_path):
     assert LocalNet.submit(net, TX) == [0, 0, 3]
     net.called.clear()
     assert LocalNet.submit(net, TX, 2) == [3] and net.called == [2]  # validators named, only them
+
+
+def test_the_follower_stops_at_the_height_the_application_has_committed():
+    """CometBFT saves a block, and reports its height, before its application commits it. A
+    follower that ran that block would let a client build an operation on a state no
+    validator's CheckTx has yet, which every validator refuses ("checkpoint references a future
+    authorization state", seen in CI). It follows the committed height instead."""
+    net = SimpleNamespace(n=1, nodes=[SimpleNamespace(running=True)])
+    net.height = lambda i=0: 6  # block 6 is saved
+    net.committed = lambda i=0: 5  # and not yet committed by the application
+    fetched = []
+    net.block = lambda height, i=0: fetched.append(height)
+    orderer = _orderer(net)
+    orderer.lock = threading.RLock()
+    orderer.app = SimpleNamespace(info=lambda: (5, "hash"))
+    assert orderer.follow() == []
+    assert fetched == []  # block 6 was not run

@@ -135,11 +135,15 @@ class NetworkOrderer:
 
     # -- following ----------------------------------------------------------------------
     def follow(self, until: int | None = None) -> list[tuple[Block, list[Result]]]:
-        """Run every committed block after the follower's height, up to ``until`` (the source
-        validator's height by default). Returns them with their results."""
+        """Run every committed block after the follower's height, up to ``until`` (by default the
+        height the source validator's application has committed). Returns them with their results.
+
+        Not the height CometBFT reports: it saves a block before its application commits it, and
+        a follower ahead of the validators' applications lets a client build an operation on a
+        state their CheckTx does not have yet, which every validator would refuse."""
         with self.lock:
             source = self._source()
-            top = self.net.height(source) if until is None else until
+            top = self.net.committed(source) if until is None else until
             out = []
             while self.app.info()[0] < top:
                 height = self.app.info()[0] + 1
@@ -231,7 +235,7 @@ class NetworkOrderer:
             raise RuntimeError("replay mode makes no empty blocks: the runner advances heights with beacon rounds")
         with self.lock:
             target = self.app.info()[0] + blocks
-            self.net.wait(lambda: self.net.height(self._source()) >= target, self.timeout, f"height {target}")
+            self.net.wait(lambda: self.net.committed(self._source()) >= target, self.timeout, f"height {target}")
             self.follow(target)
 
     # -- agreement (§9 item 3) ---------------------------------------------------------------
