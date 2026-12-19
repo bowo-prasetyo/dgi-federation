@@ -54,6 +54,9 @@ DEFAULT_INTERVAL_MS = 100
 ANSWER_WAIT = 15.0
 # How long close() waits for sends in progress to end: one RPC timeout (10 s), with room.
 CLOSE_WAIT = 15.0
+# Once the validators are stopped, how long a sender still in a call is waited for: a call to a
+# stopped validator fails at once.
+STOPPED_WAIT = 5.0
 
 
 class SubmissionUndetermined(RuntimeError):
@@ -65,6 +68,16 @@ class SubmissionUndetermined(RuntimeError):
     def __init__(self, message: str, ticket: _Ticket) -> None:
         super().__init__(message)
         self.ticket = ticket
+
+
+class OrdererClosed(RuntimeError):
+    """An operation was submitted after the network orderer was closed."""
+
+
+class ShutdownError(RuntimeError):
+    """A sender was still running after its validators were stopped. The next network is not
+    started while it runs: it could still open a connection, and a new validator may be given
+    the port its own had."""
 
 
 class _Ticket:
@@ -124,24 +137,30 @@ class _Sender:
     (ADR 0007 §19.1 item 1).
 
     :meth:`close` stops it: no send starts after that, and the operations still queued are
-    dropped, each answered "not sent". The thread ends once a send in progress returns."""
+    dropped, each answered "not sent". The thread ends once a send in progress returns. ``put``
+    and ``close`` hold the same lock, so an operation is either queued before the stop marker,
+    and then dropped by the thread, or dropped at once: none is left behind the marker,
+    unanswered."""
 
     def __init__(self, net: LocalNet, i: int, log: collections.deque) -> None:
         self.net, self.i, self.log = net, i, log
         self.queue: queue.Queue[tuple[str, _Ticket] | None] = queue.Queue()
         self.stopping = threading.Event()
+        self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name=f"dgi-send-{i}", daemon=True)
         self.thread.start()
 
     def put(self, tx: str, ticket: _Ticket) -> None:
-        if self.stopping.is_set():
-            self._drop(ticket)
-        else:
-            self.queue.put((tx, ticket))
+        with self.lock:
+            if not self.stopping.is_set():
+                self.queue.put((tx, ticket))
+                return
+        self._drop(ticket)
 
     def close(self) -> None:
-        self.stopping.set()
-        self.queue.put(None)
+        with self.lock:
+            self.stopping.set()
+            self.queue.put(None)
 
     def _drop(self, ticket: _Ticket) -> None:
         answer = f"validator {self.i}: not sent: the network was stopping"
@@ -241,12 +260,20 @@ class NetworkOrderer:
         self.checked = max(self.checked, height)
 
     # -- clients (§3.3) -----------------------------------------------------------------
+    def _senders_lock(self) -> threading.Lock:
+        return self.__dict__.setdefault("_senders_lock_", threading.Lock())
+
     def _sender(self, i: int) -> _Sender:
-        senders = self.__dict__.setdefault("senders", {})
-        if i not in senders:
-            log = self.__dict__.setdefault("sent", collections.deque(maxlen=1000))
-            senders[i] = _Sender(self.net, i, log)
-        return senders[i]
+        """Validator ``i``'s sender, started the first time. Raises :class:`OrdererClosed` once
+        :meth:`close` has been called: a sender started then would never be stopped."""
+        with self._senders_lock():
+            if self.__dict__.get("closed"):
+                raise OrdererClosed("the network orderer is closed: its validators are stopping or stopped")
+            senders = self.__dict__.setdefault("senders", {})
+            if i not in senders:
+                log = self.__dict__.setdefault("sent", collections.deque(maxlen=1000))
+                senders[i] = _Sender(self.net, i, log)
+            return senders[i]
 
     def close(self, wait: float = CLOSE_WAIT) -> list[int]:
         """Stop the senders, and return once each has ended. No send starts after this is
@@ -257,18 +284,29 @@ class NetworkOrderer:
         (an RPC call gives up after 10 s), so no sender outlives its network: none is left to
         send to a stopped validator, or to the next network's, which may be given the same
         ports. Returns the validators whose sender had not ended by then, with a warning; none
-        is expected."""
-        senders = self.__dict__.pop("senders", {})
+        is expected. Once closed, the orderer takes no more operations (:class:`OrdererClosed`).
+        :func:`shut_down` stops the validators next, and refuses to go on while a sender
+        still runs."""
+        with self._senders_lock():
+            self.__dict__["closed"] = True
+            senders = self.__dict__.pop("senders", {})
+            self.__dict__.setdefault("closed_senders", {}).update(senders)
         for sender in senders.values():
             sender.close()
-        end = time.monotonic() + wait
-        for sender in senders.values():
-            sender.thread.join(timeout=max(0.0, end - time.monotonic()))
-        alive = sorted(i for i, sender in senders.items() if sender.thread.is_alive())
+        alive = self.wait_senders(wait)
         if alive:
             warnings.warn(f"senders still in an RPC call after {wait:g} s: validators {alive}", RuntimeWarning,
                           stacklevel=2)
         return alive
+
+    def wait_senders(self, wait: float) -> list[int]:
+        """Wait, for up to ``wait`` seconds in all, for the closed senders to end. Returns the
+        validators whose sender still runs."""
+        senders = self.__dict__.get("closed_senders", {})
+        end = time.monotonic() + wait
+        for sender in senders.values():
+            sender.thread.join(timeout=max(0.0, end - time.monotonic()))
+        return sorted(i for i, sender in senders.items() if sender.thread.is_alive())
 
     def submit(self, tx: str, *, wait: float = ANSWER_WAIT) -> Result:
         """CheckTx on every running validator, as a client sends a deadline-sensitive operation
@@ -362,19 +400,44 @@ class NetworkOrderer:
 _current: dict[str, Any] = {}
 
 
+def shut_down(orderer: NetworkOrderer, directory: Path | None, *, wait: float | None = None,
+              stopped_wait: float | None = None) -> None:
+    """Stop a network: its senders first (no send starts after that; a send in progress is
+    waited for, ``wait`` seconds), then its validators, which also ends a call still connected
+    to one. A sender still running then is waited for ``stopped_wait`` seconds more; if one
+    still runs, raises :class:`ShutdownError` and keeps the directory. No sender outlives its
+    network: one paused before opening a connection could otherwise reach the next network's
+    validators, which may be given the same ports."""
+    alive = orderer.close(CLOSE_WAIT if wait is None else wait)
+    orderer.net.stop()
+    if alive:
+        alive = orderer.wait_senders(STOPPED_WAIT if stopped_wait is None else stopped_wait)
+    if alive:
+        raise ShutdownError(f"the senders to validators {alive} were still running after the validators stopped; "
+                            f"the next network is not started" + (f", and {directory} is kept" if directory else ""))
+    if directory is not None and not os.environ.get(KEEP_ENV):
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def _stop_current() -> None:
     entry = _current.pop("run", None)
     if entry is None:
         return
     orderer, directory = entry
+    error: BaseException | None = None
     try:
         orderer.follow()
         orderer.check_agreement()
-    finally:
-        orderer.close()
-        orderer.net.stop()
-        if not os.environ.get(KEEP_ENV):
-            shutil.rmtree(directory, ignore_errors=True)
+    except BaseException as e:  # noqa: BLE001  (stopped all the same, then raised)
+        error = e
+    try:
+        shut_down(orderer, directory)
+    except ShutdownError as e:
+        if error is None:
+            raise
+        error.add_note(str(e))
+    if error is not None:
+        raise error
 
 
 def _at_exit() -> None:
@@ -383,6 +446,8 @@ def _at_exit() -> None:
     except AgreementError as e:  # the run's results are not the chain's: fail the process
         print(f"error: {e}", flush=True)
         os._exit(3)
+    except ShutdownError as e:  # no next network follows: the process ends, and the sender with it
+        print(f"warning: {e}", flush=True)
 
 
 atexit.register(_at_exit)
@@ -424,4 +489,5 @@ def stop_network() -> None:
     _stop_current()
 
 
-__all__ = ["ORDERER_ENV", "AgreementError", "NetworkOrderer", "start_network_orderer", "stop_network"]
+__all__ = ["ORDERER_ENV", "AgreementError", "NetworkOrderer", "OrdererClosed", "ShutdownError", "shut_down",
+           "start_network_orderer", "stop_network"]

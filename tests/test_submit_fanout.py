@@ -21,8 +21,16 @@ pytest.importorskip("google.protobuf")
 import urllib.error
 
 from dgi.cometbft import net as net_module
+from dgi.cometbft import orderer as orderer_module
 from dgi.cometbft.net import LocalNet, Unsure
-from dgi.cometbft.orderer import NetworkOrderer, SubmissionUndetermined
+from dgi.cometbft.orderer import (
+    NetworkOrderer,
+    OrdererClosed,
+    ShutdownError,
+    SubmissionUndetermined,
+    _Ticket,
+    shut_down,
+)
 from dgi.registry import Result
 
 TX = '{"operation": "recordCheckpoint"}'
@@ -241,7 +249,6 @@ def test_close_drops_queued_copies_and_returns_once_every_sender_has_ended():
     late.submit(TX)
     sender = late.senders[0]
     late.close()
-    from dgi.cometbft.orderer import _Ticket
     ticket = _Ticket([0])
     sender.put(TX, ticket)  # a send after close is dropped at once, not left waiting
     assert ticket.answers == {0: "validator 0: not sent: the network was stopping"}
@@ -254,6 +261,98 @@ def test_close_reports_a_sender_still_in_a_call_after_its_limit():
     _until(lambda: 1 in net.called)  # validator 1's call has started (submit returns at validator 0's answer)
     with pytest.warns(RuntimeWarning, match="validators \\[1\\]"):
         assert orderer.close(wait=0.3) == [1]
+
+
+def test_an_operation_put_while_its_sender_closes_is_answered_not_stranded():
+    """put() checks that its sender is not stopping, then is paused before it queues the
+    operation, while close() runs. Without one lock around both, close() queues the stop marker
+    first, the thread ends at it, and the operation is left behind it with its ticket never
+    answered. With the lock, close() waits, and the operation is answered."""
+    net = _net([(0, "")])
+    orderer = _orderer(net)
+    sender = orderer._sender(0)
+    real_put, paused = sender.queue.put, threading.Event()
+
+    def slow_put(item):
+        if item is not None:
+            paused.set()
+            time.sleep(0.3)
+        real_put(item)
+
+    sender.queue.put = slow_put
+    ticket = _Ticket([0])
+    putter = threading.Thread(target=sender.put, args=(TX, ticket))
+    putter.start()
+    assert paused.wait(5)
+    sender.close()
+    putter.join(5)
+    sender.thread.join(5)
+    assert not sender.thread.is_alive()
+    assert 0 in ticket.answers  # sent, or dropped as "not sent": answered either way
+
+
+def test_no_operation_is_taken_after_close_and_no_sender_is_started():
+    net = _net([(0, ""), (0, "")])
+    orderer = _orderer(net)
+    assert orderer.submit(TX).applied
+    assert orderer.close() == []
+    with pytest.raises(OrdererClosed, match="closed"):
+        orderer.submit(TX)
+    assert "senders" not in orderer.__dict__  # none started after close, so none left unstopped
+
+
+def _stuck(release_on_stop):
+    """Validator 0 answers at once; validator 1's call hangs until the network is stopped
+    (as a call to a killed validator fails), or for 3 s whatever happens."""
+    net = _net([(0, ""), (0, "")])
+    released = threading.Event()
+    sent = net.broadcast
+
+    def broadcast(tx, i):
+        if i == 1:
+            net.called.append(1)
+            released.wait(3)
+            return "validator 1: connection reset"
+        return sent(tx, i)
+
+    net.broadcast = broadcast
+    net.stop = released.set if release_on_stop else (lambda: None)
+    orderer = _orderer(net)
+    assert orderer.submit(TX).applied
+    _until(lambda: 1 in net.called)
+    return orderer
+
+
+def test_stopping_the_validators_ends_a_call_still_in_progress_and_the_network_stops(tmp_path):
+    orderer = _stuck(release_on_stop=True)
+    directory = tmp_path / "net"
+    directory.mkdir()
+    with pytest.warns(RuntimeWarning):  # still in its call after the first wait
+        shut_down(orderer, directory, wait=0.2, stopped_wait=2.0)
+    assert orderer.wait_senders(0) == [] and not directory.exists()
+
+
+def test_a_sender_running_after_its_validators_stopped_stops_the_next_network(tmp_path, monkeypatch):
+    """The sender keeps running even once its validators are stopped: shutting down raises and
+    keeps the directory, and the next network is not started."""
+    orderer = _stuck(release_on_stop=False)
+    directory = tmp_path / "net"
+    directory.mkdir()
+    with pytest.warns(RuntimeWarning), pytest.raises(ShutdownError, match="validators \\[1\\]"):
+        shut_down(orderer, directory, wait=0.2, stopped_wait=0.2)
+    assert directory.exists()
+
+    orderer = _stuck(release_on_stop=False)
+    orderer.follow = list
+    orderer.check_agreement = lambda: 0
+    monkeypatch.setattr(orderer_module, "CLOSE_WAIT", 0.2)
+    monkeypatch.setattr(orderer_module, "STOPPED_WAIT", 0.2)
+    monkeypatch.setitem(orderer_module._current, "run", (orderer, tmp_path / "net2"))
+    started = []
+    monkeypatch.setattr(orderer_module, "LocalNet", lambda *a, **k: started.append(1))
+    with pytest.warns(RuntimeWarning), pytest.raises(ShutdownError):
+        orderer_module.start_network_orderer("next")
+    assert started == [] and "run" not in orderer_module._current
 
 
 def test_the_local_network_tries_every_validator_before_it_raises(tmp_path):
