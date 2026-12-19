@@ -36,6 +36,7 @@ import shutil
 import tempfile
 import threading
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,8 @@ KEEP_ENV = "DGI_COMETBFT_KEEP"
 DEFAULT_INTERVAL_MS = 100
 # How long submit waits for every validator's answer when none admits it: one RPC timeout, with room.
 ANSWER_WAIT = 15.0
+# How long close() waits for sends in progress to end: one RPC timeout (10 s), with room.
+CLOSE_WAIT = 15.0
 
 
 class SubmissionUndetermined(RuntimeError):
@@ -118,29 +121,51 @@ class _Ticket:
 class _Sender:
     """Sends a client's operations to one validator, in the order the client sent them. Each
     validator has its own, so a validator that does not answer delays only its own operations
-    (ADR 0007 §19.1 item 1)."""
+    (ADR 0007 §19.1 item 1).
+
+    :meth:`close` stops it: no send starts after that, and the operations still queued are
+    dropped, each answered "not sent". The thread ends once a send in progress returns."""
 
     def __init__(self, net: LocalNet, i: int, log: collections.deque) -> None:
         self.net, self.i, self.log = net, i, log
         self.queue: queue.Queue[tuple[str, _Ticket] | None] = queue.Queue()
+        self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._run, name=f"dgi-send-{i}", daemon=True)
         self.thread.start()
 
     def put(self, tx: str, ticket: _Ticket) -> None:
-        self.queue.put((tx, ticket))
+        if self.stopping.is_set():
+            self._drop(ticket)
+        else:
+            self.queue.put((tx, ticket))
 
     def close(self) -> None:
+        self.stopping.set()
         self.queue.put(None)
 
+    def _drop(self, ticket: _Ticket) -> None:
+        answer = f"validator {self.i}: not sent: the network was stopping"
+        self.log.append((self.i, answer))
+        ticket.answer(self.i, answer)
+
     def _run(self) -> None:
-        while (item := self.queue.get()) is not None:
-            tx, ticket = item
+        while True:
+            item = self.queue.get()
             try:
-                answer = self.net.broadcast(tx, self.i)
-            except Exception as e:  # noqa: BLE001  (a sender must outlive one bad call)
-                answer = Unsure(f"validator {self.i}: {e}")
-            self.log.append((self.i, answer))
-            ticket.answer(self.i, answer)
+                if item is None:
+                    return
+                tx, ticket = item
+                if self.stopping.is_set():
+                    self._drop(ticket)
+                    continue
+                try:
+                    answer = self.net.broadcast(tx, self.i)
+                except Exception as e:  # noqa: BLE001  (a sender must outlive one bad call)
+                    answer = Unsure(f"validator {self.i}: {e}")
+                self.log.append((self.i, answer))
+                ticket.answer(self.i, answer)
+            finally:
+                self.queue.task_done()
 
 
 class AgreementError(RuntimeError):
@@ -223,10 +248,27 @@ class NetworkOrderer:
             senders[i] = _Sender(self.net, i, log)
         return senders[i]
 
-    def close(self) -> None:
-        """Stop the senders, once each has sent what it holds."""
-        for sender in self.__dict__.pop("senders", {}).values():
+    def close(self, wait: float = CLOSE_WAIT) -> list[int]:
+        """Stop the senders, and return once each has ended. No send starts after this is
+        called: an operation still queued for a validator is dropped, and answered "not sent".
+        By then every operation has its outcome (:meth:`execute` returns only once it has one),
+        so what is dropped are copies still on their way to slow validators, which can no longer
+        change the record. A send in progress is waited for, for up to ``wait`` seconds in all
+        (an RPC call gives up after 10 s), so no sender outlives its network: none is left to
+        send to a stopped validator, or to the next network's, which may be given the same
+        ports. Returns the validators whose sender had not ended by then, with a warning; none
+        is expected."""
+        senders = self.__dict__.pop("senders", {})
+        for sender in senders.values():
             sender.close()
+        end = time.monotonic() + wait
+        for sender in senders.values():
+            sender.thread.join(timeout=max(0.0, end - time.monotonic()))
+        alive = sorted(i for i, sender in senders.items() if sender.thread.is_alive())
+        if alive:
+            warnings.warn(f"senders still in an RPC call after {wait:g} s: validators {alive}", RuntimeWarning,
+                          stacklevel=2)
+        return alive
 
     def submit(self, tx: str, *, wait: float = ANSWER_WAIT) -> Result:
         """CheckTx on every running validator, as a client sends a deadline-sensitive operation
