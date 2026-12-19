@@ -549,22 +549,27 @@ class Application:
     def process_proposal(self, block: Block) -> bool:
         """Accept or reject a proposal (§10.3 item 3): its structure, then, with vote extensions, its
         inclusion reports and forced operations (§10.6.3 item 4). Changes no state."""
+        return self.proposal_error(block) is None
+
+    def proposal_error(self, block: Block) -> str | None:
+        """Why :meth:`process_proposal` rejects ``block``, or None if it accepts it."""
         with self.lock:
             self._running()
-            if self.parent_mismatch(block) is not None:
-                return False
+            mismatch = self.parent_mismatch(block)
+            if mismatch is not None:
+                return mismatch
             size, ops = 0, []
             for tx in block.txs:
                 try:
                     op = decode_operation(tx, self.network_id)
                     self._check_size(tx, op)
-                except StructureError:
-                    return False
+                except StructureError as e:
+                    return f"malformed operation: {e}"
                 ops.append(op)
                 size += len(tx.encode("utf-8"))
             if size > self.params.max_block_bytes:
-                return False
-            return self.forcing_error(block, ops) is None
+                return f"the block's operations take {size} bytes, above {self.params.max_block_bytes}"
+            return self.forcing_error(block, ops)
 
     def parent_mismatch(self, block: Block) -> str | None:
         """Why ``block`` does not extend the committed chain, or None if it does: its chain id,

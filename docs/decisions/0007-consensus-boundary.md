@@ -1,6 +1,6 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
@@ -879,7 +879,7 @@ In tests, on the single-validator orderer, which may hold several operations in 
    - **Beacon rounds** (§11.6 item 1): a role draw's round and an identity test's round are named by number at registration and at h_rev, by the rule the beacon ADR adopts; neither depends on which rounds are recorded, before or after that height, and the naming test of the selective-reveal item above applies to role draws in the same way (Revision 8; this test said "from committed state… a round recorded later does not change either").
 8. **The app hash covers state** (§11.6 item 5). Two copies of the state machine that differ only in one record value give different app hashes after the next block.
 9. **Checkers who disagree** (§11.6 item 8). Two agreeing attestations from different operators and one differing attestation settle the outcome, and the record keeps the differing one; `high_stakes` does not accept it. One attestation against one is not settled.
-10. **ABCI fields** (§11.6 item 4). The spike records which fields `PrepareProposal` gives. If items 4.2 and 4.4 of §10.6.6 are dropped, the round attack of §10.8 item 6.8 is still rejected, with real votes.
+10. **ABCI fields** (§11.6 item 4). The spike records which fields `PrepareProposal` gives. If items 4.2 and 4.4 of §10.6.6 are dropped, the round attack of §10.8 item 6.8 is still rejected, with real votes. (Built and checked in §20.)
 
 Items 1 to 4 join step 1 of §9's build order, items 5 to 9 join step 2, and item 10 joins step 3. §9 item 7 now also reports how many comparison checks were `recomputed` and how many `attested` (§11.5 item 4).
 
@@ -1238,10 +1238,10 @@ The whole module takes about two and a half minutes. The censoring test passed f
 ### 17.5 Not in this part (part 2)
 
 - **§9 items 3 and 4** (built in §19): the replays through four validators (with item 3 restated, §17.2), and one faulty validator of four (a workflow finishes with one stopped; a forged synthesis in a proposal is rejected). They need the workflow runner on this network.
-- **§10.8 item 6.8, the round attack with real votes.** An application never receives another validator's round 0 extension signature: `VerifyVoteExtension` gives the extension without it, and `local_last_commit` holds the commit round only. A proposer presenting round 0 extensions needs a modified CometBFT node. Part 2 decides whether to build one, or to rest on the simulated network's test together with CometBFT giving the commit round (shown above).
+- **§10.8 item 6.8, the round attack with real votes** (built in §20). An application never receives another validator's round 0 extension signature: `VerifyVoteExtension` gives the extension without it, and `local_last_commit` holds the commit round only. A proposer presenting round 0 extensions needs a modified CometBFT node. Part 2 decides whether to build one, or to rest on the simulated network's test together with CometBFT giving the commit round (shown above).
 - **§12.3 item 3:** a validator without the extended commit does not start. It needs a store without it, as after an offline state sync.
 - **Amendment 5's CometBFT side** (§16.4): restarting at H + 1 with a certificate, the chain id, and a remote signer for recovery votes.
-- **§11.7 item 10** (ABCI fields), with the round attack.
+- **§11.7 item 10** (ABCI fields), with the round attack (built in §20).
 
 ### 17.6 The build order
 
@@ -1321,4 +1321,41 @@ The whole module takes about two and a half minutes. The censoring test passed f
 
 ### 19.4 Still to do in part 2
 
-The round attack with real votes (§10.8 item 6.8) and §11.7 item 10, with a test-only patched CometBFT (the owner's decision of 2026-12-18); §12.3 item 3; and Amendment 5's CometBFT side (§16.4), as its own amendment. §17.5's other items are built here.
+The round attack with real votes (§10.8 item 6.8) and §11.7 item 10, built in §20; §12.3 item 3; and Amendment 5's CometBFT side (§16.4), as its own amendment. §17.5's other items are built here.
+
+## 20. Build record: step 2, part 2 (the round attack with real votes)
+
+- **Status:** **Accepted** (2026-12-18), by the owner. Proposed the same day, with its build. It builds §10.8 item 6.8's round attack with real votes and §11.7 item 10, which §17.5 left for part 2, with a test-only patched CometBFT, as the owner decided.
+
+### 20.1 What is built
+
+1. **A test-only CometBFT** (`tests/cometbft/round-attack.patch`, built by `tests/cometbft/build-attack.sh`). The patch adds `consensus/dgi_round_attack.go` and `state/dgi_round_attack.go` to CometBFT v0.40.1, with three one-line hooks: in `signAddVote`, in `updateToState` and in `CreateProposalBlock`. A validator runs the attack only when `DGI_ROUND_ATTACK_FROM` is set. The binary is never used outside the tests, and nothing in `src/` depends on it.
+2. **The attack it makes.** At the first height H at or above `DGI_ROUND_ATTACK_FROM` whose next height the validator proposes in round 0:
+   - in round 0 of H it precommits nil in public, and signs a precommit for the block, with its vote extension, which it keeps back. It signs this one with the key itself, since the signer's double-sign protection would refuse a second precommit for the round: it equivocates, as a Byzantine validator can;
+   - if a later round commits the same block, it keeps H's round 0 extended votes: the others' precommits for the block and the one it kept back;
+   - proposing H + 1 in round 0, it gives its application those votes as `local_last_commit`, in place of the commit round's. The application is not changed: it reports what CometBFT gives it, as an honest application does.
+3. **Why it needs a stopped validator.** For round 0 to fail while honest validators precommit the block, fewer than two thirds of the power may precommit it, and more than two thirds must precommit something so that the round times out. With four validators of equal power, one honest validator is stopped: the other two precommit the block, the attacker precommits nil, and round 0 fails. With it running, its precommit would commit the block in round 0. The attacker must propose H + 1 in round 0, so the validator before it in the proposer rotation must propose H and be running. With equal power CometBFT rotates proposers in the order of their addresses, which come from keys made for each run, so the test stops the validator two places from the attacker in that order. A first version always stopped validator 3. When validator 3 came just before the attacker in the rotation, the attack never started and the test failed; it was found and fixed before this part was merged. The attacker's own round 0 extension is what lifts the reports above two thirds: honest validators' round 0 extensions alone cannot pass two thirds without committing round 0.
+4. **Why a proposal is rejected, in the log.** `Application.proposal_error` gives the reason `process_proposal` rejects a block (`process_proposal` is now `proposal_error(...) is None`), and the ABCI adapter logs it with the rejected block's reports.
+5. **A per-validator binary in the local network.** `LocalNet` takes `node_binary` and `node_env`, so one validator runs the test binary with its own environment.
+6. **CI** builds the binary in the CometBFT job, cached by the patch's hash, and runs `tests/test_round_attack.py` with `DGI_COMETBFT_ATTACK_BIN` set.
+
+### 20.2 What the run shows (§11.7 item 10)
+
+On four validators (`tests/test_round_attack.py`), in a run here: the attacker kept back its round 0 precommit at height 5, and round 1 committed the block. It proposed height 6 in round 0 with reports from round 0 holding three votes. Both honest validators rejected the proposal, with the reason "inclusion reports refused: inclusion reports from round 0, not the commit round 1". Height 6 was committed in a later round, with reports from round 1.
+
+The fields this rests on, as ABCI gives them: `ProcessProposal` and `FinalizeBlock` give the round of the last commit (`proposed_last_commit.round`, `decided_last_commit.round`), and `PrepareProposal` gives the proposer's `local_last_commit` with its round and each vote's extension and extension signature (§17.1). The application checks the reports against the round CometBFT gives, never the round the reports claim. Items 4.2 and 4.4 of §10.6.6 were dropped with Amendment 3, and the attack is still rejected, for the round alone:
+
+- the reports verify in full for round 0: every extension names block 5, every signature verifies, and they carry three quarters of the power;
+- against the commit round they fail, at the round field, and also at the signatures if the round field is rewritten, because an extension's signature covers its round.
+
+### 20.3 Checks
+
+| Check | Test | Result |
+|---|---|---|
+| §10.8 item 6.8 with real votes: the attacker's round 0 reports are rejected by both honest validators, for the round alone; the height is then committed with the commit round's reports, and the running validators agree on the app hash | `tests/test_round_attack.py::test_the_round_attack_with_real_votes_is_rejected` | passes |
+| The test catches the hole: an application that took the reports' own round in place of CometBFT's commit round accepts the attack | the same test, with `forcing_error` reading the round from the reports | fails, as it must (the honest validators accept the proposal) |
+| `proposal_error` changes no decision | `tests/test_orderer.py`, `tests/test_forced_inclusion.py`, the suite | passes |
+
+### 20.4 Still to do in part 2
+
+§12.3 item 3 (a validator without the extended commit does not start), and Amendment 5's CometBFT side (§16.4), as its own amendment.

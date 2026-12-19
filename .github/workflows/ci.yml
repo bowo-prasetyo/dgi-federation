@@ -90,13 +90,23 @@ jobs:
           go mod download github.com/cometbft/cometbft@v0.40.1
           cd "$(go env GOMODCACHE)/github.com/cometbft/cometbft@v0.40.1"
           go build -o ~/cometbft-bin/cometbft ./cmd/cometbft
+      - name: Cache the round-attack binary (tests only)
+        id: attack-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/cometbft-attack-bin
+          key: cometbft-v0.40.1-attack-${{ hashFiles('tests/cometbft/round-attack.patch', 'tests/cometbft/build-attack.sh') }}-go1.25-${{ runner.os }}-${{ runner.arch }}
+      - name: Build the round-attack binary (ADR 0007 §20; tests only)
+        if: steps.attack-cache.outputs.cache-hit != 'true'
+        run: bash tests/cometbft/build-attack.sh ~/cometbft-attack-bin/cometbft
       - name: Install
         run: python -m pip install -e ".[cometbft]"
       - name: Four validators (tests/test_cometbft.py)
         run: |
-          export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
-          python -m pytest tests/test_cometbft.py tests/test_cometbft_workflow.py tests/test_extension_vectors.py \
-            tests/test_block_interval.py tests/test_submit_fanout.py -v -s --basetemp=.cmt-tmp
+          export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft DGI_COMETBFT_ATTACK_BIN=~/cometbft-attack-bin/cometbft
+          python -m pytest tests/test_cometbft.py tests/test_cometbft_workflow.py tests/test_round_attack.py \
+            tests/test_extension_vectors.py tests/test_block_interval.py tests/test_submit_fanout.py -v -s \
+            --basetemp=.cmt-tmp
       - name: The mock runs on four validators equal the single-validator orderer's (ADR 0007 §19)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft
