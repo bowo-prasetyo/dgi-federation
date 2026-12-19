@@ -39,6 +39,18 @@ BINARY_ENV = "DGI_COMETBFT_BIN"
 CMT_BLOCK_OVERHEAD = 1024 * 1024  # room in CometBFT's block for the header, the last commit and evidence
 
 
+class Unsure(str):
+    """An RPC failure after which the operation may have reached the validator, and been
+    admitted: a timeout, or a connection cut off after the request was sent. Not a refusal. A
+    plain error string is a failure where it cannot have arrived (the connection was refused),
+    or an error the validator answered with."""
+
+
+def _never_arrived(e: OSError) -> bool:
+    """Whether the call failed before the request could reach the validator."""
+    return isinstance(getattr(e, "reason", e), ConnectionRefusedError)
+
+
 def _get(url: str) -> dict[str, Any]:
     """A CometBFT RPC call. An error comes back as HTTP 500 with a JSON body: both are returned."""
     try:
@@ -281,12 +293,16 @@ class LocalNet:
 
     def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
         """CheckTx of ``tx`` on validator ``i``: (code, log), or the error if the call failed.
-        An operation already in the validator's cache counts as admitted."""
+        An operation already in the validator's cache counts as admitted. An error after which
+        the operation may have arrived (a timeout, a connection cut off, an answer that is not
+        an RPC answer) is :class:`Unsure`: the validator may have admitted it."""
         raw = "0x" + tx.encode("utf-8").hex()
         try:
             body = _get(f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}")
-        except (OSError, RuntimeError, ValueError) as e:  # unreachable, or not an RPC answer
-            return f"validator {i}: {e}"
+        except OSError as e:
+            return f"validator {i}: {e}" if _never_arrived(e) else Unsure(f"validator {i}: {e}")
+        except (RuntimeError, ValueError) as e:  # not an RPC answer
+            return Unsure(f"validator {i}: {e}")
         if "error" in body:
             if "tx already exists in cache" in json.dumps(body["error"]):
                 return 0, ""

@@ -9,7 +9,10 @@ run unchanged on a network of validators:
   client's order, so a validator that does not answer delays only its own sends. An operation
   refused by CheckTx everywhere is returned refused,
   with no block, as on the single-validator orderer. One that is admitted is waited for: the
-  call returns its result in the block that holds it.
+  call returns its result in the block that holds it. A refusal is returned only once every
+  validator's answer is final: while one has not answered, or failed after the operation may
+  have reached it, the outcome is undetermined, and the operation is watched until it is
+  settled (:class:`SubmissionUndetermined`).
 * **Reads** come from a **follower**: an :class:`dgi.orderer.Application` of the client's own,
   which takes no part in consensus. It runs every committed block it reads from a validator,
   in order, empty ones included, through ``FinalizeBlock`` and ``Commit``. Each block's header
@@ -39,15 +42,26 @@ from typing import Any
 from ..consensus import ConsensusParams, Genesis, hash_bytes, hash_text
 from ..orderer import Application, Block, BlockStore
 from ..registry import Result, StateMachine
-from .net import LocalNet
+from .net import LocalNet, Unsure
 
 ORDERER_ENV = "DGI_ORDERER"
 INTERVAL_ENV = "DGI_COMETBFT_BLOCK_INTERVAL_MS"
 DIR_ENV = "DGI_COMETBFT_DIR"
 KEEP_ENV = "DGI_COMETBFT_KEEP"
 DEFAULT_INTERVAL_MS = 100
-# How long a refused operation waits for the validators' answers: one RPC timeout, with room.
+# How long submit waits for every validator's answer when none admits it: one RPC timeout, with room.
 ANSWER_WAIT = 15.0
+
+
+class SubmissionUndetermined(RuntimeError):
+    """No validator has admitted an operation, and its outcome is not known yet: a validator
+    has not answered, or failed after the operation may have reached it, and may still admit
+    it. Not a refusal: the operation can still be committed, so a client must not act as if it
+    were refused, for example by sending another operation with the same signer sequence."""
+
+    def __init__(self, message: str, ticket: _Ticket) -> None:
+        super().__init__(message)
+        self.ticket = ticket
 
 
 class _Ticket:
@@ -68,6 +82,37 @@ class _Ticket:
 
     def complete(self) -> bool:
         return len(self.answers) == len(self.validators)
+
+    def decide(self) -> Result | None:
+        """The outcome, from the answers so far: admitted if any validator admitted it; the first
+        refusal, in validator order, once every answer is final; None while it is undetermined.
+        Raises if the operation reached no validator."""
+        with self.cond:
+            answers = dict(self.answers)
+        if any(not isinstance(a, str) and a[0] == 0 for a in answers.values()):
+            return Result(0)
+        if len(answers) < len(self.validators) or any(isinstance(a, Unsure) for a in answers.values()):
+            return None
+        for i in self.validators:
+            if not isinstance(answers[i], str):
+                return Result(answers[i][0], answers[i][1])
+        raise RuntimeError("no validator could be reached: " + "; ".join(answers[i] for i in self.validators))
+
+    def describe(self, wait: float) -> str:
+        with self.cond:
+            answers = dict(self.answers)
+        parts = []
+        for i in self.validators:
+            a = answers.get(i)
+            if a is None:
+                parts.append(f"validator {i}: no answer within {wait:g} s")
+            elif isinstance(a, Unsure):
+                parts.append(f"{a} (it may have arrived)")
+            elif isinstance(a, str):
+                parts.append(a)
+            else:
+                parts.append(f"validator {i}: code {a[0]}" + (f" ({a[1]})" if a[1] else ""))
+        return "; ".join(parts)
 
 
 class _Sender:
@@ -93,7 +138,7 @@ class _Sender:
             try:
                 answer = self.net.broadcast(tx, self.i)
             except Exception as e:  # noqa: BLE001  (a sender must outlive one bad call)
-                answer = f"validator {self.i}: {e}"
+                answer = Unsure(f"validator {self.i}: {e}")
             self.log.append((self.i, answer))
             ticket.answer(self.i, answer)
 
@@ -193,39 +238,50 @@ class NetworkOrderer:
         the order the client sent its operations in (a signer's sequence must arrive in order).
         A validator that does not answer delays only its own sends. Admitted as soon as any
         validator admits it (code 0): the other sends go on, and their answers are kept in
-        ``sent``. Otherwise, once every validator has answered or ``wait`` seconds have passed,
-        the first refusal, in validator order; raises only if no validator refused or admitted
-        it, naming each failure."""
+        ``sent``. A refusal only once every validator's answer is final: the first, in validator
+        order. A refusal is final; so is a failure before the operation could arrive (the
+        connection refused). If, when every validator has answered or ``wait`` seconds have
+        passed, one has not answered, or failed after the operation may have reached it (a
+        timeout, a connection cut off), raises :class:`SubmissionUndetermined`: that validator
+        may still admit it. Raises ``RuntimeError`` if the operation reached no validator."""
         running = self._running()
         ticket = _Ticket(running)
         for i in running:
             self._sender(i).put(tx, ticket)
         with ticket.cond:
             ticket.cond.wait_for(lambda: ticket.admitted() or ticket.complete(), timeout=wait)
-            answers = dict(ticket.answers)
-        if any(not isinstance(a, str) and a[0] == 0 for a in answers.values()):
-            return Result(0)
-        errors = []
-        for i in running:
-            answer = answers.get(i, f"validator {i}: no answer within {wait:g} s")
-            if isinstance(answer, str):
-                errors.append(answer)
-            else:
-                return Result(answer[0], answer[1])
-        raise RuntimeError("no validator could be reached: " + "; ".join(errors))
+        result = ticket.decide()
+        if result is None:
+            raise SubmissionUndetermined("the operation's outcome is undetermined: " + ticket.describe(wait), ticket)
+        return result
 
     def execute(self, tx: str) -> Result:
-        """Submit an operation and wait for the block that holds it: its result in that block."""
+        """Submit an operation and wait for the block that holds it: its result in that block.
+        A refusal is returned at once only if it is final. If the outcome is undetermined, the
+        operation is watched, for up to ``timeout`` seconds: its result if it is committed; the
+        refusal once every validator's answer is final and none admitted it; and if it is still
+        undetermined then, :class:`SubmissionUndetermined`. A client never takes it as refused
+        while a validator may still admit it."""
         with self.lock:
-            checked = self.submit(tx)
-            if not checked.applied:
+            try:
+                checked, ticket = self.submit(tx), None
+            except SubmissionUndetermined as e:
+                checked, ticket = None, e.ticket
+            if checked is not None and not checked.applied:
                 return checked
-            end = time.monotonic() + self.timeout
+            start = time.monotonic()
             while True:
                 for block, results in self.follow():
                     if tx in block.txs:
                         return results[block.txs.index(tx)]
-                if time.monotonic() > end:
+                decided = ticket.decide() if ticket is not None else checked
+                if decided is not None and not decided.applied:
+                    return decided
+                if time.monotonic() - start > self.timeout:
+                    if decided is None:
+                        raise SubmissionUndetermined(
+                            f"the operation's outcome is still undetermined after {self.timeout:g} s: "
+                            + ticket.describe(self.timeout), ticket)
                     raise TimeoutError(f"an admitted operation was not committed within {self.timeout} s")
                 time.sleep(0.02)
 
