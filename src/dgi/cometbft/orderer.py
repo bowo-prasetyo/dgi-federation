@@ -5,7 +5,9 @@
 run unchanged on a network of validators:
 
 * **Operations** go to every running validator through RPC (``broadcast_tx_sync``), as a client
-  sends them (§10.6.3 item 8). An operation refused by CheckTx everywhere is returned refused,
+  sends them (§10.6.3 item 8): to all at once, through one sender per validator that keeps the
+  client's order, so a validator that does not answer delays only its own sends. An operation
+  refused by CheckTx everywhere is returned refused,
   with no block, as on the single-validator orderer. One that is admitted is waited for: the
   call returns its result in the block that holds it.
 * **Reads** come from a **follower**: an :class:`dgi.orderer.Application` of the client's own,
@@ -24,7 +26,9 @@ run unchanged on a network of validators:
 from __future__ import annotations
 
 import atexit
+import collections
 import os
+import queue
 import shutil
 import tempfile
 import threading
@@ -42,6 +46,56 @@ INTERVAL_ENV = "DGI_COMETBFT_BLOCK_INTERVAL_MS"
 DIR_ENV = "DGI_COMETBFT_DIR"
 KEEP_ENV = "DGI_COMETBFT_KEEP"
 DEFAULT_INTERVAL_MS = 100
+# How long a refused operation waits for the validators' answers: one RPC timeout, with room.
+ANSWER_WAIT = 15.0
+
+
+class _Ticket:
+    """The answers of one operation's sends, as they arrive from the validators' senders."""
+
+    def __init__(self, validators: list[int]) -> None:
+        self.validators = validators
+        self.answers: dict[int, tuple[int, str] | str] = {}
+        self.cond = threading.Condition()
+
+    def answer(self, i: int, value: tuple[int, str] | str) -> None:
+        with self.cond:
+            self.answers[i] = value
+            self.cond.notify_all()
+
+    def admitted(self) -> bool:
+        return any(not isinstance(a, str) and a[0] == 0 for a in self.answers.values())
+
+    def complete(self) -> bool:
+        return len(self.answers) == len(self.validators)
+
+
+class _Sender:
+    """Sends a client's operations to one validator, in the order the client sent them. Each
+    validator has its own, so a validator that does not answer delays only its own operations
+    (ADR 0007 §19.1 item 1)."""
+
+    def __init__(self, net: LocalNet, i: int, log: collections.deque) -> None:
+        self.net, self.i, self.log = net, i, log
+        self.queue: queue.Queue[tuple[str, _Ticket] | None] = queue.Queue()
+        self.thread = threading.Thread(target=self._run, name=f"dgi-send-{i}", daemon=True)
+        self.thread.start()
+
+    def put(self, tx: str, ticket: _Ticket) -> None:
+        self.queue.put((tx, ticket))
+
+    def close(self) -> None:
+        self.queue.put(None)
+
+    def _run(self) -> None:
+        while (item := self.queue.get()) is not None:
+            tx, ticket = item
+            try:
+                answer = self.net.broadcast(tx, self.i)
+            except Exception as e:  # noqa: BLE001  (a sender must outlive one bad call)
+                answer = f"validator {self.i}: {e}"
+            self.log.append((self.i, answer))
+            ticket.answer(self.i, answer)
 
 
 class AgreementError(RuntimeError):
@@ -81,11 +135,15 @@ class NetworkOrderer:
 
     # -- following ----------------------------------------------------------------------
     def follow(self, until: int | None = None) -> list[tuple[Block, list[Result]]]:
-        """Run every committed block after the follower's height, up to ``until`` (the source
-        validator's height by default). Returns them with their results."""
+        """Run every committed block after the follower's height, up to ``until`` (by default the
+        height the source validator's application has committed). Returns them with their results.
+
+        Not the height CometBFT reports: it saves a block before its application commits it, and
+        a follower ahead of the validators' applications lets a client build an operation on a
+        state their CheckTx does not have yet, which every validator would refuse."""
         with self.lock:
             source = self._source()
-            top = self.net.height(source) if until is None else until
+            top = self.net.committed(source) if until is None else until
             out = []
             while self.app.info()[0] < top:
                 height = self.app.info()[0] + 1
@@ -113,30 +171,47 @@ class NetworkOrderer:
         self.checked = max(self.checked, height)
 
     # -- clients (§3.3) -----------------------------------------------------------------
-    def submit(self, tx: str) -> Result:
+    def _sender(self, i: int) -> _Sender:
+        senders = self.__dict__.setdefault("senders", {})
+        if i not in senders:
+            log = self.__dict__.setdefault("sent", collections.deque(maxlen=1000))
+            senders[i] = _Sender(self.net, i, log)
+        return senders[i]
+
+    def close(self) -> None:
+        """Stop the senders, once each has sent what it holds."""
+        for sender in self.__dict__.pop("senders", {}).values():
+            sender.close()
+
+    def submit(self, tx: str, *, wait: float = ANSWER_WAIT) -> Result:
         """CheckTx on every running validator, as a client sends a deadline-sensitive operation
         to every validator (§10.6.3 item 8): each validator reports from its own mempool, so an
         operation one validator admits but does not pass on is still reported, and forced, by
-        the others (§10.6.4). Every validator is tried, whatever the earlier ones answered.
-        Admitted if any admits it (code 0); otherwise the first refusal. Raises only if no
-        validator could be reached, naming each failure."""
-        refusal: Result | None = None
-        admitted = False
-        errors: list[str] = []
-        for i in self._running():
-            answer = self.net.broadcast(tx, i)
+        the others (§10.6.4).
+
+        The operation goes to every validator at once, each through its own sender, which keeps
+        the order the client sent its operations in (a signer's sequence must arrive in order).
+        A validator that does not answer delays only its own sends. Admitted as soon as any
+        validator admits it (code 0): the other sends go on, and their answers are kept in
+        ``sent``. Otherwise, once every validator has answered or ``wait`` seconds have passed,
+        the first refusal, in validator order; raises only if no validator refused or admitted
+        it, naming each failure."""
+        running = self._running()
+        ticket = _Ticket(running)
+        for i in running:
+            self._sender(i).put(tx, ticket)
+        with ticket.cond:
+            ticket.cond.wait_for(lambda: ticket.admitted() or ticket.complete(), timeout=wait)
+            answers = dict(ticket.answers)
+        if any(not isinstance(a, str) and a[0] == 0 for a in answers.values()):
+            return Result(0)
+        errors = []
+        for i in running:
+            answer = answers.get(i, f"validator {i}: no answer within {wait:g} s")
             if isinstance(answer, str):
                 errors.append(answer)
-                continue
-            code, log = answer
-            if code == 0:
-                admitted = True
-            elif refusal is None:
-                refusal = Result(code, log)
-        if admitted:
-            return Result(0)
-        if refusal is not None:
-            return refusal
+            else:
+                return Result(answer[0], answer[1])
         raise RuntimeError("no validator could be reached: " + "; ".join(errors))
 
     def execute(self, tx: str) -> Result:
@@ -160,7 +235,7 @@ class NetworkOrderer:
             raise RuntimeError("replay mode makes no empty blocks: the runner advances heights with beacon rounds")
         with self.lock:
             target = self.app.info()[0] + blocks
-            self.net.wait(lambda: self.net.height(self._source()) >= target, self.timeout, f"height {target}")
+            self.net.wait(lambda: self.net.committed(self._source()) >= target, self.timeout, f"height {target}")
             self.follow(target)
 
     # -- agreement (§9 item 3) ---------------------------------------------------------------
@@ -198,6 +273,7 @@ def _stop_current() -> None:
         orderer.follow()
         orderer.check_agreement()
     finally:
+        orderer.close()
         orderer.net.stop()
         if not os.environ.get(KEEP_ENV):
             shutil.rmtree(directory, ignore_errors=True)

@@ -296,7 +296,10 @@ class LocalNet:
     def submit(self, tx: str, *indices: int) -> list[int]:
         """Send an operation to each validator named (all running ones by default), as a client
         does (§10.6.3 item 8). Returns the CheckTx codes. Every validator is tried; if any call
-        failed, raises once all were tried, naming each failure."""
+        failed, raises once all were tried, naming each failure. The tests' helper: it sends to
+        one validator after another and reads each answer in order, so a validator that does not
+        answer delays the rest. Clients use :class:`dgi.cometbft.orderer.NetworkOrderer`, which
+        sends to all at once."""
         codes, errors = [], []
         for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
             answer = self.broadcast(tx, i)
@@ -324,6 +327,12 @@ class LocalNet:
         """The application's committed height, app hash and registry head (ABCI query ``/state``)."""
         r = self.rpc(i, "abci_query", path="/state")
         return json.loads(base64.b64decode(r["response"]["value"]))
+
+    def committed(self, i: int = 0) -> int:
+        """The height validator ``i``'s application has committed. CometBFT saves a block, and
+        reports its height, before the application commits it, so this can be one below
+        ``height``: until it is not, the validator's CheckTx runs on the state before that block."""
+        return int(self.state(i)["height"])
 
     def validator_address(self, i: int) -> str:
         key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())
