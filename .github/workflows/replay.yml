@@ -34,6 +34,14 @@ on:
         description: "Experiment configurations to replay, e.g. A,B,C,D,E,F, F,G or A,F,H (empty: no experiment)"
         required: false
         default: ""
+      seeds:
+        description: "Seeds per randomised configuration (with first_seed: a range, to split an experiment that would pass the job's time limit)"
+        required: false
+        default: "20"
+      first_seed:
+        description: "The first seed: runs seeds first_seed to first_seed + seeds - 1, the same runs a longer experiment gives for them"
+        required: false
+        default: "1"
       code_execution:
         description: "Run model-written code, in the sandbox (for code tasks recorded with --code-tasks)"
         type: boolean
@@ -159,6 +167,8 @@ jobs:
           SET: ${{ inputs.set }}
           POOL: ${{ inputs.pool }}
           CONFIGURATIONS: ${{ inputs.configurations }}
+          SEEDS: ${{ inputs.seeds }}
+          FIRST_SEED: ${{ inputs.first_seed }}
           CODE: ${{ inputs.code_execution }}
           SEALED: ${{ inputs.sealed_answers }}
           ACCEPTANCE: ${{ inputs.acceptance_policy }}
