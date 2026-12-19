@@ -202,6 +202,24 @@ class LocalNet:
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
         shutil.rmtree(node.app_home, ignore_errors=True)
 
+    def lose_engine(self, i: int) -> None:
+        """Delete a stopped validator's CometBFT store (blocks, state, WAL: the extended commit of
+        its last height with them), keeping its application's store, its keys and the last height
+        it signed: the case a recovery is for (ADR 0007 §16, §21)."""
+        for child in (self.nodes[i].home / "data").iterdir():
+            if child.name != "priv_validator_state.json":
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+
+    def install_restart(self, i: int, genesis: dict[str, Any], package: dict[str, Any]) -> None:
+        """Install a recovery on stopped validator ``i`` (ADR 0007 §21): the restart configuration
+        as its ``genesis.json``, the package beside its application's store, and CometBFT's store
+        and signer state cleared (``cometbft unsafe-reset-all``)."""
+        node = self.nodes[i]
+        (node.home / "config" / "genesis.json").write_text(json.dumps(genesis, indent=2))
+        node.app_home.mkdir(parents=True, exist_ok=True)
+        (node.app_home / "recovery.json").write_text(json.dumps(package, sort_keys=True))
+        subprocess.run([self.binary, "unsafe-reset-all", "--home", str(node.home)], check=True, capture_output=True)
+
     def byzantine(self, i: int, drop: list[str], *, forced_too: bool = False) -> None:
         """Validator ``i`` leaves the operations ``drop`` (op_ids) out of its proposals; forced ones
         too if ``forced_too``. An empty list makes it honest again."""

@@ -25,6 +25,13 @@ What the adapter adds to the application:
   its node's ``config.toml`` sets ``timeout_commit`` to the genesis ``block_interval_ms`` and
   leaves ``skip_timeout_commit`` off. This catches an honest validator's mistake; it cannot
   show what another validator runs with.
+* **A restart after a recovery** (Amendment 7, ADR 0007 §21). The genesis then carries the
+  recoveries (``app_state.dgi.recoveries``) and starts at the last one's height H + 1 on its
+  app hash, checked here. The application must hold the blocks up to H, and loads the
+  recovery package (``recovery.json``), refusing one for another configuration. Until it
+  commits past H it reports no block, and answers ``InitChain`` with the app hash at H. Its
+  proposal for H + 1 carries the certificate first, and the operations its recovery vote
+  reported (``dgi.cometbft.recovery``).
 
 A test may make a validator Byzantine with ``byzantine.json`` in its home (read at each
 ``PrepareProposal``): ``{"drop": [op_id, ...], "forced_too": bool}`` leaves those operations
@@ -55,6 +62,7 @@ from typing import Any
 from ..consensus import (
     ConsensusParams,
     Genesis,
+    Recovery,
     ReportsError,
     Validator,
     hash_bytes,
@@ -89,8 +97,11 @@ def load_genesis(path: Path) -> Genesis:
     """The application's genesis from CometBFT's ``genesis.json`` (§17.2 item 4)."""
     doc = json.loads(path.read_text())
     app_state = doc.get("app_state") or {}
+    dgi = app_state.get("dgi") or {}
+    if set(dgi) - {"params", "recoveries"}:
+        raise GenesisMismatch(f"unknown fields in app_state.dgi: {sorted(set(dgi) - {'params', 'recoveries'})}")
     known = {f.name for f in fields(ConsensusParams)}
-    raw = (app_state.get("dgi") or {}).get("params", {})
+    raw = dgi.get("params", {})
     unknown = set(raw) - known
     if unknown:
         raise GenesisMismatch(f"unknown consensus parameters in app_state: {sorted(unknown)}")
@@ -104,7 +115,16 @@ def load_genesis(path: Path) -> Genesis:
         if v["pub_key"]["type"] != "tendermint/PubKeyEd25519":
             raise GenesisMismatch(f"validator key type {v['pub_key']['type']}: only Ed25519 keys are supported")
         validators.append(Validator(base64.b64decode(v["pub_key"]["value"]), int(v["power"])))
-    return Genesis(doc["chain_id"], tuple(validators), params)
+    recoveries = tuple(Recovery(**r) for r in dgi.get("recoveries", []))
+    genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries)
+    # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
+    initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
+    rec = genesis.recovery
+    want = (1, "") if rec is None else (rec.height + 1, hash_bytes(rec.app_hash).hex().upper())
+    if (initial, (doc.get("app_hash") or "").upper()) != want:
+        raise GenesisMismatch(f"initial_height {initial} and app_hash {doc.get('app_hash')!r} do not match the "
+                              f"genesis's last recovery: want {want} (ADR 0007 §21)")
+    return genesis
 
 
 _DURATION_UNITS = {"ns": 1, "us": 10**3, "µs": 10**3, "μs": 10**3, "ms": 10**6, "s": 10**9, "m": 60 * 10**9,
@@ -198,10 +218,22 @@ class AbciApplication:
         self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")
         self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis)
         self._crash: str | None = None
-        if genesis.recoveries:
-            # The CometBFT side of a recovery is the spike's question (§16.4), not built here.
-            raise GenesisMismatch("a restart configuration is not supported on CometBFT yet (ADR 0007 §17.5)")
         self.app.load()
+        self.certificate: dict[str, Any] | None = None
+        self.kept: list[str] = []
+        rec = genesis.recovery
+        if rec is not None:  # a restart configuration (Amendment 7, §21)
+            from .recovery import kept_operations, load_package
+
+            height = self.app.info()[0]
+            if height < rec.height:
+                raise GenesisMismatch(f"the restart is at height {rec.height + 1}, and this application's store "
+                                      f"ends at {height}: it needs the blocks up to {rec.height} (ADR 0007 §21)")
+            try:
+                self.certificate = load_package(home, genesis)
+            except ReportsError as e:
+                raise GenesisMismatch(str(e)) from e
+            self.kept = kept_operations(home, genesis)
         self.pool = Mempool(MAX_MEMPOOL_TXS, MAX_MEMPOOL_BYTES)
         self.lock = threading.RLock()
         self._finalized: Block | None = None
@@ -241,8 +273,19 @@ class AbciApplication:
         return {"height": height - 1, "round": commit.round, "votes": votes}
 
     # -- handlers ----------------------------------------------------------------------
+    def _awaiting_restart(self) -> bool:
+        """Under a restart configuration, before the application has committed past the stop
+        point H. CometBFT's chain then begins at ``initial_height`` H + 1, so the adapter reports
+        no block yet and answers ``InitChain`` with the app hash at H. CometBFT v0.40.1 needs
+        this: started with an empty store and an application already at H, its handshake saves
+        no state and the node fails to start (ADR 0007 §21.2 item 3)."""
+        rec = self.genesis.recovery
+        return rec is not None and self.app.info()[0] == rec.height
+
     def info(self, req: Any) -> Any:
         height, app_hash = self.app.info()
+        if self._awaiting_restart():
+            height = 0
         return abci.Response(info=abci.ResponseInfo(
             data="dgi", version="0", app_version=1, last_block_height=height,
             last_block_app_hash=hash_bytes(app_hash) if height else b""))
@@ -256,6 +299,11 @@ class AbciApplication:
             raise GenesisMismatch("InitChain's validators are not the genesis file's")
         if (r.consensus_params.abci.vote_extensions_enable_height == 1) != self.genesis.params.vote_extensions:
             raise GenesisMismatch("InitChain's vote_extensions_enable_height disagrees with the parameters")
+        if self._awaiting_restart():  # the chain resumes at H + 1 on the state at H (§21.2 item 3)
+            rec = self.genesis.recovery
+            if r.initial_height != rec.height + 1:
+                raise GenesisMismatch(f"InitChain at height {r.initial_height}, not the restart's {rec.height + 1}")
+            return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1])))
         self.app.init_chain(r.chain_id)
         return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1])))
 
@@ -273,14 +321,23 @@ class AbciApplication:
     def prepare_proposal(self, req: Any) -> Any:
         r = req.prepare_proposal
         txs = [t for t in (_text(tx) for tx in r.txs) if t is not None]
-        reports = self._reports(r.local_last_commit, r.height)
+        rec = self.genesis.recovery
+        if rec is not None and r.height == rec.height + 1:  # the first block after a restart (§16.2 item 5)
+            reports = self.certificate
+            if reports is None:
+                self.log("prepare_proposal", height=r.height, error="no recovery package installed")
+            # Mempools were lost at the restart: the operations this validator's recovery vote
+            # reported are offered too, so a validator that reported an operation holds it (§21.2 item 5).
+            txs += [tx for tx in self.kept if tx not in txs]
+        else:
+            reports = self._reports(r.local_last_commit, r.height)
         chosen = self.app.prepare_proposal(txs, r.height, max_bytes=r.max_tx_bytes, reports=reports)
         byz = self._byzantine()
         if byz.get("drop"):
             forced = set()
             if reports is not None and not byz.get("forced_too"):
                 try:
-                    forced = {op_id for _, _, op_id in self.app.forced(reports, r.height, reports["round"])}
+                    forced = {op_id for _, _, op_id in self.app.forced(reports, r.height, reports.get("round", 0))}
                 except ReportsError:
                     pass
             drop = set(byz["drop"]) - forced
