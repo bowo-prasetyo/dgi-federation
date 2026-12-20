@@ -296,9 +296,45 @@ def test_no_operation_is_taken_after_close_and_no_sender_is_started():
     orderer = _orderer(net)
     assert orderer.submit(TX).applied
     assert orderer.close() == []
-    with pytest.raises(OrdererClosed, match="closed"):
+    called = list(net.called)
+    with pytest.raises(OrdererClosed, match="not sent"):
         orderer.submit(TX)
     assert "senders" not in orderer.__dict__  # none started after close, so none left unstopped
+    assert net.called == called  # and the operation was sent to no validator
+
+
+def test_a_submission_is_queued_for_every_validator_or_for_none_while_the_orderer_closes():
+    """submit() is paused once it has queued the operation for validator 0, and close() runs
+    meanwhile. Without the fan-out under one lock, close() marks the orderer closed between
+    validators 0 and 1: the caller is told it is closed, as if nothing were sent, while
+    validator 0 may still admit the operation. With it, close() waits: every validator gets
+    the operation, each copy is sent or answered "not sent", and the caller gets an outcome."""
+    net = _net([(0, "")] * 4)
+    orderer = _orderer(net)
+    first = orderer._sender(0)
+    real_put, queued = first.put, threading.Event()
+
+    def put_then_pause(tx, ticket):
+        real_put(tx, ticket)
+        queued.set()
+        time.sleep(0.3)
+
+    first.put = put_then_pause
+    outcome = []
+
+    def submit():
+        try:
+            outcome.append(orderer.submit(TX, wait=5))
+        except Exception as e:  # noqa: BLE001  (recorded, then checked)
+            outcome.append(e)
+
+    submitter = threading.Thread(target=submit)
+    submitter.start()
+    assert queued.wait(5)
+    assert orderer.close() == []
+    submitter.join(10)
+    assert len(outcome) == 1 and not isinstance(outcome[0], OrdererClosed), outcome
+    assert sorted(i for i, _ in orderer.sent) == [0, 1, 2, 3]  # every validator sent it or answered "not sent"
 
 
 def _stuck(release_on_stop):
@@ -318,6 +354,7 @@ def _stuck(release_on_stop):
     net.broadcast = broadcast
     net.stop = released.set if release_on_stop else (lambda: None)
     orderer = _orderer(net)
+    orderer.release = released.set
     assert orderer.submit(TX).applied
     _until(lambda: 1 in net.called)
     return orderer
@@ -332,9 +369,9 @@ def test_stopping_the_validators_ends_a_call_still_in_progress_and_the_network_s
     assert orderer.wait_senders(0) == [] and not directory.exists()
 
 
-def test_a_sender_running_after_its_validators_stopped_stops_the_next_network(tmp_path, monkeypatch):
+def test_a_sender_running_after_its_validators_stopped_makes_shutdown_fail(tmp_path, monkeypatch):
     """The sender keeps running even once its validators are stopped: shutting down raises and
-    keeps the directory, and the next network is not started."""
+    keeps the directory."""
     orderer = _stuck(release_on_stop=False)
     directory = tmp_path / "net"
     directory.mkdir()
@@ -342,17 +379,46 @@ def test_a_sender_running_after_its_validators_stopped_stops_the_next_network(tm
         shut_down(orderer, directory, wait=0.2, stopped_wait=0.2)
     assert directory.exists()
 
+
+
+class _Started(Exception):
+    pass
+
+
+def test_a_network_whose_shutdown_failed_stays_tracked_until_its_sender_ends(tmp_path, monkeypatch):
+    """Shutting down fails while a sender keeps running. A caller that catches the error and
+    starts another network gets the error again, and the old network is still tracked: it is
+    never forgotten while its sender runs. Once the sender ends, the next start shuts the old
+    network down, removes its directory, and starts the new one."""
     orderer = _stuck(release_on_stop=False)
     orderer.follow = list
-    orderer.check_agreement = lambda: 0
+    checks = []
+    orderer.check_agreement = lambda: checks.append(1)
+    old = tmp_path / "old"
+    old.mkdir()
     monkeypatch.setattr(orderer_module, "CLOSE_WAIT", 0.2)
     monkeypatch.setattr(orderer_module, "STOPPED_WAIT", 0.2)
-    monkeypatch.setitem(orderer_module._current, "run", (orderer, tmp_path / "net2"))
+    monkeypatch.setattr(orderer_module, "_current", {"run": (orderer, old)})
+    monkeypatch.setenv(orderer_module.DIR_ENV, str(tmp_path / "new"))
+    monkeypatch.delenv(orderer_module.KEEP_ENV, raising=False)
     started = []
-    monkeypatch.setattr(orderer_module, "LocalNet", lambda *a, **k: started.append(1))
-    with pytest.warns(RuntimeWarning), pytest.raises(ShutdownError):
+
+    def local_net(*args, **kwargs):
+        started.append(1)
+        raise _Started
+
+    monkeypatch.setattr(orderer_module, "LocalNet", local_net)
+    for _ in range(2):  # the first attempt, then a caller that caught the error and tried again
+        with pytest.warns(RuntimeWarning), pytest.raises(ShutdownError, match="validators \\[1\\]"):
+            orderer_module.start_network_orderer("next")
+        assert started == [] and old.exists()
+        assert orderer_module._current == {"stopping": (orderer, old)}
+    assert checks == [1]  # agreement is checked once; a retry only shuts down
+
+    orderer.release()
+    with pytest.raises(_Started):
         orderer_module.start_network_orderer("next")
-    assert started == [] and "run" not in orderer_module._current
+    assert started == [1] and not old.exists() and orderer_module._current == {}
 
 
 def test_the_local_network_tries_every_validator_before_it_raises(tmp_path):

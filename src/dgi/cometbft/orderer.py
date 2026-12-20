@@ -267,13 +267,32 @@ class NetworkOrderer:
         """Validator ``i``'s sender, started the first time. Raises :class:`OrdererClosed` once
         :meth:`close` has been called: a sender started then would never be stopped."""
         with self._senders_lock():
-            if self.__dict__.get("closed"):
-                raise OrdererClosed("the network orderer is closed: its validators are stopping or stopped")
-            senders = self.__dict__.setdefault("senders", {})
-            if i not in senders:
-                log = self.__dict__.setdefault("sent", collections.deque(maxlen=1000))
-                senders[i] = _Sender(self.net, i, log)
-            return senders[i]
+            self._check_open()
+            return self._sender_locked(i)
+
+    def _check_open(self) -> None:
+        if self.__dict__.get("closed"):
+            raise OrdererClosed("the network orderer is closed: its validators are stopping or stopped; "
+                                "the operation was not sent")
+
+    def _sender_locked(self, i: int) -> _Sender:
+        senders = self.__dict__.setdefault("senders", {})
+        if i not in senders:
+            log = self.__dict__.setdefault("sent", collections.deque(maxlen=1000))
+            senders[i] = _Sender(self.net, i, log)
+        return senders[i]
+
+    def _fan_out(self, tx: str, ticket: _Ticket, running: list[int]) -> None:
+        """Queue ``tx`` for every validator in ``running``, or for none. The senders lock is
+        held across the whole fan-out, so :meth:`close` comes either before it, and
+        :class:`OrdererClosed` is raised with nothing queued, or after it, and every copy is
+        sent or answered "not sent". Never a part: a caller told the orderer is closed could
+        take as never sent an operation a validator then commits. Queuing never blocks, and
+        :meth:`close` takes a sender's own lock only after it has let this one go."""
+        with self._senders_lock():
+            self._check_open()
+            for i in running:
+                self._sender_locked(i).put(tx, ticket)
 
     def close(self, wait: float = CLOSE_WAIT) -> list[int]:
         """Stop the senders, and return once each has ended. No send starts after this is
@@ -323,11 +342,12 @@ class NetworkOrderer:
         connection refused). If, when every validator has answered or ``wait`` seconds have
         passed, one has not answered, or failed after the operation may have reached it (a
         timeout, a connection cut off), raises :class:`SubmissionUndetermined`: that validator
-        may still admit it. Raises ``RuntimeError`` if the operation reached no validator."""
+        may still admit it. Raises ``RuntimeError`` if the operation reached no validator, and
+        :class:`OrdererClosed`, with the operation sent to none, once :meth:`close` has been
+        called."""
         running = self._running()
         ticket = _Ticket(running)
-        for i in running:
-            self._sender(i).put(tx, ticket)
+        self._fan_out(tx, ticket, running)
         with ticket.cond:
             ticket.cond.wait_for(lambda: ticket.admitted() or ticket.complete(), timeout=wait)
         result = ticket.decide()
@@ -419,19 +439,34 @@ def shut_down(orderer: NetworkOrderer, directory: Path | None, *, wait: float | 
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def _finish_stopping() -> None:
+    """Shut down the network whose agreement was checked and whose shutdown has not yet
+    succeeded, if there is one. It stays tracked until its shutdown succeeds: a caller that
+    catches :class:`ShutdownError` and starts another network gets the error again for as long
+    as an old sender still runs, never a new network beside it. Closing and stopping again do
+    nothing more; the senders are waited for again."""
+    entry = _current.get("stopping")
+    if entry is None:
+        return
+    shut_down(*entry)
+    del _current["stopping"]
+
+
 def _stop_current() -> None:
+    _finish_stopping()
     entry = _current.pop("run", None)
     if entry is None:
         return
-    orderer, directory = entry
+    orderer = entry[0]
     error: BaseException | None = None
     try:
         orderer.follow()
         orderer.check_agreement()
     except BaseException as e:  # noqa: BLE001  (stopped all the same, then raised)
         error = e
+    _current["stopping"] = entry
     try:
-        shut_down(orderer, directory)
+        _finish_stopping()
     except ShutdownError as e:
         if error is None:
             raise
