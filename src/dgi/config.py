@@ -32,6 +32,7 @@ from .providers import ModelProvider, build_provider
 from .registry import (
     LocalRegistry,
     build_activation,
+    build_checker_registration,
     build_provenance_update,
     build_registration,
     build_requester_registration,
@@ -43,6 +44,10 @@ from .verification import code_pytest
 from .workflow import Requester, Workflow
 
 REQUESTER_ID = "requester-local"
+# Checkers attest the checks the state machine does not settle itself (ADR 0007 §7.4, Amendment 8).
+# Their operators run no nodes, so they never hold a solving role in a workflow (§7.4 item 3). A
+# config may name its own under [[checkers]]; these are used when it names none.
+DEFAULT_CHECKERS = (("checker-1", "checker-operator-1"), ("checker-2", "checker-operator-2"))
 
 # Provenance fields the software derives from what actually runs. A config
 # cannot set them: a declared prompt hash would be a claim, not a measurement.
@@ -77,6 +82,7 @@ class FederationConfig:
     selection: SelectionConfig = field(default_factory=SelectionConfig)
     baseline_node: str = ""  # node whose model the single-model baselines use
     code_sandbox: str = "bubblewrap"  # where model-written code runs: "bubblewrap" or "none" (code_pytest)
+    checkers: tuple[tuple[str, str], ...] = DEFAULT_CHECKERS  # (checker_id, operator_id)
 
     def baseline_node_id(self) -> str:
         """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
@@ -192,6 +198,13 @@ def load_config(path: Path) -> FederationConfig:
                          f"got {code_sandbox!r}")
     if allow_code:
         code_pytest.use_sandbox(code_sandbox)  # refuses here, before any run, if the sandbox cannot run
+    checkers = tuple((str(c["checker_id"]), str(c["operator_id"])) for c in raw.get("checkers", [])) \
+        or DEFAULT_CHECKERS
+    node_operators = {n.spec.operator_id for n in nodes}
+    if len({c for c, _ in checkers}) != len(checkers) or len({o for _, o in checkers}) < 2 \
+            or any(o in node_operators for _, o in checkers):
+        raise ValueError("[[checkers]] needs distinct checker ids under at least two operators that run no nodes "
+                         "(ADR 0007 §7.4 items 2 and 3)")
     return FederationConfig(
         network_id=raw["network_id"],
         nodes=nodes,
@@ -200,6 +213,7 @@ def load_config(path: Path) -> FederationConfig:
         deterministic_keys=bool(raw.get("deterministic_keys", False)),
         selection=_selection(raw, nodes),
         baseline_node=baseline,
+        checkers=checkers,
     )
 
 
@@ -338,7 +352,17 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
         registry.register_requester(build_requester_registration(
             cfg.network_id, requester_id=REQUESTER_ID, requester_key=requester.key, operator_id=operator_id,
             operator_key=key(f"operator-{operator_id}")))
+    checkers = []
+    for checker_id, operator_id in cfg.checkers:
+        checker_key = key(f"checker-{checker_id}")
+        if checker_id not in registry.state.checkers:
+            registry.register_checker(build_checker_registration(
+                cfg.network_id, checker_id=checker_id, checker_key=checker_key, operator_id=operator_id,
+                operator_key=key(f"operator-{operator_id}"), environment=checker_environment(cfg)))
+        elif registry.state.checkers[checker_id]["public_key"] != checker_key.public:
+            raise ValueError(f"checker {checker_id} is registered with a different key")
+        checkers.append((checker_id, checker_key))
     workflow = Workflow(registry, store, nodes, requester, cfg.selection,
                         allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
-                        run_label=run_label)
+                        run_label=run_label, checkers=checkers)
     return Federation(cfg, registry, store, bus, nodes, built, workflow, requester)

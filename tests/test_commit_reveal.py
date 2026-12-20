@@ -29,7 +29,8 @@ from dgi.registry import (
     checks_of,
 )
 from dgi.tasks import load_tasks
-from dgi.workflow import build_synthesis, compute_synthesis, input_contents
+from dgi.verification import check
+from dgi.workflow import build_synthesis, input_contents, synthesis_from_contents
 
 ROOT = Path(__file__).resolve().parent.parent
 SALT = "5a" * 16  # 128 bits
@@ -239,6 +240,15 @@ def test_a_requester_no_operator_registered_may_register_only_work_without_a_che
             operator_key=op_key))
 
 
+def unsettled_record(run, inputs):
+    """The record the runner would compute running the checks itself: with no reveal nothing is
+    settled, so ``compute_synthesis`` has no outcomes to use."""
+    content = {role: json.loads(text) for role, text in input_contents(run.fed.store, inputs).items()}
+    found = {role: check(run.task, content[role]["answer"], allow_code_execution=False)
+             for role in ("hypothesis", "derivation")}
+    return synthesis_from_contents(run.reg, run.wf, run.task, content, found["hypothesis"], found["derivation"])
+
+
 def test_missed_reveal_before_the_deadline_is_refused_and_after_it_ends_the_workflow(cfg, tasks):
     run = Run(cfg, tasks)
     run.contribute_all()
@@ -260,7 +270,7 @@ def test_missed_reveal_before_the_deadline_is_refused_and_after_it_ends_the_work
     with pytest.raises(RegistryError, match="missed its reveal"):
         run.reveal()
     inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in run.arts.items()}
-    record = compute_synthesis(run.reg, run.fed.store, run.task, run.wid, inputs, allow_code_execution=False)
+    record = unsettled_record(run, inputs)
     with pytest.raises(RegistryError, match="missed its reveal"):
         run.reg.submit_synthesis(build_synthesis(run.net, run.wid, inputs, record, {"software_hash": "x",
                                                                                      "dependencies": {}},

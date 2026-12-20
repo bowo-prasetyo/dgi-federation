@@ -134,9 +134,10 @@ def test_other_forgeries_are_refused(nocheck, forgery):
     real(honest)
 
 
-def test_a_forged_check_outcome_is_the_remaining_gap_and_reproduction_catches_it():
-    """Check outcomes are taken as recorded: running a check needs the reference answer. A record built
-    on a forged outcome is consistent, so the registry accepts it; running the checks again does not."""
+def test_a_forged_check_outcome_is_refused_and_the_honest_record_reproduces():
+    """ADR 0006 §3 left one gap: check outcomes were taken as recorded. With commit and reveal the
+    outcomes settle in the state machine (ADR 0007 §7.3, §7.4), so a record built on a forged outcome
+    is refused; the honest record is accepted, and running the checks again agrees with it."""
     math = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:6]
     cfg = load_config(ROOT / "configs" / "pool-mock.toml")
     fed = build_federation(cfg, math)
@@ -161,10 +162,12 @@ def test_a_forged_check_outcome_is_the_remaining_gap_and_reproduction_catches_it
     forged_record = synthesis_from_contents(fed.registry, wf, math[0], content, checks["hypothesis"],
                                             checks["derivation"])
     assert forged_record != rec
-    real(build_synthesis(fed.registry.network_id, wf.workflow_id, honest["inputs"], forged_record,
-                         honest["checker_environment"], input_contents(fed.store, honest["inputs"])))
+    with pytest.raises(RegistryError, match="does not follow from the signed contents"):
+        real(build_synthesis(fed.registry.network_id, wf.workflow_id, honest["inputs"], forged_record,
+                             honest["checker_environment"], input_contents(fed.store, honest["inputs"])))
+    real(honest)
     result = reproduce_checks(fed.registry, {t.task_id: t for t in math}, allow_code_execution=False)
-    assert result["workflows"] == 1 and result["mismatches"]
+    assert result["workflows"] == 1 and not result["mismatches"]
 
 
 def test_registrations_carry_how_answers_are_compared(nocheck):

@@ -135,6 +135,18 @@ def normalize_notation(text: str) -> str:
 
 def safe_parse(text: str):
     """Parse a math expression or a bracketed list of expressions, safely."""
+    text = prepare(text)
+    try:
+        return parse_expr(text, local_dict=dict(_NAMESPACE), global_dict={"__builtins__": {}, **_sympy_core()},
+                          transformations=_TRANSFORMS, evaluate=True)
+    except Exception as e:  # SymPy raises many exception types on malformed input
+        raise UnsafeExpression(f"could not parse: {e}") from e
+
+
+def prepare(text: str) -> str:
+    """The text :func:`safe_parse` hands to the parser: the notation rewritten, and every
+    allow-list passed. Raises :class:`UnsafeExpression` where ``safe_parse`` refuses before
+    parsing. The bounded comparison (:mod:`dgi.verification.bounded`) starts from it too."""
     if len(text) > MAX_LEN:
         raise UnsafeExpression("expression too long")
     text = normalize_notation(text)
@@ -147,11 +159,7 @@ def safe_parse(text: str):
     for ident in _IDENT.findall(text):
         if ident not in _NAMESPACE:
             raise UnsafeExpression(f"identifier {ident!r} not allowed")
-    try:
-        return parse_expr(text, local_dict=dict(_NAMESPACE), global_dict={"__builtins__": {}, **_sympy_core()},
-                          transformations=_TRANSFORMS, evaluate=True)
-    except Exception as e:  # SymPy raises many exception types on malformed input
-        raise UnsafeExpression(f"could not parse: {e}") from e
+    return text
 
 
 def _sympy_core() -> dict:

@@ -56,10 +56,12 @@ from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
 from .registry import (
     LocalRegistry,
     RegistryError,
+    build_attestation,
     build_missed_deadline,
     build_publish_answer,
     build_reveal,
     build_workflow_registration,
+    check_result_dict,
     checks_commitment,
     checks_of,
 )
@@ -133,7 +135,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
                derivation_independence: dict[str, Any], expected_models: dict[str, str],
                role_assignment: dict[str, Any] | None = None,
                acceptance_policy: dict[str, str] | None = None,
-               corroboration: dict[str, Any] | None = None, corroboration_asked: bool = False) -> dict[str, Any]:
+               corroboration: dict[str, Any] | None = None, corroboration_asked: bool = False,
+               outcomes: dict[str, dict[str, Any]] | None = None, validate: bool = True) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
     ``derivation_independence`` is :func:`dgi.diversity.independence` for the
@@ -157,6 +160,9 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     The status names a *candidate* answer where the evidence allows one; whether it
     is accepted is decided by ``acceptance_policy`` (ADR 0003, :mod:`dgi.acceptance`;
     the default is the Phase 1 behaviour) and recorded in ``acceptance``.
+
+    ``outcomes`` says how each check outcome was settled (ADR 0007 §6.3): derived, recomputed by
+    the state machine, or attested by checkers. It goes in the record as it is.
     """
     h, d = hypothesis.get("answer"), derivation.get("answer")
     agrees = answers_equivalent(task, h, d)
@@ -264,7 +270,9 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     decision = acceptance.entry(acceptance.DEFAULT if acceptance_policy is None else acceptance_policy,
                                 status=status, candidate=accepted, candidate_from=accepted_from,
                                 checks={c["subject"]: c for c in checks}, verdict=verdict,
-                                third=None if third_entry is None else third_entry["agrees"])
+                                third=None if third_entry is None else third_entry["agrees"],
+                                differing=bool(accepted_from and (outcomes or {}).get(accepted_from, {})
+                                               .get("differing", 0)))
     if accepted is not None and not decision["accepted"]:
         limitations.append(f"the candidate answer is not accepted under the workflow's acceptance policy: "
                            f"{decision['reason']} (ADR 0003)")
@@ -288,7 +296,10 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         record["role_assignment"] = role_assignment
     if third_entry is not None:
         record["corroboration"] = third_entry
-    schemas.validate("verification_record", record)
+    if outcomes is not None:
+        record["outcomes"] = outcomes
+    if validate:
+        schemas.validate("verification_record", record)
     return record
 
 
@@ -327,7 +338,7 @@ def input_contents(store: ArtifactStore, inputs: dict[str, dict[str, str]]) -> d
 
 
 def synthesis_from_contents(registry: LocalRegistry, wf: Any, task: Task, content: dict[str, dict[str, Any]],
-                            hyp_check: CheckResult, der_check: CheckResult) -> dict[str, Any]:
+                            hyp_check: CheckResult, der_check: CheckResult, *, validate: bool = True) -> dict[str, Any]:
     """The synthesis record from the ledger, the signed contents and the objective check results.
 
     The one place the record is computed: the workflow calls it with checks it ran, and the
@@ -348,6 +359,7 @@ def synthesis_from_contents(registry: LocalRegistry, wf: Any, task: Task, conten
         acceptance_policy=acceptance.policy_of(wf.requirements),
         corroboration=content.get(selection.CORROBORATION),
         corroboration_asked=wf.corroboration is not None,
+        outcomes=registry.settlement_of(wf), validate=validate,
     )
 
 
@@ -362,8 +374,12 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
     """
     wf = registry.workflow(workflow_id)
     content = {role: json.loads(text) for role, text in input_contents(store, inputs).items()}
-    hyp_check = check(task, content["hypothesis"]["answer"], allow_code_execution=allow_code_execution)
-    der_check = check(task, content["derivation"]["answer"], allow_code_execution=allow_code_execution)
+    if wf.checks is not None:  # a real check: the outcomes the ledger settled (ADR 0007 §11.5.2 item 4)
+        settled = registry.settled_checks(wf)
+        hyp_check, der_check = settled["hypothesis"], settled["derivation"]
+    else:
+        hyp_check = check(task, content["hypothesis"]["answer"], allow_code_execution=allow_code_execution)
+        der_check = check(task, content["derivation"]["answer"], allow_code_execution=allow_code_execution)
     return synthesis_from_contents(registry, wf, task, content, hyp_check, der_check)
 
 
@@ -409,7 +425,8 @@ class Workflow:
 
     def __init__(self, registry: LocalRegistry, store: ArtifactStore, nodes: dict[str, FederationNode],
                  requester: Requester, selection_config: selection.SelectionConfig, *, allow_code_execution: bool,
-                 checker_environment: dict[str, Any], run_label: str = "") -> None:
+                 checker_environment: dict[str, Any], run_label: str = "",
+                 checkers: list[tuple[str, KeyPair]] | None = None) -> None:
         self.registry = registry
         self.store = store
         self.nodes = nodes
@@ -418,6 +435,7 @@ class Workflow:
         self.allow_code_execution = allow_code_execution
         self.checker_environment = checker_environment
         self.run_label = run_label
+        self.checkers = list(checkers or [])  # (checker_id, key): the runner attests as these (ADR 0007 §7.4)
         self._runs = 0
 
     def _workflow_id(self, task: Task) -> str:
@@ -496,6 +514,23 @@ class Workflow:
                 carried[role] = text
         self.registry.reveal_checks(build_reveal(self.registry.network_id, workflow_id=wid, checks=checks_of(task),
                                                  salt=self._salt(wid), answers=carried))
+        self._attest(task, wid)
+
+    def _attest(self, task: Task, wid: str) -> None:
+        """Run today's check on each answer the bounded comparison left to attestation, and attest the
+        outcomes as each of the runner's checkers until they settle (ADR 0007 §7.4, §11.5 item 2)."""
+        cr = self.registry.workflow(wid).checks
+        if not cr["attest_roles"]:
+            return
+        outcomes = {}
+        for role in cr["attest_roles"]:
+            answer = json.loads(cr["answers"][role]["text"]).get("answer")
+            outcomes[role] = check_result_dict(check(task, answer, allow_code_execution=self.allow_code_execution))
+        for checker_id, key in self.checkers:
+            if self.registry.workflow(wid).checks["outcomes_settled_at"] is not None:
+                return
+            self.registry.attest_checks(build_attestation(self.registry.network_id, workflow_id=wid,
+                                                          checker_id=checker_id, checker_key=key, outcomes=outcomes))
 
     def _wait_out(self, wf: Any, role: str, node_id: str) -> None:
         """Let the ledger pass the holder's deadline. In replay mode beacon rounds stand in for the

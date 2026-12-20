@@ -100,12 +100,14 @@ def _rule_allows(rule: str, verdict: str, *, reviewed: bool) -> bool:
 
 
 def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, checks: dict[str, dict[str, Any]],
-           verdict: str, third: bool | None = None) -> dict[str, Any]:
+           verdict: str, third: bool | None = None, differing: bool = False) -> dict[str, Any]:
     """Whether the candidate is accepted under ``policy``.
 
     ``checks`` maps subject (hypothesis, derivation) to its recorded check (``outcome``,
     ``complete``); ``verdict`` is the effective review verdict on the hypothesis; ``third``
-    whether a third independent solver agreed with the candidate (ADR 0005), None if none was asked.
+    whether a third independent solver agreed with the candidate (ADR 0005), None if none was asked;
+    ``differing`` whether the candidate's check outcome was attested with a differing attestation,
+    which ``high_stakes`` does not accept (ADR 0007 §11.6 item 8).
     """
     if candidate_from is None:
         return {"route": None, "accepted": False, "reason": f"'{status}' names no candidate answer"}
@@ -118,6 +120,9 @@ def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, c
         route = "partial_check"
     else:  # not reachable from the status rules; refuse rather than guess
         return {"route": None, "accepted": False, "reason": "the candidate passed no check and is not agreed"}
+    if differing and name_of(policy) == "high_stakes":
+        return {"route": route, "accepted": False, "reason": "high_stakes does not accept an outcome a checker "
+                "attested differently (ADR 0007 §11.6 item 8)"}
     if route == "complete_check":
         return {"route": route, "accepted": True, "reason": "a complete objective check settles correctness"}
     if route == "agreed" and verdict == "reject":  # 'agreed' excludes a rejection; such a record is inconsistent
@@ -143,11 +148,17 @@ def decide(policy: dict[str, str], *, status: str, candidate_from: str | None, c
 
 
 def entry(policy: dict[str, str], *, status: str, candidate: str | None, candidate_from: str | None,
-          checks: dict[str, dict[str, Any]], verdict: str, third: bool | None = None) -> dict[str, Any]:
+          checks: dict[str, dict[str, Any]], verdict: str, third: bool | None = None,
+          differing: bool = False) -> dict[str, Any]:
     """The ``acceptance`` entry of a synthesis record."""
     return {"policy": dict(policy), "candidate_answer": candidate, "candidate_from": candidate_from,
             **decide(policy, status=status, candidate_from=candidate_from, checks=checks, verdict=verdict,
-                     third=third)}
+                     third=third, differing=differing)}
+
+
+def differing_of(record: dict[str, Any], candidate_from: str | None) -> bool:
+    """Whether the record's outcome for ``candidate_from`` was attested with a differing attestation."""
+    return bool(candidate_from and record.get("outcomes", {}).get(candidate_from, {}).get("differing", 0))
 
 
 def third_of(record: dict[str, Any]) -> bool | None:
@@ -165,7 +176,8 @@ def recheck(record: dict[str, Any], policy: dict[str, str]) -> str | None:
         return "the record's acceptance policy is not the one the workflow registered"
     checks = {c["subject"]: c for c in record["objective_checks"]}
     expected = decide(policy, status=record["status"], candidate_from=acc["candidate_from"], checks=checks,
-                      verdict=record["review"]["verdict"], third=third_of(record))
+                      verdict=record["review"]["verdict"], third=third_of(record),
+                      differing=differing_of(record, acc["candidate_from"]))
     if (acc["route"], acc["accepted"]) != (expected["route"], expected["accepted"]):
         return f"the acceptance decision does not follow the policy (expected {expected['reason']})"
     accepted = (acc["candidate_answer"], acc["candidate_from"]) if acc["accepted"] else (None, None)
@@ -182,4 +194,5 @@ def would_accept(record: dict[str, Any], policy: dict[str, str]) -> bool:
         return False
     checks = {c["subject"]: c for c in record["objective_checks"]}
     return decide(policy, status=record["status"], candidate_from=candidate_from, checks=checks,
-                  verdict=record["review"]["verdict"], third=third_of(record))["accepted"]
+                  verdict=record["review"]["verdict"], third=third_of(record),
+                  differing=differing_of(record, candidate_from))["accepted"]

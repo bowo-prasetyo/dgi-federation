@@ -48,7 +48,17 @@ def _orderer(fed) -> NetworkOrderer:
 
 
 def _records(fed, tasks):
-    return [fed.workflow.run(t).record for t in tasks]
+    """The records, without the heights at which outcomes settled: four validators make blocks at
+    other heights than one, and the heights are the only part of a record that says so (ADR 0007
+    §6.3; the owner's decision of 2026-12-20 on what "identical" means)."""
+    out = []
+    for t in tasks:
+        record = fed.workflow.run(t).record
+        if "outcomes" in record:
+            record = {**record, "outcomes": {role: {k: v for k, v in o.items() if k not in ("settled_at", "revealed_at")}
+                                             for role, o in record["outcomes"].items()}}
+        out.append(record)
+    return out
 
 
 # -- §9 item 3, restated (§19.2 item 3) ---------------------------------------------------------

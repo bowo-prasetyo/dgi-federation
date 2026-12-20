@@ -98,6 +98,15 @@
       }
     },
     "limitations": {"type": "array", "items": {"type": "string"}},
+    "outcomes": {
+      "description": "How each check outcome was settled (ADR 0007 §6.3): derived from the answers (no objective check), recomputed by the state machine (method exact or identity_test), or attested by checkers. Absent in records written before ADR 0007's settlement.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hypothesis": {"$ref": "#/$defs/settlement"},
+        "derivation": {"$ref": "#/$defs/settlement"}
+      }
+    },
     "corroboration": {
       "description": "A third independent solver's answer, asked only when the acceptance policy needs it for an agreed answer (ADR 0005). Absent otherwise.",
       "type": "object",
@@ -120,5 +129,22 @@
       }
     },
     "method_reference": {"type": "string"}
+  },
+  "$defs": {
+    "settlement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["settled_by"],
+      "properties": {
+        "settled_by": {"enum": ["derived", "recomputed", "attested"]},
+        "method": {"enum": ["exact", "identity_test"]},
+        "degree_bound": {"type": "integer", "description": "D of an identity_test: log2 eps = points * (log2 D - 64)."},
+        "points": {"type": "integer"},
+        "settled_at": {"type": "integer"},
+        "revealed_at": {"type": "integer"},
+        "attestations": {"type": "integer", "description": "Operators whose attestations agreed on the outcome."},
+        "differing": {"type": "integer", "description": "Attestations that gave another outcome, kept in the record."}
+      }
+    }
   }
 }
