@@ -66,6 +66,7 @@ from .tasks import Task
 from .verification import (
     COMPARISON_KEYS,
     CheckResult,
+    bounded,
     check,
     check_is_derivable,
     comparison_task,
@@ -94,6 +95,17 @@ CHECKS_COMMITMENT = "dgi-checks-commitment-v1"
 # missed may not register new ones.
 REVEAL_GATE_MIN = 20
 REVEAL_GATE_PERMILLE = 100
+# Settlement (ADR 0007 §7.4, §11.5.2, §11.6 item 8). A check the bounded comparison does not settle
+# is settled by checker attestations: at least this many operators agreeing, who outnumber the
+# operators behind any other outcome. A workflow's requirements may ask for more.
+MIN_ATTESTATIONS = 2
+OUTCOMES = ("passed", "failed", "error", "not_applicable", "skipped")
+MAX_ATTESTED_TEXT = 2000  # characters of an attested method or detail
+# No identity test under the stand-in beacon (§11.5.1 item 9): the state machine has no beacon round
+# r* to draw points from until the beacon ADR names one, so a comparison of expressions with
+# variables is not covered and falls back to attestation. The test itself is code
+# (:func:`dgi.verification.bounded.compare`), tested with fixed round values.
+IDENTITY_TEST_BEACON = None
 
 
 class RegistryError(ValueError):
@@ -162,6 +174,14 @@ class WorkflowState:
     #   reveal_deadline  settled_at + the reveal window: the first height at which it is missed
     #   revealed         {"height", "checks", "salt"} once revealed
     #   missed_reveal    True once ``missedReveal`` is applied: the workflow ends with no status
+    # and settlement (§11.5.2 items 2 to 4):
+    #   outcomes         role -> {"result": the check result, "settled_by", "settled_at", ...}: final
+    #   attest_roles     the roles whose check the bounded comparison did not settle, fixed at the
+    #                    end of the reveal's block; their outcomes are attested
+    #   attestations     [{"checker_id", "operator_id", "outcomes", "height"}], each kept
+    #   outcomes_settled_at  the block in which the last outcome settled: records update in it
+    #   synthesis_deadline   outcomes_settled_at + the synthesis window
+    #   missed_synthesis     once ``missedSynthesis`` is applied: {"height", "status", ...}
     checks: dict[str, Any] | None = None
 
     @property
@@ -205,6 +225,10 @@ class RegistryState:
     # height -> [[kind, workflow_id]]: what the state machine does at that height with no operation
     # ("answers": record missed answers; "reveal": count a reveal deadline passed).
     schedule: dict[str, list[list[str]]] = field(default_factory=dict)
+    # Checkers (Amendment 8): checker_id -> {"operator_id", "public_key", "environment"}.
+    checkers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # operator_id -> missed syntheses of its requesters' workflows (§11.5.2 item 4).
+    missed_syntheses: dict[str, int] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +374,40 @@ def build_missed_reveal(network_id: str, *, workflow_id: str) -> dict[str, Any]:
     return {"network_id": network_id, "workflow_id": workflow_id}
 
 
+def build_checker_registration(network_id: str, *, checker_id: str, checker_key: KeyPair, operator_id: str,
+                               operator_key: KeyPair, environment: dict[str, Any]) -> dict[str, Any]:
+    """``registerChecker`` (Amendment 8): an operator registers a checker, its key and the environment
+    it runs checks in. The operator's key is bound by it if the operator is new, as ``registerNode``
+    binds it."""
+    body = {"checker_id": checker_id, "checker_public_key": checker_key.public, "environment": environment,
+            "network_id": network_id, "operator_id": operator_id, "operator_public_key": operator_key.public}
+    return {"body": body, "operator_signature": operator_key.sign(network_id, "registerChecker", body),
+            "checker_signature": checker_key.sign(network_id, "registerChecker/proof-of-possession", body)}
+
+
+def build_attestation(network_id: str, *, workflow_id: str, checker_id: str, checker_key: KeyPair,
+                      outcomes: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """``attestChecks`` (§7.4 item 1): a checker's outcomes for the roles of a revealed workflow whose
+    check the bounded comparison did not settle. Each outcome is a check result: ``outcome``,
+    ``method``, ``detail`` and ``complete``."""
+    body = {"checker_id": checker_id, "network_id": network_id, "outcomes": outcomes, "workflow_id": workflow_id}
+    return {"body": body, "signature": checker_key.sign(network_id, "attestChecks", body)}
+
+
+def build_missed_synthesis(network_id: str, *, workflow_id: str) -> dict[str, Any]:
+    """``missedSynthesis`` (§11.5.2 item 4): unsigned; anyone may submit it once the synthesis deadline passed."""
+    return {"network_id": network_id, "workflow_id": workflow_id}
+
+
+def check_result_dict(result: CheckResult) -> dict[str, Any]:
+    """A check result as an attestation and the state carry it."""
+    return {"complete": result.complete, "detail": result.detail, "method": result.method, "outcome": result.outcome}
+
+
+def _result(d: dict[str, Any]) -> CheckResult:
+    return CheckResult(outcome=d["outcome"], method=d["method"], detail=d["detail"], complete=d["complete"])
+
+
 def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
     """Phase 1 stand-in beacon round. Independent of the ledger's contents, like a
     real beacon, but anyone who knows ``beacon_seed`` can compute every future
@@ -477,6 +535,10 @@ class StateMachine:
         # Workflows ended by an operation of the open block -> whether the end is ``insufficient``.
         # The end takes effect at the end of the block (Amendment 4, §15.2 item 2).
         self._ending: dict[str, bool] = {}
+        # Workflows revealed, and workflows attested, by an operation of the open block: their
+        # outcomes settle at the end of the block if they can (§11.5.2 item 2).
+        self._revealed: set[str] = set()
+        self._attested: set[str] = set()
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
     def begin_block(self, block: BlockContext, reports: str | None = None) -> None:
@@ -491,11 +553,13 @@ class StateMachine:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
         self._ending = {}
+        self._revealed, self._attested = set(), set()
         self._run_schedule(block.height)
 
     def end_block(self) -> None:
         if self._block is None:
             raise RuntimeError("no block is open")
+        self._settle(self._block.height)
         self._end_workflows()
         self._close_workflows(self._block.height)
         self._drop_expired(self._block.height)
@@ -616,6 +680,102 @@ class StateMachine:
             return None
         return cr["answer_roles"][role]
 
+    # -- settlement (ADR 0007 §7.3, §7.4, §11.5.2 items 2 and 3) -----------------------
+    def _settle(self, height: int) -> None:
+        """At the end of the block: recompute the checks of the workflows revealed in it, and settle
+        the attested outcomes whose attestations are met. No operation is needed for either, and
+        the records update in the block in which a workflow's last outcome settles."""
+        for wid in sorted(self._revealed):
+            self._recompute(self.state.workflows[wid], height)
+        for wid in sorted(self._attested - self._revealed):
+            self._settle_attested(self.state.workflows[wid], height)
+        self._revealed, self._attested = set(), set()
+
+    def verifier_of(self, wf: WorkflowState) -> dict[str, Any]:
+        """A revealed workflow's full verifier: its registered comparison and its revealed checks."""
+        return {**wf.body["comparison"], **wf.checks["revealed"]["checks"]}
+
+    @staticmethod
+    def _answer_content(text: str) -> dict[str, Any] | None:
+        try:
+            content = json.loads(text)
+        except ValueError:
+            return None
+        return content if isinstance(content, dict) else None
+
+    def _recompute(self, wf: WorkflowState, height: int) -> None:
+        """The bounded comparison (§11.5), for every published answer of a workflow revealed in this
+        block. What it settles is final; what it does not is left to checker attestations."""
+        cr, verifier = wf.checks, self.verifier_of(wf)
+        high_stakes = acceptance.name_of(acceptance.policy_of(wf.requirements)) == "high_stakes"
+        for role in sorted(cr["answers"]):
+            content = self._answer_content(cr["answers"][role]["text"])
+            found = None if content is None else bounded.recompute(
+                verifier, content.get("answer"), beacon=IDENTITY_TEST_BEACON, identity_test=not high_stakes)
+            if found is None:
+                cr["attest_roles"].append(role)
+            else:
+                cr["outcomes"][role] = {"result": check_result_dict(found.result), **found.settlement(),
+                                        "settled_at": height}
+        if not cr["attest_roles"]:
+            self._settled(wf, height)
+        self.touched["workflows"].add(wf.workflow_id)
+
+    def attestations_needed(self, wf: WorkflowState) -> int:
+        return wf.requirements.get("attestations", MIN_ATTESTATIONS)
+
+    def _settle_attested(self, wf: WorkflowState, height: int) -> None:
+        """§7.4 item 2, §11.6 item 8: the outcomes that at least ``attestations_needed`` operators
+        attested, and that outnumber, in operators, every other set of outcomes. A differing
+        attestation is kept."""
+        cr = wf.checks
+        if cr["outcomes_settled_at"] is not None:
+            return
+        support: dict[str, set[str]] = {}
+        for a in cr["attestations"]:
+            support.setdefault(hash_value(a["outcomes"]), set()).add(a["operator_id"])
+        ranked = sorted(support.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        if not ranked or len(ranked[0][1]) < self.attestations_needed(wf) \
+                or (len(ranked) > 1 and len(ranked[1][1]) >= len(ranked[0][1])):
+            return
+        key, operators = ranked[0]
+        settled = next(a["outcomes"] for a in cr["attestations"] if hash_value(a["outcomes"]) == key)
+        for role in cr["attest_roles"]:
+            differing = sum(1 for a in cr["attestations"] if a["outcomes"][role] != settled[role])
+            cr["outcomes"][role] = {"result": dict(settled[role]), "settled_by": "attested", "settled_at": height,
+                                    "attestations": len(operators), "differing": differing}
+        self._settled(wf, height)
+        self.touched["workflows"].add(wf.workflow_id)
+
+    def _settled(self, wf: WorkflowState, height: int) -> None:
+        """Every outcome is settled: the solvers' records update now, not from the synthesis
+        (§11.5.2 item 3), and the synthesis deadline starts."""
+        cr = wf.checks
+        cr["outcomes_settled_at"] = height
+        cr["synthesis_deadline"] = height + self._window(wf, "synthesis_deadline")
+        holders = {role: cr["answer_roles"][role]["node_id"] for role in cr["outcomes"]}
+        errors = {role for role in cr["outcomes"]
+                  if (self._answer_content(cr["answers"][role]["text"]) or {}).get("error")}
+        records.apply_settlement(self.state.records, task_kind=wf.requirements["task_kind"], holders=holders,
+                                 checks={role: o["result"] for role, o in cr["outcomes"].items()}, errors=errors)
+
+    def settled_checks(self, wf: WorkflowState) -> dict[str, CheckResult]:
+        """A settled workflow's check results by solving role. A role whose answer was missed has
+        none: nothing is tested or scored for it (§11.5.2 item 1)."""
+        cr = wf.checks
+        if cr is None or cr["outcomes_settled_at"] is None:
+            raise RegistryError(f"the outcomes of workflow {wf.workflow_id} are not settled (ADR 0007 §11.5.2 item 2)")
+        return {role: _result(o["result"]) for role, o in cr["outcomes"].items()}
+
+    def settlement_of(self, wf: WorkflowState) -> dict[str, dict[str, Any]]:
+        """How each outcome was settled, for the record's ``outcomes`` (§6.3): ``derived``,
+        ``recomputed`` (with its method) or ``attested``, with the heights."""
+        if wf.checks is None:
+            return {role: {"settled_by": "derived"} for role in records.SOLVING_ROLES}
+        cr = wf.checks
+        return {role: {**{k: v for k, v in o.items() if k != "result"}, "revealed_at": cr["revealed"]["height"]}
+                for role, o in sorted(cr["outcomes"].items())}
+
     def skip_to(self, height: int) -> None:
         """Empty blocks up to ``height``: they change nothing but the height. Used to read a
         Phase 1 log, which does not show empty blocks or rejected operations (§3.5)."""
@@ -730,6 +890,9 @@ class StateMachine:
             "publishAnswer": self._validate_publish_answer,
             "revealChecks": self._validate_reveal,
             "missedReveal": self._validate_missed_reveal,
+            "registerChecker": self._validate_checker,
+            "attestChecks": self._validate_attestation,
+            "missedSynthesis": self._validate_missed_synthesis,
         }.get(operation) if isinstance(operation, str) else None
         if handler is None:
             raise RegistryError(f"unsupported operation {operation!r}")
@@ -747,8 +910,10 @@ class StateMachine:
         elif operation == "registerWorkflow" or operation == "recordWithdrawal":
             self.touched["workflows"].add(body["workflow_id"])
         elif operation in ("roleAssignment", "assignCorroboration", "recordSynthesis", "scoreCalibration",
-                           "publishAnswer", "revealChecks", "missedReveal"):
+                           "publishAnswer", "revealChecks", "missedReveal", "missedSynthesis"):
             self.touched["workflows"].add(payload["workflow_id"])
+        elif operation == "attestChecks":
+            self.touched["workflows"].add(body["workflow_id"])
         elif operation in ("commitCalibration", "revealCalibration"):
             sid = body["set_id"]
             self.touched["calibration_sets"].add(sid)
@@ -1273,7 +1438,9 @@ class StateMachine:
             if checked:
                 self.state.workflows[wid].checks = {
                     "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
-                    "settled_at": None, "reveal_deadline": None, "revealed": None, "missed_reveal": False}
+                    "settled_at": None, "reveal_deadline": None, "revealed": None, "missed_reveal": False,
+                    "outcomes": {}, "attest_roles": [], "attestations": [], "outcomes_settled_at": None,
+                    "synthesis_deadline": None, "missed_synthesis": None}
 
         return commit
 
@@ -1410,6 +1577,7 @@ class StateMachine:
             if cr["settled_at"] is None:
                 self._settle_answers(wf, height)
             cr["revealed"] = {"height": height, "checks": checks, "salt": salt}
+            self._revealed.add(wf.workflow_id)
 
         return commit
 
@@ -1428,6 +1596,136 @@ class StateMachine:
             rec["missed"] += 1
 
         return commit
+
+    def _validate_checker(self, payload: dict[str, Any]):
+        """``registerChecker`` (Amendment 8). Signed by its operator, whose key it binds if the operator
+        is new, and by the checker, as proof that it holds its key."""
+        body = payload.get("body") if isinstance(payload, dict) else None
+        keys = {"checker_id", "checker_public_key", "environment", "network_id", "operator_id", "operator_public_key"}
+        if not isinstance(body, dict) or set(payload) != {"body", "operator_signature", "checker_signature"} \
+                or set(body) != keys:
+            raise RegistryError("malformed checker registration")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("checker registration for a different network")
+        cid, op, okey = body["checker_id"], body["operator_id"], body["operator_public_key"]
+        if not isinstance(cid, str) or not _IDENTIFIER.match(cid) or cid in self.state.nodes \
+                or cid in self.state.requesters or cid in self.state.checkers:
+            raise RegistryError("checker_id must be a new identifier, not a node, requester or checker id")
+        if not isinstance(op, str) or not _IDENTIFIER.match(op):
+            raise RegistryError("operator_id is not a valid identifier")
+        if self.state.operators.get(op, okey) != okey:
+            raise RegistryError(f"operator {op} is bound to a different key")
+        env = body["environment"]
+        if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
+            raise RegistryError("a checker names its environment (software_hash, dependencies)")
+        if not isinstance(okey, str) or not verify(okey, self.network_id, "registerChecker", body,
+                                                   payload["operator_signature"]):
+            raise RegistryError("invalid operator signature")
+        if not isinstance(body["checker_public_key"], str) or not verify(
+                body["checker_public_key"], self.network_id, "registerChecker/proof-of-possession", body,
+                payload["checker_signature"]):
+            raise RegistryError("invalid checker signature")
+
+        def commit() -> None:
+            self.state.operators.setdefault(op, okey)
+            self.state.checkers[cid] = {"operator_id": op, "public_key": body["checker_public_key"],
+                                        "environment": env}
+
+        return commit
+
+    def solving_operators(self, wf: WorkflowState) -> set[str]:
+        """The operators of every node granted a solving role in ``wf``, replacements included."""
+        return {self.state.nodes[g["subject"]["node_id"]].operator_id for g in wf.grants.values()
+                if g["capability"]["scope"]["role"] in records.SOLVING_ROLES}
+
+    def _validate_attestation(self, payload: dict[str, Any]):
+        """``attestChecks`` (§7.4): a registered checker's outcomes for the roles a revealed workflow
+        left to attestation. Its operator holds no solving role in the workflow (§7.4 item 3)."""
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, dict) or set(payload) != {"body", "signature"} \
+                or set(body) != {"checker_id", "network_id", "outcomes", "workflow_id"}:
+            raise RegistryError("malformed attestation")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("attestation for a different network")
+        wf = self.workflow(str(body["workflow_id"]))
+        cr = wf.checks
+        if cr is None or cr["revealed"] is None or wf.workflow_id in self._revealed:
+            raise RegistryError(f"workflow {wf.workflow_id} has no revealed checks to attest yet: the outcomes left "
+                                "to attestation are fixed at the end of the reveal's block")
+        if not cr["attest_roles"]:
+            raise RegistryError(f"the bounded comparison settled every check of workflow {wf.workflow_id}")
+        if cr["outcomes_settled_at"] is not None:
+            raise RegistryError(f"the outcomes of workflow {wf.workflow_id} are already settled")
+        checker = self.state.checkers.get(body["checker_id"])
+        if checker is None:
+            raise RegistryError(f"checker {body['checker_id']} is not registered (Amendment 8)")
+        if not verify(checker["public_key"], self.network_id, "attestChecks", body, payload["signature"]):
+            raise RegistryError("invalid checker signature")
+        if any(a["checker_id"] == body["checker_id"] for a in cr["attestations"]):
+            raise RegistryError(f"checker {body['checker_id']} already attested workflow {wf.workflow_id}")
+        if checker["operator_id"] in self.solving_operators(wf):
+            raise RegistryError(f"operator {checker['operator_id']} holds a solving role in workflow "
+                                f"{wf.workflow_id}: its checkers may not attest it (ADR 0007 §7.4 item 3)")
+        outcomes = body["outcomes"]
+        if not isinstance(outcomes, dict) or sorted(outcomes) != sorted(cr["attest_roles"]):
+            raise RegistryError(f"an attestation gives the outcomes of exactly {sorted(cr['attest_roles'])}")
+        for role, o in outcomes.items():
+            if not isinstance(o, dict) or set(o) != {"complete", "detail", "method", "outcome"} \
+                    or o["outcome"] not in OUTCOMES or not isinstance(o["complete"], bool) \
+                    or not all(isinstance(o[k], str) and len(o[k]) <= MAX_ATTESTED_TEXT for k in ("method", "detail")):
+                raise RegistryError(f"the {role} outcome is a check result: outcome (one of {OUTCOMES}), method, "
+                                    f"detail (at most {MAX_ATTESTED_TEXT} characters each) and complete")
+        height = self._exec_height()
+
+        def commit() -> None:
+            cr["attestations"].append({"checker_id": body["checker_id"], "operator_id": checker["operator_id"],
+                                       "outcomes": outcomes, "height": height})
+            self._attested.add(wf.workflow_id)
+
+        return commit
+
+    def _validate_missed_synthesis(self, payload: dict[str, Any]):
+        """``missedSynthesis`` (§11.5.2 item 4): past the synthesis deadline with no synthesis. The
+        workflow's status comes from the settled outcomes with no review; the review's calibration
+        is not recorded."""
+        wf = self._checked_workflow(payload, {"network_id", "workflow_id"}, "missedSynthesis")
+        cr, height = wf.checks, self._exec_height()
+        if cr["outcomes_settled_at"] is None:
+            raise RegistryError(f"the outcomes of workflow {wf.workflow_id} are not settled")
+        if wf.syntheses or cr["missed_synthesis"] is not None:
+            raise RegistryError(f"workflow {wf.workflow_id} already has its synthesis, or its synthesis recorded missed")
+        if height < cr["synthesis_deadline"]:
+            raise RegistryError(f"the synthesis deadline of workflow {wf.workflow_id} has not passed "
+                                f"({cr['synthesis_deadline']}; ADR 0007 §11.5.2 item 4)")
+        status = self._status_without_review(wf)
+
+        def commit() -> None:
+            cr["missed_synthesis"] = {"height": height, **status}
+            op = self._requester_operator(wf)
+            self.state.missed_syntheses[op] = self.state.missed_syntheses.get(op, 0) + 1
+            self._ending.setdefault(wf.workflow_id, False)
+
+        return commit
+
+    def _status_without_review(self, wf: WorkflowState) -> dict[str, Any]:
+        """The status the synthesis rules give from the settled outcomes and the published answers,
+        with no review: a policy that requires a review accepts nothing (§11.5.2 item 4). A role
+        whose answer was missed has no answer and no outcome."""
+        from .workflow import synthesis_from_contents
+
+        cr = wf.checks
+        task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
+        checks = self.settled_checks(wf)
+        contents: dict[str, dict[str, Any]] = {"review": {"verdict": "none", "concerns": []}}
+        for role in records.SOLVING_ROLES:
+            contents[role] = self._answer_content(cr["answers"][role]["text"]) or {} if role in cr["answers"] else {}
+            checks.setdefault(role, CheckResult("skipped", "withheld_answer",
+                                                "the answer was not on the ledger by its deadline"))
+        record = synthesis_from_contents(self, wf, task, contents, checks["hypothesis"], checks["derivation"],
+                                         validate=False)
+        acc = record["acceptance"]
+        return {"status": record["status"], "accepted_answer": record["accepted_answer"],
+                "accepted_from": record["accepted_from"], "route": acc["route"], "reason": acc["reason"]}
 
     def _validate_calibration_commit(self, payload: dict[str, Any]):
         body = payload.get("body")
@@ -1687,10 +1985,9 @@ class StateMachine:
         The payload carries the content of every input. Each must be the content its node signed
         (its checkpoint's content hash), and the record must be exactly what synthesis computes from
         them: answers, agreement, the effective review verdict, the third solver's answer and
-        agreement, the status and the acceptance decision. Only the objective check outcomes are
-        taken from the record: running a check needs the reference answer or hidden tests, and a
-        named checker environment. They can be reproduced by anyone who has the tasks
-        (:func:`dgi.workflow.reproduce_checks`).
+        agreement, the status and the acceptance decision. The objective check outcomes are derived
+        from the answers where the task has no check, and are otherwise the outcomes the state
+        machine settled after the reveal (ADR 0007 §11.5.2): the record must use them as settled.
         """
         from .workflow import (
             synthesis_from_contents,  # synthesis is deterministic code, not a model call
@@ -1715,9 +2012,9 @@ class StateMachine:
                 # out here, not taken from the record (ADR 0006 §7).
                 checks = self._derived_checks(task, parsed)
             else:
-                checks = {c["subject"]: CheckResult(outcome=c["outcome"], method=c["method"],
-                                                    detail=c.get("detail", ""), complete=bool(c.get("complete", False)))
-                          for c in record["objective_checks"]}
+                # A real check: the outcomes the state machine settled, never the record's (ADR 0007
+                # §7.1 item 4, §11.5.2 item 4). This closes ADR 0006 §3's forged outcome.
+                checks = self.settled_checks(wf)
             expected = synthesis_from_contents(self, wf, task, parsed, checks["hypothesis"], checks["derivation"])
         except (KeyError, TypeError, ValueError) as e:
             raise RegistryError(f"synthesis cannot be recomputed from its inputs: {e}") from e
@@ -1865,9 +2162,17 @@ class StateMachine:
         wf = self.workflow(str(payload["workflow_id"]))
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
-        if wf.checks is not None and wf.checks["missed_reveal"]:
+        cr = wf.checks
+        if cr is not None and cr["missed_reveal"]:
             raise RegistryError(f"workflow {wf.workflow_id} missed its reveal and ended with no status "
                                 "(ADR 0007 §11.4 item 1)")
+        if cr is not None and cr["outcomes_settled_at"] is None:
+            raise RegistryError(f"the outcomes of workflow {wf.workflow_id} are not settled: a synthesis is accepted "
+                                "only after they are (ADR 0007 §7.1 item 4)")
+        if cr is not None and cr["missed_synthesis"] is not None:
+            raise RegistryError(f"workflow {wf.workflow_id} missed its synthesis (ADR 0007 §11.5.2 item 4)")
+        if cr is not None and not wf.syntheses and self._exec_height() >= cr["synthesis_deadline"]:
+            raise RegistryError(f"the synthesis deadline of workflow {wf.workflow_id} was {cr['synthesis_deadline']}")
         try:
             schemas.validate("verification_record", payload["record"])
         except schemas.SchemaError as e:
@@ -1913,11 +2218,49 @@ class StateMachine:
             wf.syntheses.append(payload)
             if first:  # the workflow ends, at the end of the block (Amendment 4, §15.2 item 1)
                 self._ending.setdefault(wf.workflow_id, False)
-            if first:  # a repeat submission (other environment, or a fault) is recorded but not counted twice
+            if first and cr is not None:  # the solvers were counted at settlement (§11.5.2 item 3)
+                records.apply_review(self.state.records, task_kind=wf.requirements["task_kind"],
+                                     reviewer=holders["review"], record=payload["record"])
+            elif first:  # a repeat submission (other environment, or a fault) is recorded but not counted twice
                 records.apply_synthesis(self.state.records, task_kind=wf.requirements["task_kind"],
                                         holders=holders, record=payload["record"])
 
         return commit
+
+
+def settlement_report(state: RegistryState, workflow_ids: Any = None) -> dict[str, Any]:
+    """What a report over workflows with a real check states (ADR 0007 §11.5.2 item 5): it counts
+    every revealed workflow, not only the synthesized ones, and states separately the missed
+    reveals and missed syntheses. Outcomes are counted by how they settled, and the identity tests
+    give the sum of their error bounds, log2 of sum eps_i (§11.5.1 item 8), None if there are none.
+    A report, read from committed state outside consensus: it may use floating point."""
+    import math
+
+    chosen = [wf for wid, wf in sorted(state.workflows.items())
+              if wf.checks is not None and (workflow_ids is None or wid in workflow_ids)]
+    outcomes = {"recomputed_exact": 0, "recomputed_identity_test": 0, "attested": 0}
+    epsilons = []
+    for wf in chosen:
+        for o in wf.checks["outcomes"].values():
+            if o["settled_by"] == "attested":
+                outcomes["attested"] += 1
+            elif o["method"] == bounded.IDENTITY_TEST:
+                outcomes["recomputed_identity_test"] += 1
+                epsilons.append(bounded.log2_epsilon(o["degree_bound"], o["points"]))
+            else:
+                outcomes["recomputed_exact"] += 1
+    top = max(epsilons, default=None)
+    return {
+        "workflows": len(chosen),
+        "revealed": sum(1 for wf in chosen if wf.checks["revealed"] is not None),
+        "settled": sum(1 for wf in chosen if wf.checks["outcomes_settled_at"] is not None),
+        "synthesized": sum(1 for wf in chosen if wf.checks["revealed"] is not None and wf.syntheses),
+        "missed_reveals": sum(1 for wf in chosen if wf.checks["missed_reveal"]),
+        "missed_syntheses": sum(1 for wf in chosen if wf.checks["missed_synthesis"] is not None),
+        "outcomes": outcomes,
+        "identity_tests": len(epsilons),
+        "sum_epsilon_log2": None if top is None else top + math.log2(sum(2 ** (e - top) for e in epsilons)),
+    }
 
 
 _SEALED_TASK_KEYS = {"task_id", "kind", "prompt", "answer_format", "verifier", "reference"}
@@ -1929,7 +2272,7 @@ def _check_requirements(req: Any) -> None:
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
                "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "pair_rescue", "acceptance",
-               "deadline", "liveness", "answer_deadline", "reveal_deadline"}
+               "deadline", "liveness", "answer_deadline", "reveal_deadline", "synthesis_deadline", "attestations"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -1948,11 +2291,15 @@ def _check_requirements(req: Any) -> None:
                               or not selection.MIN_DEADLINE <= req["deadline"] <= GRANT_TTL):
         raise RegistryError(f"requirements.deadline must be an integer from {selection.MIN_DEADLINE} to {GRANT_TTL} "
                             "ledger heights (ADR 0007 §10.6.3 item 9)")
-    for name in ("answer_deadline", "reveal_deadline"):  # ADR 0007 §11.4, §11.5.2: left out at the default
+    for name in ("answer_deadline", "reveal_deadline", "synthesis_deadline"):  # ADR 0007 §11.4, §11.5.2
         if name in req and (not isinstance(req[name], int) or isinstance(req[name], bool)
                             or not selection.MIN_DEADLINE <= req[name] <= GRANT_TTL):
             raise RegistryError(f"requirements.{name} must be an integer from {selection.MIN_DEADLINE} to "
                                 f"{GRANT_TTL} ledger heights (ADR 0007 §11.5.2 item 1)")
+    n = req.get("attestations")
+    if "attestations" in req and (not isinstance(n, int) or isinstance(n, bool) or not MIN_ATTESTATIONS < n <= 16):
+        raise RegistryError(f"requirements.attestations must be an integer above {MIN_ATTESTATIONS}, at most 16, and "
+                            "is left out at the default (ADR 0007 §7.4 item 2)")
     lv = req.get("liveness")
     if lv is not None and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in lv.values())
@@ -2161,6 +2508,21 @@ class LocalRegistry:
 
     def record_missed_reveal(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("missedReveal", payload)
+
+    def register_checker(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerChecker", payload)
+
+    def attest_checks(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("attestChecks", payload)
+
+    def record_missed_synthesis(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("missedSynthesis", payload)
+
+    def settled_checks(self, wf: WorkflowState) -> dict[str, CheckResult]:
+        return self.machine.settled_checks(wf)
+
+    def settlement_of(self, wf: WorkflowState) -> dict[str, dict[str, Any]]:
+        return self.machine.settlement_of(wf)
 
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded

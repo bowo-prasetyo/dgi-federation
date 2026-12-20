@@ -60,3 +60,14 @@ type = "mock"
 error_rate = 350
 correlation = 800
 seed = "c"
+
+# Checkers (ADR 0007 §7.4, Amendment 8): they attest the checks the state machine does not settle
+# itself, by running today's check on the revealed answers. Two operators that run no nodes, so
+# neither ever holds a solving role in a workflow (§7.4 item 3). The runner attests as them.
+[[checkers]]
+checker_id = "checker-1"
+operator_id = "checker-operator-1"
+
+[[checkers]]
+checker_id = "checker-2"
+operator_id = "checker-operator-2"

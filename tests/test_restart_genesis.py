@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -16,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
+from dgi import environment
 from dgi.cometbft.app import GenesisMismatch, load_genesis
 from dgi.cometbft.recovery import (
     PACKAGE,
@@ -105,3 +109,22 @@ def test_a_package_is_installed_only_for_its_configuration(tmp_path):
         load_package(home, other)
     with pytest.raises(ReportsError):  # two thirds of the power is not more than two thirds
         package(restart, [make_recovery_vote(k, restart, ext) for k in KEYS[:2]])
+
+
+def test_a_validator_with_another_hash_seed_refuses_to_start(tmp_path):
+    """ADR 0007 §11.7 item 7 (§24.1 item 9): the application refuses to start in an environment other
+    than the one its genesis names."""
+    genesis = tmp_path / "genesis.json"
+    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": environment.pinned()}}}))
+    code = "import sys; from pathlib import Path; from dgi.cometbft.app import check_environment; " \
+           "check_environment(Path(sys.argv[1]))"
+    run = lambda seed: subprocess.run([sys.executable, "-c", code, str(genesis)], capture_output=True, text=True, check=False,
+                                      env={**os.environ, "PYTHONHASHSEED": seed})
+    assert run("0").returncode == 0
+    refused = run("1")
+    assert refused.returncode != 0 and "GenesisMismatch" in refused.stderr and "pythonhashseed" in refused.stderr
+    other = {**environment.pinned(), "sympy": "0.0.1"}
+    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": other}}}))
+    assert "sympy" in run("0").stderr
+    genesis.write_text(json.dumps({"app_state": {"dgi": {}}}))
+    assert run("0").returncode != 0  # a genesis that names no environment

@@ -33,6 +33,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import environment
 from ..consensus import ConsensusParams
 
 BINARY_ENV = "DGI_COMETBFT_BIN"
@@ -108,6 +109,8 @@ class LocalNet:
     # binary with a Byzantine behaviour (ADR 0007 §20).
     node_binary: dict[int, str] = field(default_factory=dict)
     node_env: dict[int, dict[str, str]] = field(default_factory=dict)
+    # Environment variables for a validator's application process, over PYTHONHASHSEED=0 (a test).
+    app_env: dict[int, dict[str, str]] = field(default_factory=dict)
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
@@ -122,7 +125,7 @@ class LocalNet:
         genesis["consensus_params"]["abci"]["vote_extensions_enable_height"] = "1" if self.params.vote_extensions \
             else "0"
         genesis["consensus_params"]["block"]["max_bytes"] = str(self.params.max_block_bytes + CMT_BLOCK_OVERHEAD)
-        genesis["app_state"] = {"dgi": {"params": asdict(self.params)}}
+        genesis["app_state"] = {"dgi": {"params": asdict(self.params), "environment": environment.pinned()}}
         for v, power in zip(genesis["validators"], self.powers or [1] * self.n):
             v["power"] = str(power)
         peers = ",".join(f"{self._node_id(node)}@127.0.0.1:{node.p2p}" for node in self.nodes)
@@ -166,7 +169,8 @@ class LocalNet:
         for i in indices or range(self.n):
             node = self.nodes[i]
             node.app_home.mkdir(parents=True, exist_ok=True)
-            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONHASHSEED": environment.HASH_SEED,
+                   **self.app_env.get(i, {})}
             with (node.home / "app.out").open("ab") as out:
                 node.app = subprocess.Popen(
                     [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),

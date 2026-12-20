@@ -59,6 +59,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from .. import environment
 from ..consensus import (
     ConsensusParams,
     Genesis,
@@ -93,13 +94,26 @@ class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
+GENESIS_FIELDS = {"environment", "params", "recoveries"}
+
+
+def check_environment(path: Path) -> None:
+    """Refuse to start unless this process runs in the environment the genesis names: Python, sympy,
+    mpmath and ``PYTHONHASHSEED=0`` (ADR 0007 §11.5 item 3)."""
+    named = ((json.loads(path.read_text()).get("app_state") or {}).get("dgi") or {}).get("environment")
+    try:
+        environment.check(named)
+    except environment.EnvironmentMismatch as e:
+        raise GenesisMismatch(str(e)) from e
+
+
 def load_genesis(path: Path) -> Genesis:
     """The application's genesis from CometBFT's ``genesis.json`` (§17.2 item 4)."""
     doc = json.loads(path.read_text())
     app_state = doc.get("app_state") or {}
     dgi = app_state.get("dgi") or {}
-    if set(dgi) - {"params", "recoveries"}:
-        raise GenesisMismatch(f"unknown fields in app_state.dgi: {sorted(set(dgi) - {'params', 'recoveries'})}")
+    if set(dgi) - GENESIS_FIELDS:
+        raise GenesisMismatch(f"unknown fields in app_state.dgi: {sorted(set(dgi) - GENESIS_FIELDS)}")
     known = {f.name for f in fields(ConsensusParams)}
     raw = dgi.get("params", {})
     unknown = set(raw) - known
@@ -475,6 +489,7 @@ def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
 
 def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path) -> None:
     genesis = load_genesis(cmt_genesis)
+    check_environment(cmt_genesis)
     check_node_config(cmt_config, genesis.params)
     app = AbciApplication(home, genesis)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -502,5 +517,5 @@ if __name__ == "__main__":
     main()
 
 
-__all__ = ["AbciApplication", "GenesisMismatch", "check_node_config", "load_genesis", "main", "parse_duration",
+__all__ = ["AbciApplication", "GenesisMismatch", "check_environment", "check_node_config", "load_genesis", "main", "parse_duration",
            "serve"]

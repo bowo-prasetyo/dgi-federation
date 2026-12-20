@@ -106,15 +106,37 @@ def contribution_updates(check: dict[str, Any], had_error: bool) -> list[str]:
 
 def apply_synthesis(records: dict[str, Any], *, task_kind: str, holders: dict[str, str],
                     record: dict[str, Any]) -> None:
-    """Count one workflow's outcome. ``holders`` maps role -> node_id."""
+    """Count one workflow's outcome. ``holders`` maps role -> node_id. For a workflow with a real
+    check the solvers are counted at settlement instead (:func:`apply_settlement`), and the
+    synthesis counts only the review (:func:`apply_review`)."""
     checks = {c["subject"]: c for c in record["objective_checks"]}
     errors = {lim.split(" provider error")[0] for lim in record["limitations"] if " provider error: " in lim}
-    _bump(records.setdefault("review", {}), (holders["review"], task_kind), REVIEW_FIELDS,
+    apply_review(records, task_kind=task_kind, reviewer=holders["review"], record=record)
+    apply_settlement(records, task_kind=task_kind, holders=holders, checks=checks, errors=errors)
+
+
+def apply_review(records: dict[str, Any], *, task_kind: str, reviewer: str, record: dict[str, Any]) -> None:
+    """Count one review, and its calibration if the hypothesis's outcome settles correctness."""
+    checks = {c["subject"]: c for c in record["objective_checks"]}
+    _bump(records.setdefault("review", {}), (reviewer, task_kind), REVIEW_FIELDS,
           review_updates(checks["hypothesis"], record["review"]["verdict"]))
-    for role in ("hypothesis", "derivation"):
-        _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS,
-              contribution_updates(checks[role], role in errors))
-    _apply_pair(records, task_kind, holders, definitive(checks["hypothesis"]), definitive(checks["derivation"]))
+
+
+def apply_settlement(records: dict[str, Any], *, task_kind: str, holders: dict[str, str],
+                     checks: dict[str, dict[str, Any]], errors: set[str]) -> None:
+    """Count the solvers of one workflow from their check outcomes (ADR 0007 §11.5.2 item 3): each
+    contribution, and the pair if both answers got a definitive result. ``checks`` maps solving
+    role -> check result; a role without one (its answer was missed) is not counted. ``errors``:
+    the roles whose answer carries a provider error."""
+    # The review table is made first, as when the synthesis counted everything, so records keep
+    # the order of their tables (and reports their bytes) now that solvers count before reviews.
+    records.setdefault("review", {})
+    for role in SOLVING_ROLES:
+        if role in checks:
+            _bump(records.setdefault("contribution", {}), (holders[role], role, task_kind), CONTRIBUTION_FIELDS,
+                  contribution_updates(checks[role], role in errors))
+    if all(role in checks for role in SOLVING_ROLES):
+        _apply_pair(records, task_kind, holders, definitive(checks["hypothesis"]), definitive(checks["derivation"]))
 
 
 # Added to a node's contribution record for its kind of task only once a sealed answer

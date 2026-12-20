@@ -1,0 +1,443 @@
+"""Commit and reveal, part 2: settlement (ADR 0007 §7.3, §7.4, §11.5.2 items 2 to 5, Amendment 8).
+
+The rest of §9 item 5, and §11.7 items 7 to 9 that run in the state machine: checks recomputed at
+the end of the reveal's block, attested checks settled by checkers of different operators,
+records updating at settlement, the synthesis held to the settled outcomes, and
+``missedSynthesis``. The bounded comparison and the identity test as code are tested in
+``tests/test_bounded.py``.
+
+Each workflow runs on the single-validator orderer in clock mode, one operation per block. The
+tasks are built here, with mock fixtures that make every node give the answer a test needs.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dgi import acceptance, selection
+from dgi.config import build_federation, load_config
+from dgi.keys import KeyPair
+from dgi.orderer import encode_operation
+from dgi.registry import (
+    RegistryError,
+    build_attestation,
+    build_checker_registration,
+    build_missed_synthesis,
+    build_workflow_registration,
+    check_result_dict,
+    checks_commitment,
+    checks_of,
+    settlement_report,
+)
+from dgi.tasks import Task
+from dgi.verification import check
+from dgi.workflow import (
+    build_synthesis,
+    compute_synthesis,
+    input_contents,
+    synthesis_from_contents,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+SALT = "a5" * 16
+
+
+@pytest.fixture(scope="module")
+def cfg():
+    return load_config(ROOT / "configs" / "pool-mock.toml")
+
+
+def number_task(task_id="num-1", *, answer="5", reference="5"):
+    """A comparison check without variables: the state machine settles it ``exact``."""
+    return Task(task_id=task_id, kind="math", prompt="2 + 3", answer_format="a number",
+                verifier={"type": "sympy_equivalent", "expression": reference},
+                mock={"correct": answer, "distractors": []})
+
+
+def expression_task(task_id="expr-1", *, answer="x**2 + 2*x + 1"):
+    """A comparison check with variables: no identity test under the stand-in beacon (§11.5.1 item
+    9), so it is attested."""
+    return Task(task_id=task_id, kind="math", prompt="expand", answer_format="an expression",
+                verifier={"type": "sympy_equivalent", "expression": "(x + 1)**2"},
+                mock={"correct": answer, "distractors": []})
+
+
+def condition_task(task_id="cond-1", *, answer="12"):
+    """A partial check (minimality is not checked), settled ``exact``."""
+    return Task(task_id=task_id, kind="math", prompt="smallest n > 10 divisible by 4", answer_format="an integer",
+                verifier={"type": "integer_condition", "conditions": ["n**2 - 16*n + 48"], "variable": "n"},
+                mock={"correct": answer, "distractors": []})
+
+
+def code_task(task_id="code-x"):
+    """An executed check: attested (with code execution off its outcome is ``skipped``)."""
+    return Task(task_id=task_id, kind="code", prompt="def f(): return 1", answer_format="code",
+                verifier={"type": "pytest", "tests": "def test_v():\n    pass\n", "module": "solution",
+                          "hidden_tests": "from solution import f\n\ndef test_f():\n    assert f() == 1\n"},
+                mock={"correct": "def f():\n    return 1\n", "distractors": []})
+
+
+class Flow:
+    """One workflow with a real check, driven step by step. The runner's own checkers attest
+    unless ``attest=False``."""
+
+    def __init__(self, cfg, task, *, attest=True, policy=None, **requirements):
+        self.task = task
+        self.fed = build_federation(cfg, [task], clock=True)
+        self.reg = self.fed.registry
+        self.net = self.reg.network_id
+        self.checkers = list(self.fed.workflow.checkers)
+        if not attest:
+            self.fed.workflow.checkers = []
+        req = self.fed.workflow.selection.requirements(task.kind)
+        if policy is not None:
+            req["acceptance"] = acceptance.named(policy)
+        self.req = {**req, **requirements}
+        self.wid = f"wf-{task.task_id}"
+        self.reg.register_workflow(build_workflow_registration(
+            self.net, workflow_id=self.wid, workflow_type="x", task_id=task.task_id,
+            task_hash="sha256:" + "0" * 64, requirements=self.req,
+            comparison={k: v for k, v in task.verifier.items() if k in ("type", "variable", "answer_type", "choices")},
+            seed_delay=1, requester_id=self.fed.requester.requester_id, requester_key=self.fed.requester.key,
+            checks_commitment=checks_commitment(self.net, self.wid, task.task_id, checks_of(task),
+                                                self.fed.workflow._salt(self.wid))))
+        while self.reg.seed_for(self.wid) is None:
+            self.reg.append_beacon(self.net)
+        self.reg.record_role_assignment(self.reg.prepare_role_assignment(self.wid))
+        self.arts = {}
+
+    @property
+    def wf(self):
+        return self.reg.workflow(self.wid)
+
+    @property
+    def cr(self):
+        return self.wf.checks
+
+    def contribute(self):
+        w = self.fed.workflow
+        for role, art_type in (("hypothesis", "hypothesis"), ("derivation", "independent_derivation")):
+            self.arts[role] = w._contribute(self.wid, role, "solve", {
+                "task_id": self.task.task_id, "sequence": selection.ROLES.index(role) + 1, "artifact_type": art_type})
+        hyp = self.arts["hypothesis"]
+        self.arts["review"] = w._contribute(self.wid, "review", "review", {
+            "task_id": self.task.task_id, "sequence": 3, "artifact": hyp[0].to_dict(), "parent": hyp[1]})
+        return self
+
+    def reveal(self):
+        """Publish the answers, reveal, and (with ``attest``) attest as the runner's checkers."""
+        self.fed.workflow._reveal(self.task, self.wid)
+        return self
+
+    @property
+    def inputs(self):
+        return {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in self.arts.items()}
+
+    def record(self):
+        return compute_synthesis(self.reg, self.fed.store, self.task, self.wid, self.inputs, allow_code_execution=False)
+
+    def submit(self, record=None):
+        record = self.record() if record is None else record
+        return self.reg.submit_synthesis(build_synthesis(self.net, self.wid, self.inputs, record,
+                                                         self.fed.workflow.checker_environment,
+                                                         input_contents(self.fed.store, self.inputs)))
+
+    def outcomes(self):
+        """What today's check gives each answer, as an attestation carries it."""
+        return {role: check_result_dict(check(self.task, json.loads(self.cr["answers"][role]["text"])["answer"],
+                                              allow_code_execution=False))
+                for role in self.cr["attest_roles"]}
+
+    def attest(self, checker_id, key, outcomes=None):
+        return self.reg.attest_checks(build_attestation(self.net, workflow_id=self.wid, checker_id=checker_id,
+                                                        checker_key=key, outcomes=outcomes or self.outcomes()))
+
+    def add_checker(self, checker_id, operator_id, operator_key=None):
+        key = KeyPair.generate()
+        operator_key = operator_key or KeyPair.generate()
+        self.reg.register_checker(build_checker_registration(
+            self.net, checker_id=checker_id, checker_key=key, operator_id=operator_id, operator_key=operator_key,
+            environment=self.fed.workflow.checker_environment))
+        return key
+
+    def contribution(self, role):
+        node = self.cr["answer_roles"][role]["node_id"]
+        return self.reg.state.records["contribution"][node][role][self.task.kind]
+
+    def until(self, height):
+        if self.reg.height + 1 < height:
+            self.reg.advance(height - 1 - self.reg.height)
+        assert self.reg.height + 1 == height
+
+
+# -- recomputed outcomes ------------------------------------------------------------------
+
+def test_a_recomputed_check_settles_at_the_end_of_the_reveal_block_and_records_update_there(cfg):
+    flow = Flow(cfg, number_task()).contribute()
+    flow.reveal()
+    h_rev = flow.cr["revealed"]["height"]
+    assert flow.reg.height == h_rev  # nothing to attest: no further block
+    assert flow.cr["attest_roles"] == []
+    assert flow.cr["outcomes_settled_at"] == h_rev
+    for role in ("hypothesis", "derivation"):
+        out = flow.cr["outcomes"][role]
+        assert out["settled_by"] == "recomputed" and out["method"] == "exact" and out["settled_at"] == h_rev
+        assert out["result"] == check_result_dict(check(flow.task, "5", allow_code_execution=False))
+        assert flow.contribution(role)["passed_complete_check"] == 1  # before any synthesis
+    assert not flow.wf.syntheses
+    reviewer = flow.wf.holder("review")["node_id"]
+    assert reviewer not in flow.reg.state.records.get("review", {})  # the review counts at the synthesis
+    flow.submit()
+    record = flow.wf.syntheses[0]["record"]
+    assert record["outcomes"]["hypothesis"] == {"settled_by": "recomputed", "method": "exact", "settled_at": h_rev,
+                                                "revealed_at": h_rev}
+    assert flow.reg.state.records["review"][reviewer]["math"]["reviews"] == 1
+    assert flow.contribution("hypothesis")["contributions"] == 1  # not counted twice
+
+
+def test_a_synthesis_built_on_a_forged_outcome_is_refused(cfg):
+    """§9 item 5: the record is recomputed from the settled outcomes, so a forged one is refused,
+    even when every other field is consistent with it. Before ADR 0007 the registry took the
+    outcomes from the record (ADR 0006 §3) and accepted it."""
+    flow = Flow(cfg, number_task(answer="4")).contribute().reveal()  # a wrong answer: failed, exact
+    assert flow.cr["outcomes"]["hypothesis"]["result"]["outcome"] == "failed"
+    content = {role: json.loads(t) for role, t in input_contents(flow.fed.store, flow.inputs).items()}
+    forged = check(flow.task, "5", allow_code_execution=False)  # a pass, as if the answer were right
+    record = synthesis_from_contents(flow.reg, flow.wf, flow.task, content, forged, forged)
+    assert record["status"] == "reproduced"
+    with pytest.raises(RegistryError, match="does not follow"):
+        flow.submit(record)
+    flow.submit()  # the honest record, from the settled outcomes
+    assert flow.wf.syntheses[0]["record"]["status"] == "refuted"
+
+
+def test_a_synthesis_before_settlement_is_refused(cfg):
+    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    assert flow.cr["attest_roles"] == ["derivation", "hypothesis"]
+    content = {role: json.loads(t) for role, t in input_contents(flow.fed.store, flow.inputs).items()}
+    found = check(flow.task, content["hypothesis"]["answer"], allow_code_execution=False)
+    record = synthesis_from_contents(flow.reg, flow.wf, flow.task, content, found, found)
+    with pytest.raises(RegistryError, match="not settled"):
+        flow.submit(record)
+
+
+# -- attested outcomes (§7.4, §11.6 item 8, §11.7 item 9) ----------------------------------
+
+def test_an_attested_check_settles_with_two_operators_and_not_one_or_one_operator_twice(cfg):
+    """§9 item 5: an executed check with one attestation, or with two from the same operator, is
+    not settled, and its synthesis is refused."""
+    flow = Flow(cfg, code_task(), attest=False).contribute().reveal()
+    assert flow.cr["attest_roles"] == ["derivation", "hypothesis"]
+    (c1, k1), (c2, k2) = flow.checkers
+    operator_1 = flow.reg.state.checkers[c1]["operator_id"]
+    expected = flow.outcomes()
+    with pytest.raises(RegistryError, match="not registered"):
+        flow.attest("checker-unknown", KeyPair.generate())
+    flow.attest(c1, k1)
+    assert flow.cr["outcomes_settled_at"] is None
+    with pytest.raises(RegistryError, match="duplicate"):
+        flow.attest(c1, k1)  # the same attestation again is the same operation (§3.4)
+    with pytest.raises(RegistryError, match="already attested"):
+        flow.attest(c1, k1, {role: {**o, "detail": "changed"} for role, o in expected.items()})
+    # A second checker of the same operator: still one operator.
+    from dgi.config import _key
+    same_op = flow.add_checker("checker-1b", operator_1, _key(cfg, None, f"operator-{operator_1}"))
+    flow.attest("checker-1b", same_op)
+    assert flow.cr["outcomes_settled_at"] is None
+    content = {role: json.loads(t) for role, t in input_contents(flow.fed.store, flow.inputs).items()}
+    found = check(flow.task, content["hypothesis"]["answer"], allow_code_execution=False)
+    with pytest.raises(RegistryError, match="not settled"):
+        flow.submit(synthesis_from_contents(flow.reg, flow.wf, flow.task, content, found, found))
+    flow.attest(c2, k2)  # a second operator: settled in this block
+    assert flow.cr["outcomes_settled_at"] == flow.reg.height
+    assert flow.cr["outcomes"]["hypothesis"] == {"result": expected["hypothesis"], "settled_by": "attested",
+                                                 "settled_at": flow.reg.height, "attestations": 2, "differing": 0}
+    assert flow.contribution("hypothesis")["contributions"] == 1  # records update at settlement
+    late = flow.add_checker("checker-late", "checker-operator-late")
+    with pytest.raises(RegistryError, match="already settled"):
+        flow.attest("checker-late", late)
+    flow.submit()
+    assert flow.wf.syntheses[0]["record"]["outcomes"]["hypothesis"]["settled_by"] == "attested"
+
+
+def test_checkers_who_disagree(cfg):
+    """§11.7 item 9: two agreeing attestations from different operators and one differing settle
+    the outcome, and the record keeps the differing one; ``high_stakes`` does not accept it. One
+    attestation against one is not settled."""
+    for policy in (None, "high_stakes"):
+        flow = Flow(cfg, expression_task(), attest=False, policy=policy).contribute().reveal()
+        (c1, k1), (c2, k2) = flow.checkers
+        k3 = flow.add_checker("checker-3", "checker-operator-3")
+        right = flow.outcomes()
+        wrong = {role: {**o, "outcome": "failed", "detail": "a checker that disagrees"} for role, o in right.items()}
+        flow.attest("checker-3", k3, wrong)
+        flow.attest(c1, k1, right)
+        assert flow.cr["outcomes_settled_at"] is None  # one against one
+        flow.attest(c2, k2, right)
+        assert flow.cr["outcomes_settled_at"] == flow.reg.height
+        hyp = flow.cr["outcomes"]["hypothesis"]
+        assert (hyp["result"], hyp["attestations"], hyp["differing"]) == (right["hypothesis"], 2, 1)
+        assert len(flow.cr["attestations"]) == 3  # the differing one is kept
+        record = flow.record()
+        assert record["outcomes"]["hypothesis"]["differing"] == 1
+        assert record["status"] in ("reproduced", "supported")
+        if policy == "high_stakes":
+            assert not record["acceptance"]["accepted"]
+            assert "attested differently" in record["acceptance"]["reason"]
+        else:
+            assert record["acceptance"]["accepted"]
+        flow.submit(record)
+
+
+def test_a_checker_of_an_operator_holding_a_solving_role_may_not_attest(cfg):
+    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    node = flow.reg.state.nodes[flow.cr["answer_roles"]["hypothesis"]["node_id"]]
+    from dgi.config import _key
+    key = flow.add_checker("checker-solver", node.operator_id, _key(cfg, None, f"operator-{node.operator_id}"))
+    with pytest.raises(RegistryError, match="holds a solving role"):
+        flow.attest("checker-solver", key)
+
+
+def test_an_attestation_gives_exactly_the_roles_left_to_attestation(cfg):
+    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    (c1, k1), _ = flow.checkers
+    outcomes = flow.outcomes()
+    with pytest.raises(RegistryError, match="exactly"):
+        flow.attest(c1, k1, {"hypothesis": outcomes["hypothesis"]})
+    with pytest.raises(RegistryError, match="check result"):
+        flow.attest(c1, k1, {**outcomes, "hypothesis": {**outcomes["hypothesis"], "outcome": "maybe"}})
+    with pytest.raises(RegistryError, match="checker signature"):
+        flow.reg.attest_checks({**build_attestation(flow.net, workflow_id=flow.wid, checker_id=c1,
+                                                    checker_key=KeyPair.generate(), outcomes=outcomes)})
+
+
+def test_a_checker_registration_binds_a_new_operator_and_refuses_a_wrong_key(cfg):
+    flow = Flow(cfg, number_task())
+    assert flow.reg.state.checkers["checker-1"]["operator_id"] == "checker-operator-1"
+    assert "checker-operator-1" in flow.reg.state.operators
+    with pytest.raises(RegistryError, match="bound to a different key"):
+        flow.add_checker("checker-x", "checker-operator-1", KeyPair.generate())
+    with pytest.raises(RegistryError, match="new identifier"):
+        flow.add_checker("checker-1", "checker-operator-9")
+    payload = build_checker_registration(flow.net, checker_id="checker-y", checker_key=KeyPair.generate(),
+                                         operator_id="checker-operator-y", operator_key=KeyPair.generate(),
+                                         environment={"software_hash": "x"})
+    with pytest.raises(RegistryError, match="environment"):
+        flow.reg.register_checker(payload)
+
+
+# -- the synthesis deadline and missedSynthesis (§11.5.2 item 4) --------------------------
+
+def test_missed_synthesis_before_the_deadline_is_refused_and_after_it_gives_the_status_without_review(cfg):
+    for policy, accepted in (("reviewed", False), (None, True)):
+        flow = Flow(cfg, condition_task(), policy=policy, synthesis_deadline=4).contribute().reveal()
+        deadline = flow.cr["synthesis_deadline"]
+        assert deadline == flow.cr["outcomes_settled_at"] + 4
+        flow.until(deadline - 1)
+        with pytest.raises(RegistryError, match="has not passed"):
+            flow.reg.record_missed_synthesis(build_missed_synthesis(flow.net, workflow_id=flow.wid))
+        flow.until(deadline)
+        record = flow.record()
+        with pytest.raises(RegistryError, match="synthesis deadline"):
+            flow.submit(record)  # at the deadline: too late
+        reviewer = flow.wf.holder("review")["node_id"]
+        flow.reg.record_missed_synthesis(build_missed_synthesis(flow.net, workflow_id=flow.wid))
+        missed = flow.cr["missed_synthesis"]
+        assert missed["status"] in ("supported", "reproduced") and missed["route"] == "partial_check"
+        assert (missed["accepted_from"] == "hypothesis") is accepted  # partial check: "reviewed" needs a review
+        operator = flow.reg.state.requester_operators[flow.fed.requester.requester_id]
+        assert flow.reg.state.missed_syntheses[operator] == 1
+        assert reviewer not in flow.reg.state.records.get("review", {})  # no calibration recorded
+        assert flow.contribution("hypothesis")["passed_partial_check"] == 1  # the solvers were counted
+        with pytest.raises(RegistryError, match="missed its synthesis"):
+            flow.submit(record)
+
+
+def test_selective_synthesis_leaves_the_solvers_records_as_they_are(cfg):
+    """§11.7 item 7: a requester that submits a synthesis only when the settled outcome suits it
+    leaves the solvers' records exactly as when it submits every one. Under the rule before
+    Revision 4 records updated only from a synthesis, and this would fail."""
+    tasks = [number_task("sel-1", answer="5"), number_task("sel-2", answer="4"), condition_task("sel-3"),
+             condition_task("sel-4", answer="13"), number_task("sel-5", answer="7", reference="7")]
+
+    def solver_records(selective):
+        fed = build_federation(cfg, tasks, clock=True)
+        for task in tasks:
+            fed.workflow.run(task) if not selective else _run_without_synthesis_when_failed(fed, task)
+        r = fed.registry.state.records
+        return {k: r.get(k) for k in ("contribution", "pairing", "co_failure")}
+
+    assert solver_records(True) == solver_records(False)
+
+
+def _run_without_synthesis_when_failed(fed, task):
+    """The runner's steps, but the synthesis is submitted only if the hypothesis passed."""
+    w = fed.workflow
+    original = fed.registry.submit_synthesis
+
+    def selective(payload):
+        if payload["record"]["objective_checks"][0]["outcome"] == "passed":
+            return original(payload)
+        return None
+
+    fed.registry.submit_synthesis = selective
+    try:
+        w.run(task)
+    finally:
+        fed.registry.submit_synthesis = original
+
+
+# -- reports count by reveal (§11.5.2 item 5) ----------------------------------------------
+
+def test_a_report_counts_every_revealed_workflow(cfg):
+    tasks = [number_task("rep-1"), expression_task("rep-2"), number_task("rep-3", answer="4")]
+    fed = build_federation(cfg, tasks, clock=True)
+    for task in tasks:
+        fed.workflow.run(task)
+    wf = next(w for w in fed.registry.state.workflows.values() if w.body["task_id"] == "rep-3")
+    report = settlement_report(fed.registry.state)
+    assert report["revealed"] == 3 and report["synthesized"] == 3
+    assert report["outcomes"] == {"recomputed_exact": 4, "recomputed_identity_test": 0, "attested": 2}
+    assert report["identity_tests"] == 0 and report["sum_epsilon_log2"] is None
+    assert report["missed_reveals"] == 0 and report["missed_syntheses"] == 0
+    assert wf.checks["outcomes"]["hypothesis"]["result"]["outcome"] == "failed"
+
+
+def test_agreeing_operators_must_outnumber_those_behind_another_outcome(cfg):
+    """§7.4 item 2: two operators against two is not settled; a third operator on one side settles it."""
+    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    (c1, k1), (c2, k2) = flow.checkers
+    right = flow.outcomes()
+    wrong = {role: {**o, "outcome": "failed"} for role, o in right.items()}
+    k3, k4 = (flow.add_checker(f"checker-{i}", f"checker-operator-{i}") for i in (3, 4))
+    # All four in one block (the single-validator orderer may hold several operations in one block
+    # for these tests, §11.7): one at a time, the first side to reach two would settle.
+    orderer = flow.reg.orderer
+    for checker_id, key, outcomes in ((c1, k1, right), ("checker-3", k3, wrong), (c2, k2, right),
+                                      ("checker-4", k4, wrong)):
+        payload = build_attestation(flow.net, workflow_id=flow.wid, checker_id=checker_id, checker_key=key,
+                                    outcomes=outcomes)
+        assert orderer.submit(encode_operation(flow.net, "attestChecks", payload)).applied
+    _, results = orderer.make_block()
+    assert len(results) == 4 and all(r.applied for r in results)
+    assert len(flow.cr["attestations"]) == 4
+    assert flow.cr["outcomes_settled_at"] is None  # two against two
+    flow.attest("checker-5", flow.add_checker("checker-5", "checker-operator-5"), right)
+    assert flow.cr["outcomes_settled_at"] == flow.reg.height
+    assert flow.cr["outcomes"]["hypothesis"]["attestations"] == 3
+    assert flow.cr["outcomes"]["hypothesis"]["differing"] == 2
+
+
+def test_a_settled_outcome_is_in_the_app_hash(cfg):
+    """§11.5.2 item 2, §11.7 item 8: a settled outcome is state, in the app hash whether or not a
+    synthesis is ever submitted. Two copies that differ only in it hash differently."""
+    from dgi.orderer import StateHasher
+
+    flow = Flow(cfg, number_task()).contribute().reveal()
+    machine = flow.reg.machine
+    before = StateHasher.full(machine)
+    flow.cr["outcomes"]["hypothesis"]["result"]["outcome"] = "failed"
+    assert StateHasher.full(machine) != before
