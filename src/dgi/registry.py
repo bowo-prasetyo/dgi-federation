@@ -522,9 +522,13 @@ class StateMachine:
     state and assume the next block.
     """
 
-    def __init__(self, network_id: str, params: ConsensusParams | None = None) -> None:
+    def __init__(self, network_id: str, params: ConsensusParams | None = None,
+                 checker_operators: tuple[tuple[str, str], ...] = ()) -> None:
         self.network_id = network_id
         self.params = params or ConsensusParams()
+        # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
+        # may attest. Empty: the open mode, in which any operator may (Amendment 8).
+        self.checker_operators: dict[str, str] = dict(checker_operators)
         self.state = RegistryState()
         self.entries: list[dict[str, Any]] = []  # the applied operations, as the Phase 1 log (§3.5)
         self._block: BlockContext | None = None
@@ -1157,6 +1161,9 @@ class StateMachine:
         known_operator_key = self.state.operators.get(operator_id)
         if known_operator_key is not None and known_operator_key != body["operator_public_key"]:
             raise RegistryError(f"operator {operator_id} is bound to a different key")
+        if operator_id in self.checker_operators:
+            raise RegistryError(f"operator {operator_id} is a checker operator of the genesis: it runs no nodes "
+                                "(Amendment 10 item 4)")
         if not verify(body["operator_public_key"], self.network_id, "registerNode", body, payload["operator_signature"]):
             raise RegistryError("invalid operator signature")
         if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
@@ -1650,6 +1657,10 @@ class StateMachine:
             raise RegistryError("operator_id is not a valid identifier")
         if self.state.operators.get(op, okey) != okey:
             raise RegistryError(f"operator {op} is bound to a different key")
+        if self.checker_operators and op not in self.checker_operators:
+            raise RegistryError(f"operator {op} is not a checker operator of the genesis (Amendment 10)")
+        if self.checker_operators and self.checker_operators[op] != okey:
+            raise RegistryError(f"operator {op} is listed in the genesis with a different key (Amendment 10)")
         env = body["environment"]
         if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
             raise RegistryError("a checker names its environment (software_hash, dependencies)")
@@ -2418,7 +2429,7 @@ class LocalRegistry:
     """
 
     def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
-                 orderer: Any = None) -> None:
+                 orderer: Any = None, genesis: Any = None) -> None:
         """``orderer``: another ordering layer with the single-validator orderer's interface
         (``app``, ``execute``, ``advance``), such as validators on CometBFT
         (:class:`dgi.cometbft.orderer.NetworkOrderer`). By default, the single-validator orderer."""
@@ -2427,7 +2438,8 @@ class LocalRegistry:
         self.network_id = network_id
         self.path = path
         self.clock = clock
-        self.orderer = orderer if orderer is not None else SingleValidatorOrderer(network_id, path, clock=clock)
+        self.orderer = orderer if orderer is not None else SingleValidatorOrderer(network_id, path, clock=clock,
+                                                                                  genesis=genesis)
         self.machine: StateMachine = self.orderer.app.machine
         # Where heights pass by themselves, a full payload prepared for the next block can land
         # later and no longer match: the requests are sent instead (§11.2; ADR 0007 §19).
@@ -2594,7 +2606,7 @@ class LocalRegistry:
         """Re-validate the Phase 1 log from genesis. Raises RegistryError on any defect."""
         from .orderer import blocks_from_log, decode_operation
 
-        replica = StateMachine(self.network_id)
+        replica = StateMachine(self.network_id, self.machine.params, tuple(self.machine.checker_operators.items()))
         for height, txs in enumerate(blocks_from_log(self.network_id, self.entries), start=1):
             if not txs:
                 continue

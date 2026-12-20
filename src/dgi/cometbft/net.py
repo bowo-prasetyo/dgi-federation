@@ -105,6 +105,8 @@ class LocalNet:
     params: ConsensusParams = field(default_factory=lambda: ConsensusParams(vote_extensions=True,
                                                                             block_interval_ms=300))
     nodes: list[Node] = field(default_factory=list)
+    # The genesis's checker operators, (operator_id, public key) (Amendment 10); none: the open mode.
+    checker_operators: tuple[tuple[str, str], ...] = ()
     # A validator run from another CometBFT binary, with environment variables of its own: a test
     # binary with a Byzantine behaviour (ADR 0007 §20).
     node_binary: dict[int, str] = field(default_factory=dict)
@@ -126,6 +128,9 @@ class LocalNet:
             else "0"
         genesis["consensus_params"]["block"]["max_bytes"] = str(self.params.max_block_bytes + CMT_BLOCK_OVERHEAD)
         genesis["app_state"] = {"dgi": {"params": asdict(self.params), "environment": environment.pinned()}}
+        if self.checker_operators:
+            genesis["app_state"]["dgi"]["checker_operators"] = [
+                {"operator_id": o, "public_key": k} for o, k in self.checker_operators]
         for v, power in zip(genesis["validators"], self.powers or [1] * self.n):
             v["power"] = str(power)
         peers = ",".join(f"{self._node_id(node)}@127.0.0.1:{node.p2p}" for node in self.nodes)

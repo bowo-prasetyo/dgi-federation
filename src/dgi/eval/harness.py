@@ -452,6 +452,8 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True,
                    "workflows_recorded": in_ledger, "checks_reproduced": checks,
                    # How each checked workflow's outcomes settled (ADR 0007 §9 item 7, §11.5.2 item 5).
-                   "settlement": settlement_report(fed.registry.state)},
+                   # The checker operators the genesis lists, none in the open mode (Amendment 10).
+                   "settlement": {**settlement_report(fed.registry.state),
+                                  "checker_operators": sorted(fed.registry.machine.checker_operators)}},
         "tasks": rows,
     }

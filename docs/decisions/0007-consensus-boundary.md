@@ -1,11 +1,12 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (proposed, with its build). Amendment 8 (§23), registering checkers, is proposed with build step 3, part 2, settlement, recorded in §24. Part 3, §9 item 7, is recorded in §25 (proposed, with its build). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (proposed, with its build). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (proposed, with its build). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written. Part 3, §9 item 7, is recorded in §25 (proposed, with its build). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build. Amendment 10 (§27), checker operators named in the genesis, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §27, Amendment 10: checker operators named in the genesis (proposed 2026-12-20, with its build). It answers §23.4 and changes §7.4 item 1 and `registerChecker` (§23.2) and `registerNode`;
   - §26, Amendment 9: a settlement queue and a cap on comparisons per block (proposed 2026-12-20, with its build). It changes §11.5.2 item 2 and answers §24.3;
-  - §23, Amendment 8: registering checkers (proposed 2026-12-20, with its build, §24). It adds `registerChecker`, which §7.4 item 1 assumes, and names a checker's environment at registration;
+  - §23, Amendment 8: registering checkers (accepted 2026-12-20, built with it, §24). It adds `registerChecker`, which §7.4 item 1 assumes, and names a checker's environment at registration;
   - §21, Amendment 7: the CometBFT side of recovery (accepted 2026-12-19, built with it). It answers §16.4 and adds §21.2 items 3 and 5 to the procedure of §16.2;
   - §18, Amendment 6: the block interval is a consensus parameter (accepted 2026-12-18, built with it). It adds `block_interval_ms` to §10.6.3 and changes §17.1 item 7;
   - §16, Amendment 5: recovery when no validator holds the last extended commit (accepted 2026-12-18, built with it). It changes §10.6.6 (Details) and §10.6.7 item 4. Its Revision 1 (§16.7, accepted 2026-12-18, built with it): no recovery while the extended commit can be produced; it changes §16.2 items 3 and 7 and adds to §10.6.7 item 3;
@@ -216,7 +217,7 @@ Two conditions, because the comparison now runs inside consensus:
 
 Executed checks run code: hidden tests in a sandbox. They do not run in the state machine: their results depend on the environment and on timeouts, so validators could disagree.
 
-1. After the reveal the hidden tests are public. Any registered **checker** may run them and sign `attestChecks`: the outcomes and the named checker environment. (Amendment 8, §23, proposed: a checker is registered with `registerChecker`, which names its environment once, and `attestChecks` names the checker.)
+1. After the reveal the hidden tests are public. Any registered **checker** may run them and sign `attestChecks`: the outcomes and the named checker environment. (Amendment 8, §23, accepted: a checker is registered with `registerChecker`, which names its environment once, and `attestChecks` names the checker.) (Amendment 10, §27, proposed: when the genesis lists checker operators, only their checkers may register.)
 2. A synthesis on an executed check needs attestations from at least two checkers, from different operators, that agree, and that outnumber the attestations of any other outcome; a differing attestation is kept in the record. Otherwise the check is not settled. The numbers go in the workflow's requirements; these are the defaults. (Revised by Amendment 2, §11.6 item 8. The first version made any differing attestation leave the check `inconclusive`, which one checker could cause.)
 3. A checker's operator may not hold a solving role in the same workflow.
 4. The record's outcomes are `attested`. Anyone can reproduce them (ADR 0006 §2 item 5), now from the ledger alone, since the tests are in it.
@@ -1495,7 +1496,7 @@ Settlement, checkers, the bounded comparison, the identity test, records updatin
 
 ## 23. Amendment 8: registering checkers
 
-- **Status:** **Proposed** (2026-12-20), with its build (§24), for review. It adds the operation §7.4 item 1 assumes ("any registered checker") and nothing registers. The owner decided on 2026-12-20 that it mirrors `registerRequester` (§22.1 item 1). It differs from that in one point, item 23.2.2, which is the owner's to settle.
+- **Status:** **Accepted** (2026-12-20), by the owner, as written, with item 23.2.2: `registerChecker` binds a new operator's key, as `registerNode` does. Proposed 2026-12-20, with its build (§24). It adds the operation §7.4 item 1 assumes ("any registered checker") and nothing registers. The owner decided on 2026-12-20 that it mirrors `registerRequester` (§22.1 item 1), apart from item 23.2.2. What it does not settle, operators' independence (§23.4), is left to a later amendment.
 
 ### 23.1 Context
 
@@ -1516,7 +1517,7 @@ Settlement, checkers, the bounded comparison, the identity test, records updatin
 
 ### 23.4 What it does not settle
 
-**Operators are not attested independent** (§8, START_HERE §3 item 8). Anyone can register two operators, by `registerNode` as by `registerChecker`, and two checkers under them settle an attested outcome. An attested outcome is therefore as sound as the assumption that its operators are independent. That is the same assumption the draws already make for solving roles, and Amendment 8 neither weakens nor strengthens it. Under the current rule, a party that wants to forge an executed check's outcome needs two operators that agree and that outnumber every other outcome's operators (§7.4 item 2). `high_stakes` refuses an outcome with any differing attestation (§11.6 item 8), so for that policy one honest checker that attests is enough to block a forgery from settling as accepted.
+**Operators are not attested independent** (§8, START_HERE §3 item 8). (Amendment 10, §27, proposed: a genesis may name the operators whose checkers may attest; then this holds only in the open mode, with no list.) Anyone can register two operators, by `registerNode` as by `registerChecker`, and two checkers under them settle an attested outcome. An attested outcome is therefore as sound as the assumption that its operators are independent. That is the same assumption the draws already make for solving roles, and Amendment 8 neither weakens nor strengthens it. Under the current rule, a party that wants to forge an executed check's outcome needs two operators that agree and that outnumber every other outcome's operators (§7.4 item 2). `high_stakes` refuses an outcome with any differing attestation (§11.6 item 8), so for that policy one honest checker that attests is enough to block a forgery from settling as accepted.
 
 ## 24. Build record: step 3, part 2 (commit and reveal: settlement)
 
@@ -1710,5 +1711,59 @@ So §11.5.2 item 2's "at the end of the first block in which r\* is final" becom
 | K at the worst measured time is within a tenth of the block interval (256 × 0.38 ms = 97 ms); a block whose queue holds more than K comparisons built to run to the step limit runs exactly K of them | `::test_the_worst_block_under_the_cap_stays_within_its_budget` | passes. The block took about 42 ms on the build machine; the test allows a quarter of the interval, for slower machines |
 | The settlement tests with `DGI_CHECK_APP_HASH=1` (the incremental app hash agrees with the full one after every block) | `tests/test_settlement.py` | passes |
 | The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,096 tests |
-| CI's mock runs, unchanged: the evaluation and the experiment on both orderers, against `main` | the CometBFT job's last step, and the same runs on `main` and on this branch | passes. The experiment is identical to `main`'s, byte for byte, and so are the evaluation's results and heights. The evaluation differs only in the runtime provenance id, which hashes the source, and the ledger's head hash, which covers the new state field |
+| CI's mock runs, unchanged: the evaluation and the experiment on both orderers, against `main` | the CometBFT job's last step, and the same runs on `main` and on this branch | passes. The experiment is identical to `main`'s, byte for byte, and so are the evaluation's results and heights. The evaluation differs only in the runtime provenance id, which hashes the source, and the ledger's head hash. (The head hash chains the operations, and the registrations carry the source's hash, so any change of source changes it. §27.6 corrects this row, which said the new state field caused it.) |
 | §9 item 7's replays reveal one workflow per block, at most two comparisons, so they never reach the cap and are unchanged | argued from the runner, which reveals one workflow at a time and waits for each; the mock runs above confirm it | not run again |
+
+## 27. Amendment 10: checker operators named in the genesis
+
+- **Status:** **Proposed** (2026-12-20), with its build, for review. It answers what Amendment 8 left open (§23.4), as the owner decided on 2026-12-20, when Amendment 8 was accepted as written.
+
+### 27.1 Context
+
+An attested outcome settles when at least two operators attest it and they outnumber the operators behind any other outcome (§7.4 item 2). Under Amendment 8 anyone can create operators, by `registerNode` or `registerChecker`. So one party with two operators settles a forged outcome of an executed check unless an honest checker attests otherwise; under `high_stakes`, one differing attestation blocks it (§11.6 item 8). The soundness of an attested outcome rests on operators being independent, and nothing on the ledger supports that assumption.
+
+### 27.2 Decision
+
+1. **The genesis may list the checker operators:** `checker_operators`, a list of operator ids, each with its public key. It is part of the genesis and of its hash, like the consensus parameters (§10.6.3 item 6). In CometBFT's `genesis.json` it is `app_state.dgi.checker_operators`, a list of `{operator_id, public_key}`.
+2. **With a list, only listed operators register checkers.** `registerChecker` is refused for an operator the genesis does not list, and for a listed operator whose key in the registration is not the one the genesis gives. The genesis pins each key, so no one can bind a listed operator's id first. Amendment 8's rule still holds: the registration binds the listed operator's key (§23.2 item 2).
+3. **The list changes only with a new genesis.** No operation changes the consensus parameters yet, and none changes the list; Phase 2 keeps it fixed, like the parameters.
+4. **A list names at least two operators, each once,** since two operators' attestations are the least that settles an outcome (§7.4 item 2). **A listed operator runs no nodes.** The genesis has no nodes to check against, so `registerNode` refuses an operator the genesis lists. This also keeps a node registration from binding a listed operator's id to another key.
+5. **With no list, the network runs in the open mode,** which is Amendment 8 alone. A genesis without the field reads as the open mode, and its hash is unchanged: the field is written only when the list is not empty. The evaluation report states which mode the run used and names the listed operators, so an outcome attested in the open mode is visibly weaker.
+6. **Everything else is unchanged.** §7.4 items 2 and 3 apply to the listed operators' checkers, and `high_stakes` still refuses an outcome with a differing attestation.
+
+### 27.3 What it settles and what it does not
+
+It replaces "anyone can make two operators" with "the genesis names who may attest". Independence becomes a stated choice, visible to everyone, which the validators accept when they run the genesis. It does not prove that the listed operators are independent: whoever writes the genesis vouches for that. Nor does it penalize a false attestation. A stake or bond, forfeited on proof of a false attestation, would do both. It needs economics, and a way to prove an attestation false, that Phase 2 does not have, and it is left to a later amendment.
+
+### 27.4 Considered and not chosen
+
+- **The validators as the checkers.** It ties two roles together, and a validator need not run the environment the checks need.
+- **A bond now** (§27.3).
+- **The open mode as the default for configs.** Every config lists the operators of its checkers, so the runs of CI and of §9 use the list.
+
+### 27.5 What is built
+
+1. **`Genesis.checker_operators`** (`src/dgi/consensus.py`), checked when the genesis is made (item 27.2.4), and in `to_dict`, and so in `genesis_hash`, only when not empty.
+2. **The state machine** (`src/dgi/registry.py`) takes the list from the genesis, as it takes the parameters. `registerChecker` and `registerNode` apply items 27.2.2 and 27.2.4. `verify_log` replays the ledger with the same list.
+3. **CometBFT:** `load_genesis` reads `app_state.dgi.checker_operators` and refuses a malformed list; `LocalNet` writes it. A restart configuration keeps it, so its hash, and recovery certificates, cover it.
+4. **The federation's genesis.** `build_federation` lists the operators of the config's checkers, with their keys, on either orderer; `checker_operators=()` gives the open mode. The tests of Amendment 8 that register checkers of new operators run in the open mode.
+5. **The report.** The evaluation report's `ledger.settlement` names the listed operators (`checker_operators`, empty in the open mode), and the markdown report says who may attest.
+
+### 27.6 Checks
+
+| Check | Test or run | Result |
+|---|---|---|
+| By default the genesis lists the config's checker operators, with their keys; `()` gives the open mode | `tests/test_checker_operators.py::test_by_default_the_genesis_lists_the_configs_checker_operators` | passes |
+| An operator the genesis does not list cannot register a checker, so two listed operators settle; in the open mode, the same party's two new operators settle a forged outcome alone | `::test_two_listed_operators_settle_and_an_unlisted_party_cannot_register_to_tip_the_outcome` | passes |
+| A listed operator registers only under the key the genesis gives it, and a wrong key binds nothing | `::test_a_listed_operator_registers_only_under_the_key_the_genesis_gives_it` | passes |
+| `registerNode` refuses a listed operator; the open mode accepts it | `::test_a_listed_operator_runs_no_nodes` | passes |
+| The genesis refuses a list of fewer than two operators, one named twice, or one without an id or a key | `::test_the_genesis_refuses_a_list_of_fewer_than_two_operators_or_one_named_twice` | passes |
+| The list is in the genesis hash, and a genesis in the open mode keeps its old hash | `::test_the_list_is_in_the_genesis_hash_and_the_open_mode_keeps_the_old_hash` | passes |
+| `verify_log` replays the ledger with the list | `::test_a_replay_of_the_log_keeps_the_genesis_list` | passes |
+| The runner's checkers belong to the listed operators and settle as before | `::test_the_runners_checkers_are_the_listed_operators_and_settle_as_before` | passes |
+| `genesis.json`: the list is read, is in the hash, and is kept by a restart configuration; a malformed list is refused | `tests/test_restart_genesis.py::test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart`, `::test_a_malformed_list_of_checker_operators_is_refused` (CometBFT job) | passes |
+| The open mode is Amendment 8: its tests, run in it, pass unchanged | `tests/test_settlement.py` (the tests with `checker_operators=OPEN`) | passes |
+| The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,112 tests |
+| CI's mock runs against `main` | the same runs on `main` (`8fac6c1`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs in the runtime provenance id and the ledger's head hash, both of which hash the source (the head hash chains the operations, and the registrations carry the source's hash), and in the new `checker_operators` line of `ledger.settlement` |
+| CI's mock runs on four validators, whose `genesis.json` carries the list, give the same reports as the single-validator orderer | the CometBFT job's last step | passes. Both reports name the two listed operators |
+| A correction to §26.7: the head hash differed there because the source changed, not because of the new state field | — | corrected in §26.7 |

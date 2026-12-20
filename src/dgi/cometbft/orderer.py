@@ -489,7 +489,8 @@ atexit.register(_at_exit)
 
 
 def start_network_orderer(network_id: str, view_path: Path | None = None, *, clock: bool = False,
-                          validators: int = 4) -> NetworkOrderer:
+                          validators: int = 4,
+                          checker_operators: tuple[tuple[str, str], ...] = ()) -> NetworkOrderer:
     """Start ``validators`` local CometBFT validators for one federation and return their orderer.
 
     One network runs at a time: starting one first stops the last, after checking that its
@@ -506,7 +507,8 @@ def start_network_orderer(network_id: str, view_path: Path | None = None, *, clo
         Path(base).mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="dgi-cometbft-", dir=base or None))
     params = ConsensusParams(vote_extensions=True, block_interval_ms=interval)
-    net = LocalNet(directory / "net", network_id, n=validators, params=params).init()
+    net = LocalNet(directory / "net", network_id, n=validators, params=params,
+                   checker_operators=checker_operators).init()
     try:
         net.start()
         net.wait_ready()
