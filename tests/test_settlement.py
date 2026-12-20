@@ -87,13 +87,19 @@ def code_task(task_id="code-x"):
                 mock={"correct": "def f():\n    return 1\n", "distractors": []})
 
 
+# The open mode of the genesis (Amendment 10): any operator may register checkers, as under
+# Amendment 8 alone. The tests that register checkers of new operators run in it.
+OPEN = ()
+
+
 class Flow:
     """One workflow with a real check, driven step by step. The runner's own checkers attest
-    unless ``attest=False``."""
+    unless ``attest=False``. By default the genesis lists the config's checker operators, as every
+    config does (Amendment 10); ``checker_operators=OPEN`` runs in the open mode."""
 
-    def __init__(self, cfg, task, *, attest=True, policy=None, fed=None, **requirements):
+    def __init__(self, cfg, task, *, attest=True, policy=None, fed=None, checker_operators=None, **requirements):
         self.task = task
-        self.fed = fed or build_federation(cfg, [task], clock=True)
+        self.fed = fed or build_federation(cfg, [task], clock=True, checker_operators=checker_operators)
         self.reg = self.fed.registry
         self.net = self.reg.network_id
         self.checkers = list(self.fed.workflow.checkers)
@@ -249,7 +255,7 @@ def test_a_synthesis_before_settlement_is_refused(cfg):
 def test_an_attested_check_settles_with_two_operators_and_not_one_or_one_operator_twice(cfg):
     """§9 item 5: an executed check with one attestation, or with two from the same operator, is
     not settled, and its synthesis is refused."""
-    flow = Flow(cfg, code_task(), attest=False).contribute().reveal()
+    flow = Flow(cfg, code_task(), attest=False, checker_operators=OPEN).contribute().reveal()
     assert flow.cr["attest_roles"] == ["derivation", "hypothesis"]
     (c1, k1), (c2, k2) = flow.checkers
     operator_1 = flow.reg.state.checkers[c1]["operator_id"]
@@ -288,7 +294,7 @@ def test_checkers_who_disagree(cfg):
     the outcome, and the record keeps the differing one; ``high_stakes`` does not accept it. One
     attestation against one is not settled."""
     for policy in (None, "high_stakes"):
-        flow = Flow(cfg, expression_task(), attest=False, policy=policy).contribute().reveal()
+        flow = Flow(cfg, expression_task(), attest=False, policy=policy, checker_operators=OPEN).contribute().reveal()
         (c1, k1), (c2, k2) = flow.checkers
         k3 = flow.add_checker("checker-3", "checker-operator-3")
         right = flow.outcomes()
@@ -313,7 +319,7 @@ def test_checkers_who_disagree(cfg):
 
 
 def test_a_checker_of_an_operator_holding_a_solving_role_may_not_attest(cfg):
-    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    flow = Flow(cfg, expression_task(), attest=False, checker_operators=OPEN).contribute().reveal()
     node = flow.reg.state.nodes[flow.cr["answer_roles"]["hypothesis"]["node_id"]]
     from dgi.config import _key
     key = flow.add_checker("checker-solver", node.operator_id, _key(cfg, None, f"operator-{node.operator_id}"))
@@ -335,7 +341,7 @@ def test_an_attestation_gives_exactly_the_roles_left_to_attestation(cfg):
 
 
 def test_a_checker_registration_binds_a_new_operator_and_refuses_a_wrong_key(cfg):
-    flow = Flow(cfg, number_task())
+    flow = Flow(cfg, number_task(), checker_operators=OPEN)
     assert flow.reg.state.checkers["checker-1"]["operator_id"] == "checker-operator-1"
     assert "checker-operator-1" in flow.reg.state.operators
     with pytest.raises(RegistryError, match="bound to a different key"):
@@ -446,7 +452,7 @@ def test_checks_run_again_are_compared_with_the_settled_outcomes_too(cfg):
 
 def test_agreeing_operators_must_outnumber_those_behind_another_outcome(cfg):
     """§7.4 item 2: two operators against two is not settled; a third operator on one side settles it."""
-    flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
+    flow = Flow(cfg, expression_task(), attest=False, checker_operators=OPEN).contribute().reveal()
     (c1, k1), (c2, k2) = flow.checkers
     right = flow.outcomes()
     wrong = {role: {**o, "outcome": "failed"} for role, o in right.items()}

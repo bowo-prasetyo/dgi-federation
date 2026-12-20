@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import ArtifactStore
+from .consensus import Genesis
 from .keys import KeyPair
 from .node import FederationNode, LogicalClock
 from .provenance import (SYNTHETIC_DATA_VALUES, ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions,
@@ -278,7 +279,8 @@ def checker_environment(cfg: FederationConfig) -> dict[str, Any]:
 def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Path | None = None,
                      providers: dict[str, ModelProvider] | None = None,
                      accept_provenance_change: bool = False, run_label: str = "",
-                     clock: bool = False) -> Federation:
+                     clock: bool = False,
+                     checker_operators: tuple[tuple[str, str], ...] | None = None) -> Federation:
     """Assemble the federation.
 
     A node whose provenance (declared or derived) differs from its registered
@@ -292,24 +294,10 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
     validators started for this federation (ADR 0007 §19; :mod:`dgi.cometbft.orderer`) in place
     of the single-validator orderer. It needs the extra ``cometbft`` and ``DGI_COMETBFT_BIN``,
     and keeps nothing between runs, so it takes no ``state_dir``.
+
+    ``checker_operators``: the genesis's list of checker operators (Amendment 10). By default, the
+    operators of the config's checkers, with their keys; ``()`` for the open mode (Amendment 8).
     """
-    orderer = None
-    kind = os.environ.get("DGI_ORDERER", "single")
-    if kind == "cometbft":
-        if state_dir is not None:
-            raise ValueError("DGI_ORDERER=cometbft keeps no ledger between runs: give no state directory")
-        from .cometbft.orderer import start_network_orderer
-        orderer = start_network_orderer(cfg.network_id, clock=clock)
-    elif kind != "single":
-        raise ValueError(f"DGI_ORDERER must be single or cometbft, not {kind!r}")
-    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock,
-                             orderer=orderer)
-    store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
-    bus = LocalBus(registry)
-    clock = LogicalClock()
-    task_map = {t.task_id: t for t in tasks}
-    nodes: dict[str, FederationNode] = {}
-    built: dict[str, ModelProvider] = {}
     keys: dict[str, KeyPair] = {}  # one key per name, so an operator running several nodes keeps one key
 
     def key(name: str) -> KeyPair:
@@ -317,6 +305,26 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
             keys[name] = _key(cfg, state_dir, name)
         return keys[name]
 
+    if checker_operators is None:
+        checker_operators = tuple((op, key(f"operator-{op}").public)
+                                  for op in sorted({op for _, op in cfg.checkers}))
+    orderer = None
+    kind = os.environ.get("DGI_ORDERER", "single")
+    if kind == "cometbft":
+        if state_dir is not None:
+            raise ValueError("DGI_ORDERER=cometbft keeps no ledger between runs: give no state directory")
+        from .cometbft.orderer import start_network_orderer
+        orderer = start_network_orderer(cfg.network_id, clock=clock, checker_operators=checker_operators)
+    elif kind != "single":
+        raise ValueError(f"DGI_ORDERER must be single or cometbft, not {kind!r}")
+    registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock,
+                             orderer=orderer, genesis=Genesis(cfg.network_id, checker_operators=checker_operators))
+    store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
+    bus = LocalBus(registry)
+    clock = LogicalClock()
+    task_map = {t.task_id: t for t in tasks}
+    nodes: dict[str, FederationNode] = {}
+    built: dict[str, ModelProvider] = {}
     for nc in cfg.nodes:
         provider = (providers or {}).get(nc.spec.node_id) or \
             build_provider(nc.spec.model.model_id, nc.spec.model.family, nc.provider)

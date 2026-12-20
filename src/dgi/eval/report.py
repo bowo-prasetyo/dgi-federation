@@ -217,5 +217,11 @@ def to_markdown(report: dict[str, Any]) -> str:
         for kind, c in st["outcomes_by_comparison"].items():
             lines.append(f"  - `{kind}`: recomputed `exact` {c['recomputed_exact']}, `identity_test` "
                          f"{c['recomputed_identity_test']}, attested {c['attested']}")
+        if "checker_operators" in st:
+            listed = st["checker_operators"]
+            lines.append("- Who may attest (ADR 0007 Amendment 10): "
+                         + (f"the checkers of the operators the genesis lists, {', '.join(listed)}" if listed
+                            else "any operator's checkers (the open mode: an attested outcome rests on the "
+                                 "assumption that its operators are independent)"))
     lines.append("")
     return "\n".join(lines)

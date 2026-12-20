@@ -161,12 +161,29 @@ class Recovery:
                 raise GenesisError(f"a recovery's {name} is a sha256 hash") from e
 
 
+def check_checker_operators(listed: tuple[tuple[str, str], ...]) -> None:
+    """Amendment 10 item 4: a list of checker operators names each once, with a key, and names at
+    least two, as two operators' attestations are the least that settles an outcome (§7.4 item 2)."""
+    if not listed:
+        return
+    if any(not (isinstance(o, str) and o and isinstance(k, str) and k) for o, k in listed):
+        raise GenesisError("a checker operator is an operator id and a public key")
+    ids = [o for o, _ in listed]
+    if len(set(ids)) != len(ids):
+        raise GenesisError("a checker operator appears twice")
+    if len(ids) < 2:
+        raise GenesisError("a list of checker operators names at least two (ADR 0007 §7.4 item 2)")
+
+
 @dataclass(frozen=True)
 class Genesis:
     chain_id: str
     validators: tuple[Validator, ...] = ()
     params: ConsensusParams = field(default_factory=ConsensusParams)
     recoveries: tuple[Recovery, ...] = ()  # in a restart configuration, every recovery so far (Amendment 5)
+    # The operators whose checkers may attest, each (operator_id, public key) (Amendment 10). Empty:
+    # any operator may register checkers (Amendment 8, the open mode).
+    checker_operators: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.params.vote_extensions and not self.validators:
@@ -183,6 +200,7 @@ class Genesis:
         if any(not isinstance(v.power, int) or isinstance(v.power, bool) or v.power < 1 for v in self.validators):
             raise GenesisError("voting power must be a positive integer")
         check_params(self.params, len(self.validators))
+        check_checker_operators(self.checker_operators)
 
     @property
     def total_power(self) -> int:
@@ -205,7 +223,10 @@ class Genesis:
         return {"chain_id": self.chain_id,
                 "validators": [{"public_key": v.public_key.hex(), "power": v.power} for v in self.validators],
                 "params": asdict(self.params),
-                "recoveries": [asdict(r) for r in self.recoveries]}
+                "recoveries": [asdict(r) for r in self.recoveries],
+                # Named only when listed, so a genesis in the open mode keeps its hash (Amendment 10).
+                **({"checker_operators": [{"operator_id": o, "public_key": k} for o, k in self.checker_operators]}
+                   if self.checker_operators else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:

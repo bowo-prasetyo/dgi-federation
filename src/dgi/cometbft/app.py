@@ -94,7 +94,7 @@ class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
-GENESIS_FIELDS = {"environment", "params", "recoveries"}
+GENESIS_FIELDS = {"checker_operators", "environment", "params", "recoveries"}
 
 
 def check_environment(path: Path) -> None:
@@ -130,7 +130,12 @@ def load_genesis(path: Path) -> Genesis:
             raise GenesisMismatch(f"validator key type {v['pub_key']['type']}: only Ed25519 keys are supported")
         validators.append(Validator(base64.b64decode(v["pub_key"]["value"]), int(v["power"])))
     recoveries = tuple(Recovery(**r) for r in dgi.get("recoveries", []))
-    genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries)
+    listed = dgi.get("checker_operators", [])
+    if not isinstance(listed, list) or any(not isinstance(c, dict) or set(c) != {"operator_id", "public_key"}
+                                           for c in listed):
+        raise GenesisMismatch("checker_operators is a list of {operator_id, public_key} (Amendment 10)")
+    genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries,
+                      tuple((c["operator_id"], c["public_key"]) for c in listed))
     # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery

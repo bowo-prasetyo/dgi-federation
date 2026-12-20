@@ -366,7 +366,7 @@ class Application:
         if self.genesis.chain_id != network_id:
             raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
         self.params = self.genesis.params
-        self.machine = StateMachine(network_id, self.params)
+        self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators)
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -839,8 +839,9 @@ class SingleValidatorOrderer:
 
     def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
                  fault: Callable[[str], None] | None = None, max_mempool_txs: int = MAX_MEMPOOL_TXS,
-                 max_mempool_bytes: int = MAX_MEMPOOL_BYTES) -> None:
+                 max_mempool_bytes: int = MAX_MEMPOOL_BYTES, genesis: Genesis | None = None) -> None:
         self.network_id, self.path, self.clock, self.fault = network_id, path, clock, fault
+        self.genesis = genesis
         self.max_mempool_txs, self.max_mempool_bytes = max_mempool_txs, max_mempool_bytes
         # One lock for the mempool and the chain: submit, block making and start-up hold it
         # throughout. It is always taken before the application's lock, which never takes it.
@@ -856,7 +857,8 @@ class SingleValidatorOrderer:
             blocks_path = path.with_name(path.stem + ".blocks.sqlite")
         legacy = path is not None and path.exists() and not blocks_path.exists() and not engine_path.exists()
         self.engine = BlockStore(engine_path, network_id, "engine")
-        self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault)
+        self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault,
+                               genesis=self.genesis)
         self.pool = Mempool(self.max_mempool_txs, self.max_mempool_bytes)
         self.app.init_chain(network_id)
         if legacy:

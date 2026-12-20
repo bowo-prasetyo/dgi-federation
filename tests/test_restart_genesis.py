@@ -29,6 +29,7 @@ from dgi.cometbft.recovery import (
 )
 from dgi.consensus import (
     ConsensusParams,
+    GenesisError,
     ReportsError,
     encode_extension,
     genesis_hash,
@@ -128,3 +129,33 @@ def test_a_validator_with_another_hash_seed_refuses_to_start(tmp_path):
     assert "sympy" in run("0").stderr
     genesis.write_text(json.dumps({"app_state": {"dgi": {}}}))
     assert run("0").returncode != 0  # a genesis that names no environment
+
+
+OPERATORS = [{"operator_id": "checker-operator-1", "public_key": "ed25519:a"},
+             {"operator_id": "checker-operator-2", "public_key": "ed25519:b"}]
+
+
+def test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart(tmp_path):
+    """Amendment 10 item 1: ``app_state.dgi.checker_operators`` names the operators whose checkers
+    may attest. It is in the genesis hash, and a restart configuration keeps it."""
+    doc = _doc()
+    doc["app_state"]["dgi"]["checker_operators"] = OPERATORS
+    genesis = _load(tmp_path, doc)
+    assert genesis.checker_operators == (("checker-operator-1", "ed25519:a"), ("checker-operator-2", "ed25519:b"))
+    assert genesis_hash(genesis) != genesis_hash(_load(tmp_path, _doc(), "open.json"))
+    restart = _load(tmp_path, restart_genesis(doc, POINT), "restart.json")
+    assert restart.checker_operators == genesis.checker_operators
+    assert genesis_hash(restart.restart(0)) == genesis_hash(genesis)
+
+
+@pytest.mark.parametrize("listed, error", [
+    ({"checker-operator-1": "ed25519:a"}, GenesisMismatch),
+    ([{"operator_id": "checker-operator-1"}], GenesisMismatch),
+    (OPERATORS[:1], GenesisError),
+    ([OPERATORS[0], OPERATORS[0]], GenesisError),
+])
+def test_a_malformed_list_of_checker_operators_is_refused(tmp_path, listed, error):
+    doc = _doc()
+    doc["app_state"]["dgi"]["checker_operators"] = listed
+    with pytest.raises(error):
+        _load(tmp_path, doc)
