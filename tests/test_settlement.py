@@ -38,6 +38,7 @@ from dgi.workflow import (
     build_synthesis,
     compute_synthesis,
     input_contents,
+    reproduce_checks,
     synthesis_from_contents,
 )
 
@@ -401,9 +402,27 @@ def test_a_report_counts_every_revealed_workflow(cfg):
     report = settlement_report(fed.registry.state)
     assert report["revealed"] == 3 and report["synthesized"] == 3
     assert report["outcomes"] == {"recomputed_exact": 4, "recomputed_identity_test": 0, "attested": 2}
+    assert report["outcomes_by_comparison"] == {"sympy_equivalent": report["outcomes"]}
     assert report["identity_tests"] == 0 and report["sum_epsilon_log2"] is None
     assert report["missed_reveals"] == 0 and report["missed_syntheses"] == 0
     assert wf.checks["outcomes"]["hypothesis"]["result"]["outcome"] == "failed"
+
+
+def test_checks_run_again_are_compared_with_the_settled_outcomes_too(cfg):
+    """§9 item 7: checks run again differ in 0 outcomes, the record's and the state's. A settled
+    outcome that differs from the rerun is reported, even where the record agrees with it."""
+    tasks = [number_task("again-1"), expression_task("again-2")]
+    fed = build_federation(cfg, tasks, clock=True)
+    for task in tasks:
+        fed.workflow.run(task)
+    by_id = {t.task_id: t for t in tasks}
+    assert reproduce_checks(fed.registry, by_id, allow_code_execution=False) == {"workflows": 2, "mismatches": []}
+    wf = next(w for w in fed.registry.state.workflows.values() if w.body["task_id"] == "again-1")
+    result = wf.checks["outcomes"]["hypothesis"]["result"]
+    result["outcome"] = {"passed": "failed", "failed": "passed"}[result["outcome"]]
+    mismatches = reproduce_checks(fed.registry, by_id, allow_code_execution=False)["mismatches"]
+    assert [(m["workflow_id"], m["role"], m["source"]) for m in mismatches] == [(wf.workflow_id, "hypothesis",
+                                                                                 "settled")]
 
 
 def test_agreeing_operators_must_outnumber_those_behind_another_outcome(cfg):
