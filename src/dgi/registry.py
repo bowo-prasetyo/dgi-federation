@@ -691,15 +691,20 @@ class StateMachine:
     # -- settlement (ADR 0007 §7.3, §7.4, §11.5.2 items 2 and 3) -----------------------
     def _settle(self, height: int) -> None:
         """At the end of the block: run at most ``max_comparisons_per_block`` bounded comparisons from
-        the front of the settlement queue, then settle the attested outcomes whose attestations are
+        the front of the settlement queue, a workflow with none counting as one, then settle the attested outcomes whose attestations are
         met (§11.5.2 item 2 as Amendment 9 changes it). No operation is needed for either, and the
         records update in the block in which a workflow's last outcome settles."""
         queue, budget, done = self.state.settlement_queue, self.params.max_comparisons_per_block, 0
-        while done < len(queue):
+        while done < len(queue) and budget > 0:
             wf = self.state.workflows[queue[done]]
-            budget = self._compare(wf, height, budget)
             if self._uncompared(wf):
-                break
+                budget = self._compare(wf, height, budget)
+                if self._uncompared(wf):
+                    break
+            else:
+                # A workflow with no answer to compare (all missed) counts as one comparison, so at
+                # most K workflows leave the queue in a block (Amendment 9, Revision 1).
+                budget -= 1
             self._compared(wf, height)
             done += 1
         if done:
