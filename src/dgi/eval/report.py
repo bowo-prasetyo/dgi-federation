@@ -206,5 +206,16 @@ def to_markdown(report: dict[str, Any]) -> str:
         cr = led["checks_reproduced"]
         lines.append(f"- Objective checks run again from the signed answers (ADR 0006): {cr['workflows']} workflows, "
                      f"{len(cr['mismatches'])} recorded outcomes that differ (must be 0)")
+    if "settlement" in led:
+        st = led["settlement"]
+        o = st["outcomes"]
+        lines.append(f"- Workflows with a real check (ADR 0007 §11.5.2): {st['workflows']}; revealed {st['revealed']}, "
+                     f"settled {st['settled']}, synthesized {st['synthesized']}; missed reveals "
+                     f"{st['missed_reveals']}, missed syntheses {st['missed_syntheses']}")
+        lines.append(f"- Their outcomes: recomputed `exact` {o['recomputed_exact']}, recomputed `identity_test` "
+                     f"{o['recomputed_identity_test']}, attested {o['attested']}")
+        for kind, c in st["outcomes_by_comparison"].items():
+            lines.append(f"  - `{kind}`: recomputed `exact` {c['recomputed_exact']}, `identity_test` "
+                         f"{c['recomputed_identity_test']}, attested {c['attested']}")
     lines.append("")
     return "\n".join(lines)

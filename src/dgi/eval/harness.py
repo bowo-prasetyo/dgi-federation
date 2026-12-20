@@ -33,6 +33,7 @@ from .. import acceptance, selection
 from ..config import Federation
 from ..replay import uses_replay
 from ..providers import ModelProvider, ProviderError
+from ..registry import settlement_report
 from ..tasks import Task
 from ..verification import answers_equivalent, check
 from .metrics import ArmOutcome, Scorer, error_correlation, paired_comparison, summarize
@@ -449,6 +450,8 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
         },
         "reviewer_behaviour": dict(sorted(reviewer.items())),
         "ledger": {"height": fed.registry.height, "head_hash": fed.registry.state.head_hash, "replay_verified": True,
-                   "workflows_recorded": in_ledger, "checks_reproduced": checks},
+                   "workflows_recorded": in_ledger, "checks_reproduced": checks,
+                   # How each checked workflow's outcomes settled (ADR 0007 §9 item 7, §11.5.2 item 5).
+                   "settlement": settlement_report(fed.registry.state)},
         "tasks": rows,
     }

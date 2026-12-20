@@ -2233,22 +2233,27 @@ def settlement_report(state: RegistryState, workflow_ids: Any = None) -> dict[st
     every revealed workflow, not only the synthesized ones, and states separately the missed
     reveals and missed syntheses. Outcomes are counted by how they settled, and the identity tests
     give the sum of their error bounds, log2 of sum eps_i (§11.5.1 item 8), None if there are none.
+    ``outcomes_by_comparison`` splits the outcomes by the workflow's comparison type (§9 item 7).
     A report, read from committed state outside consensus: it may use floating point."""
     import math
 
     chosen = [wf for wid, wf in sorted(state.workflows.items())
               if wf.checks is not None and (workflow_ids is None or wid in workflow_ids)]
-    outcomes = {"recomputed_exact": 0, "recomputed_identity_test": 0, "attested": 0}
+    kinds = ("recomputed_exact", "recomputed_identity_test", "attested")
+    outcomes = dict.fromkeys(kinds, 0)
+    by_type: dict[str, dict[str, int]] = {}
     epsilons = []
     for wf in chosen:
         for o in wf.checks["outcomes"].values():
             if o["settled_by"] == "attested":
-                outcomes["attested"] += 1
+                kind = "attested"
             elif o["method"] == bounded.IDENTITY_TEST:
-                outcomes["recomputed_identity_test"] += 1
+                kind = "recomputed_identity_test"
                 epsilons.append(bounded.log2_epsilon(o["degree_bound"], o["points"]))
             else:
-                outcomes["recomputed_exact"] += 1
+                kind = "recomputed_exact"
+            outcomes[kind] += 1
+            by_type.setdefault(wf.body["comparison"]["type"], dict.fromkeys(kinds, 0))[kind] += 1
     top = max(epsilons, default=None)
     return {
         "workflows": len(chosen),
@@ -2258,6 +2263,7 @@ def settlement_report(state: RegistryState, workflow_ids: Any = None) -> dict[st
         "missed_reveals": sum(1 for wf in chosen if wf.checks["missed_reveal"]),
         "missed_syntheses": sum(1 for wf in chosen if wf.checks["missed_synthesis"] is not None),
         "outcomes": outcomes,
+        "outcomes_by_comparison": dict(sorted(by_type.items())),
         "identity_tests": len(epsilons),
         "sum_epsilon_log2": None if top is None else top + math.log2(sum(2 ** (e - top) for e in epsilons)),
     }

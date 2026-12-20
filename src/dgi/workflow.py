@@ -400,9 +400,9 @@ def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
                      allow_code_execution: bool) -> dict[str, Any]:
     """Run every recorded synthesis's objective checks again, from the answers in the ledger.
 
-    The registry takes the check outcomes from the record (ADR 0006): running a check needs the
-    reference answer or hidden tests. Anyone who has the tasks runs them here. Returns how many
-    were reproduced and the workflows whose recorded outcome differs.
+    Anyone who has the tasks runs them here: for a workflow with a real check, against the record and
+    against the outcome settled in state (ADR 0007 §11.5.2 item 2), where the bounded comparison or
+    checkers fixed it. Returns how many were reproduced and every outcome that differs (§9 item 7: 0).
     """
     reproduced, mismatches = 0, []
     for wf in registry.state.workflows.values():
@@ -410,12 +410,15 @@ def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
             continue
         task, first = tasks[wf.body["task_id"]], wf.syntheses[0]
         recorded = {c["subject"]: c for c in first["record"]["objective_checks"]}
+        settled = {role: o["result"] for role, o in wf.checks["outcomes"].items()} if wf.checks else {}
         for role in ("hypothesis", "derivation"):
             answer = json.loads(first["contents"][role]).get("answer")
             got = check(task, answer, allow_code_execution=allow_code_execution)
-            if (got.outcome, got.complete) != (recorded[role]["outcome"], recorded[role].get("complete", False)):
-                mismatches.append({"workflow_id": wf.workflow_id, "role": role, "recorded": recorded[role]["outcome"],
-                                   "reproduced": got.outcome})
+            for source, outcome in (("record", recorded[role]), ("settled", settled.get(role))):
+                if outcome is not None and (got.outcome, got.complete) != (outcome["outcome"],
+                                                                          outcome.get("complete", False)):
+                    mismatches.append({"workflow_id": wf.workflow_id, "role": role, "source": source,
+                                       "recorded": outcome["outcome"], "reproduced": got.outcome})
         reproduced += 1
     return {"workflows": reproduced, "mismatches": mismatches}
 
