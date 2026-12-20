@@ -13,6 +13,8 @@ tasks are built here, with mock fixtures that make every node give the answer a 
 from __future__ import annotations
 
 import json
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,8 @@ from dgi.registry import (
     build_attestation,
     build_checker_registration,
     build_missed_synthesis,
+    build_publish_answer,
+    build_reveal,
     build_workflow_registration,
     check_result_dict,
     checks_commitment,
@@ -44,6 +48,8 @@ from dgi.workflow import (
 
 ROOT = Path(__file__).resolve().parent.parent
 SALT = "a5" * 16
+# An answer built to run to the comparison's step limit (as in tests/test_bounded.py).
+LONG = "((9999999999999999999999999999999999999999)**64)**64*" + "*".join(["(123456789**64)"] * 12)
 
 
 @pytest.fixture(scope="module")
@@ -85,9 +91,9 @@ class Flow:
     """One workflow with a real check, driven step by step. The runner's own checkers attest
     unless ``attest=False``."""
 
-    def __init__(self, cfg, task, *, attest=True, policy=None, **requirements):
+    def __init__(self, cfg, task, *, attest=True, policy=None, fed=None, **requirements):
         self.task = task
-        self.fed = build_federation(cfg, [task], clock=True)
+        self.fed = fed or build_federation(cfg, [task], clock=True)
         self.reg = self.fed.registry
         self.net = self.reg.network_id
         self.checkers = list(self.fed.workflow.checkers)
@@ -127,6 +133,19 @@ class Flow:
         self.arts["review"] = w._contribute(self.wid, "review", "review", {
             "task_id": self.task.task_id, "sequence": 3, "artifact": hyp[0].to_dict(), "parent": hyp[1]})
         return self
+
+    def publish(self):
+        """Publish each answer, one operation per block."""
+        for role, answer in sorted(self.cr["answer_roles"].items()):
+            self.reg.publish_answer(build_publish_answer(self.net, workflow_id=self.wid, role=role,
+                                                         text=self.fed.store.get(answer["content_hash"]).decode()))
+        return self
+
+    def reveal_operation(self):
+        """The reveal, as an operation to submit into a block of the test's making."""
+        return encode_operation(self.net, "revealChecks", build_reveal(
+            self.net, workflow_id=self.wid, checks=checks_of(self.task), salt=self.fed.workflow._salt(self.wid),
+            answers={}))
 
     def reveal(self):
         """Publish the answers, reveal, and (with ``attest``) attest as the runner's checkers."""
@@ -460,3 +479,143 @@ def test_a_settled_outcome_is_in_the_app_hash(cfg):
     before = StateHasher.full(machine)
     flow.cr["outcomes"]["hypothesis"]["result"]["outcome"] = "failed"
     assert StateHasher.full(machine) != before
+
+
+# ---------------------------------------------------------------------------
+# Amendment 9: the settlement queue and the cap on comparisons per block
+# ---------------------------------------------------------------------------
+
+def cap(flow, k):
+    """Set ``max_comparisons_per_block`` on the flow's state machine (a genesis parameter)."""
+    machine = flow.reg.machine
+    machine.params = replace(machine.params, max_comparisons_per_block=k)
+
+
+def flows(cfg, tasks, **kwargs):
+    """Workflows of one federation, each contributed and its answers published, none revealed."""
+    fed = build_federation(cfg, tasks, clock=True)
+    return [Flow(cfg, task, fed=fed, **kwargs).contribute().publish() for task in tasks]
+
+
+def reveal_in_one_block(flows_in_order):
+    orderer = flows_in_order[0].reg.orderer
+    for flow in flows_in_order:
+        assert orderer.submit(flow.reveal_operation()).applied
+    _, results = orderer.make_block()
+    assert len(results) == len(flows_in_order) and all(r.applied for r in results)
+    return flows_in_order[0].reg.height
+
+
+def test_more_comparisons_than_the_cap_run_in_queue_order_and_the_rest_settle_later(cfg, monkeypatch):
+    """Amendment 9: with K = 3 and two workflows of two answers each revealed in one block, exactly
+    three comparisons run at its end, in the order of the reveals in the block (not of workflow
+    id); the fourth runs at the end of the next block, where that workflow settles and its
+    synthesis deadline starts."""
+    from dgi.verification import bounded
+    a, b = flows(cfg, [number_task("num-a"), number_task("num-b")])
+    cap(a, 3)
+    calls = []
+    real = bounded.recompute
+    monkeypatch.setattr(bounded, "recompute", lambda *x, **k: calls.append(1) or real(*x, **k))
+    h = reveal_in_one_block([b, a])  # b first: the queue follows the block, not the ids
+    assert len(calls) == 3
+    assert b.cr["outcomes_settled_at"] == h and sorted(b.cr["outcomes"]) == ["derivation", "hypothesis"]
+    assert sorted(a.cr["outcomes"]) == ["derivation"] and a.cr["outcomes_settled_at"] is None
+    assert a.reg.machine.state.settlement_queue == [a.wid]
+    assert a.reg.comparison_pending(a.wf)
+    a.reg.advance(1)
+    assert len(calls) == 4
+    assert a.cr["outcomes"]["hypothesis"]["settled_at"] == h + 1 and a.cr["outcomes_settled_at"] == h + 1
+    assert a.cr["synthesis_deadline"] == h + 1 + a.reg.machine._window(a.wf, "synthesis_deadline")
+    assert a.reg.machine.state.settlement_queue == []
+    assert not a.reg.comparison_pending(a.wf)
+    # A queued workflow settles to what it would have settled to at once.
+    assert {r: o["result"] for r, o in a.cr["outcomes"].items()} == \
+        {r: o["result"] for r, o in b.cr["outcomes"].items()}
+
+
+def test_with_room_every_reveal_of_a_block_settles_in_it(cfg):
+    """Amendment 9: under the cap the queue empties in the reveal's block, as before it."""
+    a, b = flows(cfg, [number_task("num-a"), number_task("num-b")])
+    cap(a, 4)
+    h = reveal_in_one_block([a, b])
+    assert a.cr["outcomes_settled_at"] == b.cr["outcomes_settled_at"] == h
+    assert a.reg.machine.state.settlement_queue == []
+
+
+def test_an_attestation_is_refused_until_the_comparison_has_run(cfg):
+    """Amendment 9: the roles left to attestation are fixed only when every comparison of the
+    workflow has run. While it waits in the queue an attestation is refused; once it has run,
+    checkers attest and it settles. The runner waits for the comparison before it attests."""
+    (flow,) = flows(cfg, [expression_task()], attest=False)
+    cap(flow, 1)
+    h = reveal_in_one_block([flow])
+    assert flow.cr["attest_roles"] == ["derivation"] and flow.reg.comparison_pending(flow.wf)
+    (c1, k1), (c2, k2) = flow.checkers
+    outcomes = {"derivation": flow.outcomes()["derivation"]}
+    with pytest.raises(RegistryError, match="no compared checks to attest yet"):
+        flow.attest(c1, k1, outcomes)
+    flow.reg.advance(1)
+    assert flow.cr["attest_roles"] == ["derivation", "hypothesis"]
+    flow.attest(c1, k1)
+    flow.attest(c2, k2)
+    assert flow.cr["outcomes_settled_at"] > h + 1
+
+    runner = Flow(cfg, expression_task("expr-2")).contribute()
+    cap(runner, 1)
+    runner.reveal()  # the runner's checkers attest once the queue has reached the workflow
+    assert runner.cr["outcomes_settled_at"] is not None
+    assert runner.cr["outcomes"]["hypothesis"]["settled_by"] == "attested"
+
+
+def test_the_settlement_queue_is_in_the_app_hash(cfg):
+    """Amendment 9: the queue is state, so the app hash covers it and a backlog is public."""
+    from dgi.orderer import StateHasher
+    a, b = flows(cfg, [number_task("num-a"), number_task("num-b")])
+    cap(a, 1)
+    reveal_in_one_block([a, b])
+    machine = a.reg.machine
+    assert machine.state.settlement_queue == [a.wid, b.wid]
+    before = StateHasher.full(machine)
+    machine.state.settlement_queue.reverse()
+    assert StateHasher.full(machine) != before
+
+
+# The worst time per comparison measured in §24.3, in milliseconds.
+WORST_COMPARISON_MS = 0.38
+
+
+def test_the_worst_block_under_the_cap_stays_within_its_budget(cfg):
+    """Amendment 9: K comparisons at the worst measured time take at most a tenth of the block
+    interval. Measured: a block whose queue holds more than K comparisons built to run to the step
+    limit runs exactly K of them, well within the block interval."""
+    import copy
+
+    (flow,) = flows(cfg, [number_task()])
+    machine = flow.reg.machine
+    k, interval = machine.params.max_comparisons_per_block, machine.params.block_interval_ms
+    assert k * WORST_COMPARISON_MS <= interval / 10
+    reveal_in_one_block([flow])
+    # Workflows that wait in the queue, two answers each, built to run to the step limit (the
+    # crafted case of tests/test_bounded.py): ten more than one block's worth.
+    long = json.dumps({"answer": LONG})
+    queued = []
+    for i in range(k // 2 + 10):
+        wf = copy.deepcopy(flow.wf)
+        wf.workflow_id = f"{flow.wid}-q{i}"
+        cr = wf.checks
+        cr.update(outcomes={}, attest_roles=[], outcomes_settled_at=None, synthesis_deadline=None)
+        for answer in cr["answers"].values():
+            answer["text"] = long
+        machine.state.workflows[wf.workflow_id] = wf
+        machine.state.settlement_queue.append(wf.workflow_id)
+        queued.append(wf)
+    start = time.perf_counter()
+    flow.reg.advance(1)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    compared = sum(len(wf.checks["attest_roles"]) + len(wf.checks["outcomes"]) for wf in queued)
+    assert compared == k
+    assert len(machine.state.settlement_queue) == 10
+    assert all(r is None for r in (wf.checks["outcomes_settled_at"] for wf in queued))
+    # A quarter of the interval, not a tenth: the measured time leaves room for slower machines.
+    assert elapsed_ms < interval / 4, f"{k} comparisons took {elapsed_ms:.0f} ms"

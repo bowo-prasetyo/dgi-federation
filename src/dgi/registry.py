@@ -229,6 +229,10 @@ class RegistryState:
     checkers: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> missed syntheses of its requesters' workflows (§11.5.2 item 4).
     missed_syntheses: dict[str, int] = field(default_factory=dict)
+    # Revealed workflows whose bounded comparisons have not all run, in reveal order: reveal
+    # height, then position in the block (Amendment 9). At most ``max_comparisons_per_block``
+    # comparisons run at the end of each block, from the front.
+    settlement_queue: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -535,9 +539,9 @@ class StateMachine:
         # Workflows ended by an operation of the open block -> whether the end is ``insufficient``.
         # The end takes effect at the end of the block (Amendment 4, §15.2 item 2).
         self._ending: dict[str, bool] = {}
-        # Workflows revealed, and workflows attested, by an operation of the open block: their
-        # outcomes settle at the end of the block if they can (§11.5.2 item 2).
-        self._revealed: set[str] = set()
+        # Workflows attested by an operation of the open block: their outcomes settle at the end of
+        # the block if they can (§11.5.2 item 2). Revealed workflows wait in the state's
+        # settlement queue instead (Amendment 9).
         self._attested: set[str] = set()
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
@@ -553,7 +557,7 @@ class StateMachine:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
         self._ending = {}
-        self._revealed, self._attested = set(), set()
+        self._attested = set()
         self._run_schedule(block.height)
 
     def end_block(self) -> None:
@@ -682,14 +686,23 @@ class StateMachine:
 
     # -- settlement (ADR 0007 §7.3, §7.4, §11.5.2 items 2 and 3) -----------------------
     def _settle(self, height: int) -> None:
-        """At the end of the block: recompute the checks of the workflows revealed in it, and settle
-        the attested outcomes whose attestations are met. No operation is needed for either, and
-        the records update in the block in which a workflow's last outcome settles."""
-        for wid in sorted(self._revealed):
-            self._recompute(self.state.workflows[wid], height)
-        for wid in sorted(self._attested - self._revealed):
+        """At the end of the block: run at most ``max_comparisons_per_block`` bounded comparisons from
+        the front of the settlement queue, then settle the attested outcomes whose attestations are
+        met (§11.5.2 item 2 as Amendment 9 changes it). No operation is needed for either, and the
+        records update in the block in which a workflow's last outcome settles."""
+        queue, budget, done = self.state.settlement_queue, self.params.max_comparisons_per_block, 0
+        while done < len(queue):
+            wf = self.state.workflows[queue[done]]
+            budget = self._compare(wf, height, budget)
+            if self._uncompared(wf):
+                break
+            self._compared(wf, height)
+            done += 1
+        if done:
+            del queue[:done]
+        for wid in sorted(self._attested):
             self._settle_attested(self.state.workflows[wid], height)
-        self._revealed, self._attested = set(), set()
+        self._attested = set()
 
     def verifier_of(self, wf: WorkflowState) -> dict[str, Any]:
         """A revealed workflow's full verifier: its registered comparison and its revealed checks."""
@@ -703,12 +716,28 @@ class StateMachine:
             return None
         return content if isinstance(content, dict) else None
 
-    def _recompute(self, wf: WorkflowState, height: int) -> None:
-        """The bounded comparison (§11.5), for every published answer of a workflow revealed in this
-        block. What it settles is final; what it does not is left to checker attestations."""
-        cr, verifier = wf.checks, self.verifier_of(wf)
+    @staticmethod
+    def _uncompared(wf: WorkflowState) -> list[str]:
+        """The published answers of a revealed workflow whose bounded comparison has not run yet."""
+        cr = wf.checks
+        return [role for role in sorted(cr["answers"]) if role not in cr["outcomes"] and role not in cr["attest_roles"]]
+
+    def comparison_pending(self, wf: WorkflowState) -> bool:
+        """Whether a revealed workflow still waits in the settlement queue (Amendment 9)."""
+        cr = wf.checks
+        return cr is not None and cr["revealed"] is not None and bool(self._uncompared(wf))
+
+    def _compare(self, wf: WorkflowState, height: int, budget: int) -> int:
+        """The bounded comparison (§11.5) for as many of a workflow's uncompared answers as the
+        block's budget allows; returns what is left of it. What it settles is final; what it does
+        not is left to checker attestations."""
+        cr = wf.checks
+        roles = self._uncompared(wf)[:budget]
+        if not roles:
+            return budget
+        verifier = self.verifier_of(wf)
         high_stakes = acceptance.name_of(acceptance.policy_of(wf.requirements)) == "high_stakes"
-        for role in sorted(cr["answers"]):
+        for role in roles:
             content = self._answer_content(cr["answers"][role]["text"])
             found = None if content is None else bounded.recompute(
                 verifier, content.get("answer"), beacon=IDENTITY_TEST_BEACON, identity_test=not high_stakes)
@@ -717,9 +746,15 @@ class StateMachine:
             else:
                 cr["outcomes"][role] = {"result": check_result_dict(found.result), **found.settlement(),
                                         "settled_at": height}
-        if not cr["attest_roles"]:
-            self._settled(wf, height)
         self.touched["workflows"].add(wf.workflow_id)
+        return budget - len(roles)
+
+    def _compared(self, wf: WorkflowState, height: int) -> None:
+        """Every comparison of the workflow has run: with nothing left to attestation, its outcomes
+        settle now."""
+        if not wf.checks["attest_roles"]:
+            self._settled(wf, height)
+            self.touched["workflows"].add(wf.workflow_id)
 
     def attestations_needed(self, wf: WorkflowState) -> int:
         return wf.requirements.get("attestations", MIN_ATTESTATIONS)
@@ -1577,7 +1612,7 @@ class StateMachine:
             if cr["settled_at"] is None:
                 self._settle_answers(wf, height)
             cr["revealed"] = {"height": height, "checks": checks, "salt": salt}
-            self._revealed.add(wf.workflow_id)
+            self.state.settlement_queue.append(wf.workflow_id)
 
         return commit
 
@@ -1649,9 +1684,9 @@ class StateMachine:
             raise RegistryError("attestation for a different network")
         wf = self.workflow(str(body["workflow_id"]))
         cr = wf.checks
-        if cr is None or cr["revealed"] is None or wf.workflow_id in self._revealed:
-            raise RegistryError(f"workflow {wf.workflow_id} has no revealed checks to attest yet: the outcomes left "
-                                "to attestation are fixed at the end of the reveal's block")
+        if cr is None or cr["revealed"] is None or self.comparison_pending(wf):
+            raise RegistryError(f"workflow {wf.workflow_id} has no compared checks to attest yet: the outcomes left "
+                                "to attestation are fixed when its bounded comparisons have run (Amendment 9)")
         if not cr["attest_roles"]:
             raise RegistryError(f"the bounded comparison settled every check of workflow {wf.workflow_id}")
         if cr["outcomes_settled_at"] is not None:
@@ -2526,6 +2561,9 @@ class LocalRegistry:
 
     def settled_checks(self, wf: WorkflowState) -> dict[str, CheckResult]:
         return self.machine.settled_checks(wf)
+
+    def comparison_pending(self, wf: WorkflowState) -> bool:
+        return self.machine.comparison_pending(wf)
 
     def settlement_of(self, wf: WorkflowState) -> dict[str, dict[str, Any]]:
         return self.machine.settlement_of(wf)
