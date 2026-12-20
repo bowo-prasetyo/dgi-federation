@@ -1763,7 +1763,7 @@ It replaces "anyone can make two operators" with "the genesis names who may atte
 | The runner's checkers belong to the listed operators and settle as before | `::test_the_runners_checkers_are_the_listed_operators_and_settle_as_before` | passes |
 | `genesis.json`: the list is read, is in the hash, and is kept by a restart configuration; a malformed list is refused | `tests/test_restart_genesis.py::test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart`, `::test_a_malformed_list_of_checker_operators_is_refused` (CometBFT job) | passes |
 | The open mode is Amendment 8: its tests, run in it, pass unchanged | `tests/test_settlement.py` (the tests with `checker_operators=OPEN`) | passes |
-| The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | RESULT_SUITE |
+| The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,112 tests |
 | CI's mock runs against `main` | the same runs on `main` (`8fac6c1`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs in the runtime provenance id and the ledger's head hash, both of which hash the source (the head hash chains the operations, and the registrations carry the source's hash), and in the new `checker_operators` line of `ledger.settlement` |
-| CI's mock runs on four validators, whose `genesis.json` carries the list, give the same reports as the single-validator orderer | the CometBFT job's last step | RESULT_CI |
+| CI's mock runs on four validators, whose `genesis.json` carries the list, give the same reports as the single-validator orderer | the CometBFT job's last step | passes. Both reports name the two listed operators |
 | A correction to §26.7: the head hash differed there because the source changed, not because of the new state field | — | corrected in §26.7 |
