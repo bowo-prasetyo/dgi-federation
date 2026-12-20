@@ -519,7 +519,8 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
 def liveness_rate(entry: dict[str, Any]) -> tuple[int, int]:
     """(missed, assigned): the node's liveness events and role grants (ADR 0004, :mod:`dgi.records`)."""
     rec = entry.get("liveness_records", {})
-    return sum(rec.get(k, 0) for k in ("withdrawn", "no_answer", "missed_deadline")), rec.get("assigned", 0)
+    return sum(rec.get(k, 0) for k in ("withdrawn", "no_answer", "missed_deadline", "withheld_answer")), \
+        rec.get("assigned", 0)
 
 
 def live_excluded(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:

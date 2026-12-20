@@ -264,6 +264,13 @@ def role_key(grant_id: str) -> bytes:
     return hashlib.sha256(grant_id.encode("utf-8")).digest()
 
 
+def answer_role_key(grant_id: str) -> bytes:
+    """An answer-pending role's key (§11.5 Revision 5): distinct from the key the role had while it
+    was open. Reports made while it was open name its checkpoints; under one key they would force
+    a checkpoint of the closed role once the role turned answer-pending."""
+    return hashlib.sha256(f"answer:{grant_id}".encode()).digest()
+
+
 def hash_bytes(value: str) -> bytes:
     """A ``sha256:<hex>`` hash (an op_id, a block hash) as its 32 bytes."""
     if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 7 + 2 * HASH_BYTES:

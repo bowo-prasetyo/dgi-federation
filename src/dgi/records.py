@@ -30,8 +30,13 @@ PAIRING_FIELDS = ("pairs", "won", "lost")
 # ``withdrawn``: its operator declined the role; ``no_answer``: the node replied without
 # an answer or a verdict (for example its model failed); ``missed_deadline``: nothing was
 # recorded before the grant expired.
-LIVENESS_EVENTS = ("withdrawn", "no_answer", "missed_deadline")
-LIVENESS_FIELDS = ("assigned",) + LIVENESS_EVENTS
+# A missed answer (ADR 0007 §11.5.2 item 1): the node contributed, then its answer's text was not on
+# the ledger by the answer deadline. Counted like the others, and kept apart from them as withheld
+# after answering. Its counter is added to a node's record only when it first happens, so records
+# without one are unchanged.
+WITHHELD_ANSWER = "withheld_answer"
+LIVENESS_EVENTS = ("withdrawn", "no_answer", "missed_deadline", WITHHELD_ANSWER)
+LIVENESS_FIELDS = ("assigned", "withdrawn", "no_answer", "missed_deadline")
 # Per ordered pair of nodes and kind of task, over the workflows where the two were the
 # hypothesis and derivation contributors and both answers got a definitive result: how
 # often each was wrong, and how often both were (ADR 0001 §16). Kept for both orders.
@@ -48,7 +53,9 @@ def apply_liveness(records: dict[str, Any], *, node_id: str, reason: str) -> Non
     """Count one liveness event: a role that moved on without the node's answer (ADR 0004)."""
     if reason not in LIVENESS_EVENTS:
         raise ValueError(f"unknown liveness event {reason!r}")
-    _bump(records.setdefault("liveness", {}), (node_id,), LIVENESS_FIELDS, [reason])
+    _bump(records.setdefault("liveness", {}), (node_id,), LIVENESS_FIELDS, [])
+    counters = records["liveness"][node_id]
+    counters[reason] = counters.get(reason, 0) + 1
 
 
 def _bump(table: dict[str, Any], keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:

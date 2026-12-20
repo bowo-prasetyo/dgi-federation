@@ -1019,3 +1019,42 @@ def test_a_proposer_without_a_forced_operation_is_rejected_and_a_later_round_inc
     assert [(r.proposer, r.committed) for r in rounds] == [(3, False), (1, True)]
     height, code = applied_at(s.net, cp)
     assert code == CODE_APPLIED and height <= s.deadline(wid, "derivation")
+
+
+
+# -- §10.8 item 6.12 (§11.5 Revision 6): a forced publishAnswer ----------------------------
+
+def test_a_censoring_proposer_cannot_make_a_node_miss_its_answer_deadline(cfg, tasks):
+    """Every honest validator holds a ``publishAnswer`` before its first precommit; the Byzantine
+    proposer leaves it out. Its block is rejected, and the answer is applied below its answer
+    deadline, so it is not recorded as missed."""
+    from dgi.registry import build_publish_answer
+
+    s = Scenario(cfg, tasks)
+    wid = s.wids[0]
+    cps = [s.checkpoint(wid, role) for role in ("hypothesis", "derivation", "review")]
+    for cp in cps:
+        s.net.submit(cp)
+    while not all(applied_at(s.net, cp) for cp in cps):
+        s.net.step()
+    cr = s.machine().state.workflows[wid].checks
+    assert cr["closed_at"] == s.net.height  # the review closed the last role: answers are now owed
+    role = cr["answer_roles"]["hypothesis"]
+    text = s.fed.store.get(role["content_hash"]).decode("utf-8")
+    tx = encode_operation(s.net_id, "publishAnswer",
+                          build_publish_answer(s.net_id, workflow_id=wid, role="hypothesis", text=text))
+    assert all(r.applied for r in s.net.submit(tx))
+    s.net.validators[BYZ].propose = without(tx)
+    s.net.proposer_for = lambda height, round_: (BYZ + round_) % s.net.n
+    s.net.step()  # reported in this block's extensions; the Byzantine proposer leaves it out, unforced
+    assert applied_at(s.net, tx) is None
+    block = s.net.step()  # forced: the Byzantine proposal is rejected, the next round's includes it
+    rounds = [r for r in s.net.rounds if r.height == block.height]
+    assert [(r.proposer, r.committed) for r in rounds] == [(BYZ, False), ((BYZ + 1) % 4, True)]
+    assert operations(block)[:2] == [INCLUSION_REPORTS, "publishAnswer"]
+    height, code = applied_at(s.net, tx)
+    assert code == CODE_APPLIED and height < cr["answer_deadline"]
+    for v in s.net.validators:
+        answers = v.app.machine.state.workflows[wid].checks
+        assert "hypothesis" in answers["answers"] and "hypothesis" not in answers["missed"]
+    assert len({v.app.info()[1] for v in s.net.validators}) == 1
