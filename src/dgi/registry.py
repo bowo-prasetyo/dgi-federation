@@ -59,7 +59,7 @@ from typing import Any
 
 from . import acceptance, calibration, records, schemas, selection
 from .canonical import content_hash, hash_value
-from .consensus import ConsensusParams, role_key
+from .consensus import ConsensusParams, answer_role_key, role_key
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
 from .tasks import Task
@@ -84,6 +84,16 @@ MAX_SEED_DELAY = 16
 #                    grant expired with nothing recorded). A requester's claim that a node
 #                    was unavailable is no longer accepted: it could swap a role holder.
 WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline")
+# Commit and reveal (ADR 0007 §7, §11.3 to §11.5). A salt shorter than this is refused: a check
+# on mistakes, not on entropy (§11.5.1 item 6).
+MIN_SALT_HEX = 32  # 128 bits
+MAX_SALT_HEX = 128
+CHECKS_COMMITMENT = "dgi-checks-commitment-v1"
+# The missed-reveal gate (§11.4 item 3): once the requesters of an operator have this many
+# workflows with a real check past their reveal deadline, an operator with more than this share
+# missed may not register new ones.
+REVEAL_GATE_MIN = 20
+REVEAL_GATE_PERMILLE = 100
 
 
 class RegistryError(ValueError):
@@ -142,6 +152,17 @@ class WorkflowState:
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
     corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
     sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
+    # Commit and reveal (ADR 0007 §7, §11.5.2), for a workflow with a real check; None otherwise:
+    #   closed_at        h_close, the block after which no role of the workflow is open (§11.3)
+    #   answer_deadline  the height at which an answer not on the ledger is recorded missed
+    #   answer_roles     role -> grant_id, node_id, content_hash: the solving roles that contributed
+    #   answers          role -> {"text", "height"}: published, or carried in the reveal
+    #   missed           the roles whose answer was recorded missed at the answer deadline
+    #   settled_at       the settlement height (§11.4 item 1)
+    #   reveal_deadline  settled_at + the reveal window: the first height at which it is missed
+    #   revealed         {"height", "checks", "salt"} once revealed
+    #   missed_reveal    True once ``missedReveal`` is applied: the workflow ends with no status
+    checks: dict[str, Any] | None = None
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -174,6 +195,16 @@ class RegistryState:
     # grant_id -> workflow_id. After block h is committed, no grant here expires at or before h
     # (Amendment 4, §15.2 item 5).
     open_grants: dict[str, str] = field(default_factory=dict)
+    # Commit and reveal (ADR 0007 §7, §11.4, §11.5.2).
+    requester_operators: dict[str, str] = field(default_factory=dict)  # requester_id -> operator_id
+    # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals}
+    reveal_records: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Workflows with a real check whose roles are not all closed yet, and those with answers pending.
+    unclosed: dict[str, None] = field(default_factory=dict)
+    answer_pending: dict[str, None] = field(default_factory=dict)
+    # height -> [[kind, workflow_id]]: what the state machine does at that height with no operation
+    # ("answers": record missed answers; "reveal": count a reveal deadline passed).
+    schedule: dict[str, list[list[str]]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -236,9 +267,12 @@ def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
 def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_type: str, task_id: str,
                                 task_hash: str, requirements: dict[str, Any], seed_delay: int,
                                 requester_id: str, requester_key: KeyPair,
-                                comparison: dict[str, Any] | None = None) -> dict[str, Any]:
+                                comparison: dict[str, Any] | None = None,
+                                checks_commitment: str | None = None) -> dict[str, Any]:
     """``comparison``: how two answers to the task are compared (``verification.comparison_spec``),
-    fixed before any answer exists, so the registry can recompute agreement (ADR 0006)."""
+    fixed before any answer exists, so the registry can recompute agreement (ADR 0006).
+    ``checks_commitment``: for a task with a real check, the salted hash of its checks (ADR 0007
+    §7.1 item 1, :func:`checks_commitment`); required for such a task, and only for one."""
     body = {
         "comparison": {"type": "none"} if comparison is None else dict(comparison),
         "network_id": network_id,
@@ -251,6 +285,8 @@ def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_t
         "workflow_id": workflow_id,
         "workflow_type": workflow_type,
     }
+    if checks_commitment is not None:
+        body["checks_commitment"] = checks_commitment
     return {"operation": "registerWorkflow", "body": body,
             "requester_signature": requester_key.sign(network_id, "registerWorkflow", body)}
 
@@ -271,6 +307,47 @@ def build_missed_deadline(network_id: str, *, workflow_id: str, role: str, node_
     """A missed deadline (ADR 0004): anyone may submit it once the holder's grant has expired."""
     return build_withdrawal_request(network_id, workflow_id=workflow_id, role=role, node_id=node_id,
                                     reason="missed_deadline", signer_kind="ledger", signer_id="", key=None)
+
+
+def checks_of(task: Task) -> dict[str, Any]:
+    """A task's checks (ADR 0007 §7.1 item 1): the verifier fields that say what a right answer is,
+    the reference answers or the hidden tests. The fields answer comparison reads
+    (``COMPARISON_KEYS``) are registered in the open; these are committed to, and revealed later."""
+    return {k: v for k, v in task.verifier.items() if k not in COMPARISON_KEYS}
+
+
+def checks_commitment(network_id: str, workflow_id: str, task_id: str, checks: dict[str, Any], salt: str) -> str:
+    """The salted hash a registration carries for a task with a real check (§7.1 item 1)."""
+    return hash_value({"domain": CHECKS_COMMITMENT, "network_id": network_id, "workflow_id": workflow_id,
+                       "task_id": task_id, "checks": checks, "salt": salt})
+
+
+def build_requester_registration(network_id: str, *, requester_id: str, requester_key: KeyPair, operator_id: str,
+                                 operator_key: KeyPair) -> dict[str, Any]:
+    """``registerRequester`` (§11.4 item 2): a registered operator ties a requester to itself. Only
+    such a requester may register a workflow with a real check."""
+    body = {"network_id": network_id, "operator_id": operator_id, "requester_id": requester_id,
+            "requester_public_key": requester_key.public}
+    return {"body": body, "operator_signature": operator_key.sign(network_id, "registerRequester", body),
+            "requester_signature": requester_key.sign(network_id, "registerRequester/proof-of-possession", body)}
+
+
+def build_publish_answer(network_id: str, *, workflow_id: str, role: str, text: str) -> dict[str, Any]:
+    """``publishAnswer`` (§11.5.2 item 1): no new signature, anyone holding the text may submit it."""
+    return {"network_id": network_id, "role": role, "text": text, "workflow_id": workflow_id}
+
+
+def build_reveal(network_id: str, *, workflow_id: str, checks: dict[str, Any], salt: str,
+                 answers: dict[str, str] | None = None) -> dict[str, Any]:
+    """``revealChecks`` (§7.1 item 2): the checks and the salt, and the contributed answers not
+    yet published, by role. Unsigned: matching the commitment is what authorizes it."""
+    return {"answers": dict(answers or {}), "checks": checks, "network_id": network_id, "salt": salt,
+            "workflow_id": workflow_id}
+
+
+def build_missed_reveal(network_id: str, *, workflow_id: str) -> dict[str, Any]:
+    """``missedReveal`` (§11.4 item 1): unsigned; anyone may submit it once the reveal deadline passed."""
+    return {"network_id": network_id, "workflow_id": workflow_id}
 
 
 def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
@@ -357,10 +434,11 @@ def used_id(operation: Any, payload: Any) -> str:
 
 def deadline_sensitive(operation: Any, payload: Any) -> bool:
     """Is this, by its form, an operation for a role with a deadline (§10.6.3 item 1)? A checkpoint
-    under a grant, or a ``no_answer`` or ``withdrawn`` event. (``publishAnswer`` comes with the
-    reveal, build step 2.)"""
+    under a grant, a ``no_answer`` or ``withdrawn`` event, or a ``publishAnswer`` (§11.5 Revision 6)."""
     if not isinstance(payload, dict):
         return False
+    if operation == "publishAnswer":
+        return isinstance(payload.get("workflow_id"), str) and isinstance(payload.get("role"), str)
     if operation == "recordCheckpoint":
         auth = payload.get("authorization")
         return isinstance(auth, dict) and isinstance(auth.get("capability_grant_id"), str)
@@ -413,11 +491,13 @@ class StateMachine:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
         self._ending = {}
+        self._run_schedule(block.height)
 
     def end_block(self) -> None:
         if self._block is None:
             raise RuntimeError("no block is open")
         self._end_workflows()
+        self._close_workflows(self._block.height)
         self._drop_expired(self._block.height)
         self.state.height = self._block.height
         self._block = None
@@ -446,11 +526,104 @@ class StateMachine:
         for gid in expired:
             del self.state.open_grants[gid]
 
+    # -- commit and reveal: what happens at a height with no operation (ADR 0007 §11.5.2) ----
+    def _window(self, wf: WorkflowState, name: str) -> int:
+        """A commit-and-reveal window in heights: the requirement if set, else the workflow's role
+        ``deadline``, else ``GRANT_TTL``."""
+        req = wf.requirements
+        return req.get(name, req.get("deadline", GRANT_TTL))
+
+    def _schedule(self, height: int, kind: str, wid: str) -> None:
+        self.state.schedule.setdefault(str(height), []).append([kind, wid])
+
+    def _run_schedule(self, height: int) -> None:
+        """At ``height``, before any operation of its block: record the answers missed at their
+        deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
+        missed-reveal gate (§11.4 item 3). Neither needs an operation, and none can prevent it."""
+        for kind, wid in self.state.schedule.pop(str(height), []):
+            wf = self.state.workflows[wid]
+            cr = wf.checks
+            if kind == "answers" and wid in self.state.answer_pending:
+                for role in sorted(cr["answer_roles"]):
+                    if role not in cr["answers"]:
+                        cr["missed"].append(role)
+                        records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
+                                               reason=records.WITHHELD_ANSWER)
+                self._settle_answers(wf, height)
+            elif kind == "reveal":
+                rec = self.state.reveal_records.setdefault(self._requester_operator(wf), {"due": 0, "missed": 0})
+                rec["due"] += 1
+            self.touched["workflows"].add(wid)
+
+    def _requester_operator(self, wf: WorkflowState) -> str:
+        return self.state.requester_operators[wf.body["requester_id"]]
+
+    def _settle_answers(self, wf: WorkflowState, height: int) -> None:
+        """Every contributed answer is on the ledger or missed: the settlement height, from which
+        the reveal deadline counts (§11.4 item 1)."""
+        cr = wf.checks
+        cr["settled_at"] = height
+        cr["reveal_deadline"] = height + self._window(wf, "reveal_deadline")
+        self._schedule(cr["reveal_deadline"], "reveal", wf.workflow_id)
+        self.state.answer_pending.pop(wf.workflow_id, None)
+
+    def _close_workflows(self, height: int) -> None:
+        """At the end of the block: a workflow with a real check whose last role closed in it
+        has h_close = ``height`` (§11.3). Its solving roles that contributed become
+        answer-pending, with one answer deadline for the workflow (§11.5.2 item 1)."""
+        for wid in list(self.state.unclosed):
+            wf = self.state.workflows[wid]
+            if wf.outcome == "insufficient":  # no synthesis and nothing to settle (§15.2 item 6)
+                del self.state.unclosed[wid]
+                continue
+            if any(self.state.open_grants.get(gid) == wid and g["constraints"]["expires_at"] > height
+                   for gid, g in wf.grants.items()):
+                continue
+            del self.state.unclosed[wid]
+            cr = wf.checks
+            cr["closed_at"] = height
+            for role in records.SOLVING_ROLES:
+                if role in wf.contributed:
+                    cp = self._role_checkpoint(wf, role)
+                    grant_id = cp["authorization"]["capability_grant_id"]
+                    cr["answer_roles"][role] = {"grant_id": grant_id, "node_id": cp["participants"][0]["node_id"],
+                                                "content_hash": cp["artifact"]["content_hash"]}
+            cr["answer_deadline"] = height + self._window(wf, "answer_deadline")
+            if cr["answer_roles"]:
+                self.state.answer_pending[wid] = None
+                self._schedule(cr["answer_deadline"], "answers", wid)
+            else:
+                self._settle_answers(wf, height)
+            self.touched["workflows"].add(wid)
+
+    def _pending_answers(self, wf: WorkflowState) -> list[str]:
+        """The solving roles of a workflow with a real check whose answer is still owed: contributed,
+        neither on the ledger nor missed. They count toward ``G_max`` from the contribution on, so
+        a role turning from open to answer-pending never raises the count (§10.6.3 item 11)."""
+        cr = wf.checks
+        if cr is None or wf.outcome == "insufficient" or cr["settled_at"] is not None:
+            return []
+        if cr["closed_at"] is None:
+            return [r for r in records.SOLVING_ROLES if r in wf.contributed]
+        return [r for r in sorted(cr["answer_roles"]) if r not in cr["answers"] and r not in cr["missed"]]
+
+    def _answer_role(self, wf: WorkflowState, role: str) -> dict[str, Any] | None:
+        """The answer-pending role ``role`` of ``wf`` at the executing height, or None."""
+        if wf.workflow_id not in self.state.answer_pending:
+            return None
+        cr = wf.checks
+        if role not in cr["answer_roles"] or role in cr["answers"] or role in cr["missed"]:
+            return None
+        return cr["answer_roles"][role]
+
     def skip_to(self, height: int) -> None:
         """Empty blocks up to ``height``: they change nothing but the height. Used to read a
         Phase 1 log, which does not show empty blocks or rejected operations (§3.5)."""
         if self._block is not None or height < self.state.height:
             raise RuntimeError("cannot skip back, or inside a block")
+        for at in sorted(int(h) for h in self.state.schedule):
+            if self.state.height < at <= height:
+                self._run_schedule(at)
         self._drop_expired(height)
         self.state.height = height
 
@@ -553,6 +726,10 @@ class StateMachine:
             "commitCalibration": self._validate_calibration_commit,
             "revealCalibration": self._validate_calibration_reveal,
             "scoreCalibration": self._validate_calibration_score,
+            "registerRequester": self._validate_requester,
+            "publishAnswer": self._validate_publish_answer,
+            "revealChecks": self._validate_reveal,
+            "missedReveal": self._validate_missed_reveal,
         }.get(operation) if isinstance(operation, str) else None
         if handler is None:
             raise RegistryError(f"unsupported operation {operation!r}")
@@ -569,7 +746,8 @@ class StateMachine:
             self.touched["workflows"].add(payload["workflow"]["workflow_id"])
         elif operation == "registerWorkflow" or operation == "recordWithdrawal":
             self.touched["workflows"].add(body["workflow_id"])
-        elif operation in ("roleAssignment", "assignCorroboration", "recordSynthesis", "scoreCalibration"):
+        elif operation in ("roleAssignment", "assignCorroboration", "recordSynthesis", "scoreCalibration",
+                           "publishAnswer", "revealChecks", "missedReveal"):
             self.touched["workflows"].add(payload["workflow_id"])
         elif operation in ("commitCalibration", "revealCalibration"):
             sid = body["set_id"]
@@ -580,14 +758,17 @@ class StateMachine:
 
     # -- roles with a deadline (ADR 0007 §10.6.3) ---------------------------------
     def open_role_count(self) -> int:
-        """Roles open at the executing height: grants neither used, revoked nor expired (item 11)."""
+        """Roles with a deadline at the executing height (item 11): open roles, grants neither used,
+        revoked nor expired, and the answers still owed in workflows with a real check (§11.5
+        Revision 5), counted from their contribution on."""
         height, wfs = self._exec_height(), self.state.workflows
-        return sum(1 for gid, wid in self.state.open_grants.items()
-                   if wfs[wid].grants[gid]["constraints"]["expires_at"] >= height)
+        held = sum(len(self._pending_answers(wfs[wid])) for wid in {**self.state.unclosed, **self.state.answer_pending})
+        return held + sum(1 for gid, wid in self.state.open_grants.items()
+                          if wfs[wid].grants[gid]["constraints"]["expires_at"] >= height)
 
     def _check_cap(self, new_roles: int) -> None:
         if new_roles and self.open_role_count() + new_roles > self.params.g_max:
-            raise CapError(f"{self.open_role_count()} roles are open, and this draw opens {new_roles}: above the cap "
+            raise CapError(f"{self.open_role_count()} roles have a deadline, and this draw opens {new_roles}: above the cap "
                            f"G_max = {self.params.g_max}; submit it again once roles close (ADR 0007 §10.6.3 item 11)")
 
     def role_of(self, operation: Any, payload: Any) -> tuple[bytes, int] | None:
@@ -596,6 +777,12 @@ class StateMachine:
         withdrawal), in current state; None if it is not deadline-sensitive or its role is not open."""
         if not deadline_sensitive(operation, payload):
             return None
+        if operation == "publishAnswer":
+            wf = self.state.workflows.get(payload["workflow_id"])
+            role = None if wf is None else self._answer_role(wf, payload["role"])
+            if role is None:
+                return None
+            return answer_role_key(role["grant_id"]), wf.checks["answer_deadline"] - 1
         if operation == "recordCheckpoint":
             gid = payload["authorization"]["capability_grant_id"]
             wid = self.state.open_grants.get(gid)
@@ -616,8 +803,9 @@ class StateMachine:
         return role_key(gid), deadline
 
     def roles_with_deadline(self, height: int) -> dict[bytes, int]:
-        """Role key -> deadline, for the open roles whose deadline is at or after ``height``: the
-        roles an operation can still be forced for in the block at ``height`` (§10.6.3 item 14)."""
+        """Role key -> deadline, for the roles with a deadline at or after ``height``, open or
+        answer-pending: the roles an operation can still be forced for in the block at ``height``
+        (§10.6.3 item 14). The deadline is the last height an operation for the role may be applied at."""
         roles = {}
         for gid, wid in self.state.open_grants.items():
             wf = self.state.workflows[wid]
@@ -627,6 +815,14 @@ class StateMachine:
             deadline = self.role_deadline(wf, grant["capability"]["scope"]["role"], grant["subject"]["node_id"])
             if deadline is not None and deadline >= height:
                 roles[role_key(gid)] = deadline
+        # Answer-pending roles: a publishAnswer is on time below the answer deadline, so the last
+        # height it can be applied at is the deadline less one (§11.5.2 item 1).
+        for wid in self.state.answer_pending:
+            cr = self.state.workflows[wid].checks
+            last = cr["answer_deadline"] - 1
+            if last >= height:
+                for role in self._pending_answers(self.state.workflows[wid]):
+                    roles[answer_role_key(cr["answer_roles"][role]["grant_id"])] = last
         return roles
 
     # -- public queries ------------------------------------------------------
@@ -1037,8 +1233,8 @@ class StateMachine:
         body = payload.get("body")
         keys = {"comparison", "network_id", "requester_id", "requester_public_key", "requirements", "seed_delay",
                 "task_hash", "task_id", "workflow_id", "workflow_type"}
-        if not isinstance(body, dict) or set(body) != keys or set(payload) != {"operation", "body",
-                                                                              "requester_signature"}:
+        if not isinstance(body, dict) or set(body) - {"checks_commitment"} != keys \
+                or set(payload) != {"operation", "body", "requester_signature"}:
             raise RegistryError("malformed workflow registration")
         if body["network_id"] != self.network_id:
             raise RegistryError("workflow registration for a different network")
@@ -1063,12 +1259,173 @@ class StateMachine:
         if not isinstance(comparison, dict) or not set(comparison) <= set(COMPARISON_KEYS) \
                 or not isinstance(comparison.get("type"), str):
             raise RegistryError(f"comparison names how answers are compared: a 'type', and only {COMPARISON_KEYS}")
+        checked = not check_is_derivable(comparison)
+        if checked:
+            self._check_checked_registration(body)
+        elif "checks_commitment" in body:
+            raise RegistryError("a task without a real check commits to no checks")
         pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
+            if checked:
+                self.state.workflows[wid].checks = {
+                    "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
+                    "settled_at": None, "reveal_deadline": None, "revealed": None, "missed_reveal": False}
+
+        return commit
+
+    def _check_checked_registration(self, body: dict[str, Any]) -> None:
+        """A workflow with a real check (ADR 0007 §7.1 item 1, §11.4 items 2 and 3): it carries a
+        commitment to its checks, its requester is tied to a registered operator, and that
+        operator is not over the missed-reveal gate."""
+        commitment = body.get("checks_commitment")
+        if not isinstance(commitment, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", commitment):
+            raise RegistryError("a workflow for a task with a real check carries the salted hash of its checks "
+                                "(checks_commitment, ADR 0007 §7.1 item 1)")
+        operator = self.state.requester_operators.get(body["requester_id"])
+        if operator is None:
+            raise RegistryError(f"requester {body['requester_id']} is not registered by an operator: only such a "
+                                "requester may register a workflow with a real check (ADR 0007 §11.4 item 2)")
+        rec = self.state.reveal_records.get(operator, {"due": 0, "missed": 0})
+        if rec["due"] >= REVEAL_GATE_MIN and rec["missed"] * 1000 > REVEAL_GATE_PERMILLE * rec["due"]:
+            raise RegistryError(f"operator {operator}'s requesters missed {rec['missed']} of {rec['due']} reveals, above "
+                                f"{REVEAL_GATE_PERMILLE / 10:g}%: no new workflow with a real check until the share "
+                                "falls (ADR 0007 §11.4 item 3)")
+
+    def _validate_requester(self, payload: dict[str, Any]):
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, dict) or set(payload) != {"body", "operator_signature", "requester_signature"} \
+                or set(body) != {"network_id", "operator_id", "requester_id", "requester_public_key"}:
+            raise RegistryError("malformed requester registration")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("requester registration for a different network")
+        rid, rkey, op = body["requester_id"], body["requester_public_key"], body["operator_id"]
+        if not isinstance(rid, str) or not _IDENTIFIER.match(rid) or rid in self.state.nodes:
+            raise RegistryError("requester_id must be an identifier that is not a node id")
+        if rid in self.state.requester_operators:
+            raise RegistryError(f"requester {rid} is already registered by operator {self.state.requester_operators[rid]}")
+        if self.state.requesters.get(rid, rkey) != rkey:
+            raise RegistryError(f"requester {rid} is bound to a different key")
+        if op not in self.state.operators:
+            raise RegistryError(f"operator {op} is not registered")
+        if not verify(self.state.operators[op], self.network_id, "registerRequester", body,
+                      payload["operator_signature"]):
+            raise RegistryError("invalid operator signature")
+        if not isinstance(rkey, str) or not verify(rkey, self.network_id, "registerRequester/proof-of-possession",
+                                                   body, payload["requester_signature"]):
+            raise RegistryError("invalid requester signature")
+
+        def commit() -> None:
+            self.state.requesters.setdefault(rid, rkey)
+            self.state.requester_operators[rid] = op
+
+        return commit
+
+    def _checked_workflow(self, payload: Any, keys: set[str], what: str) -> WorkflowState:
+        if not isinstance(payload, dict) or set(payload) != keys:
+            raise RegistryError(f"malformed {what}")
+        if payload["network_id"] != self.network_id:
+            raise RegistryError(f"{what} for a different network")
+        wf = self.workflow(str(payload["workflow_id"]))
+        if wf.checks is None:
+            raise RegistryError(f"workflow {wf.workflow_id} has no real check: it has no {what}")
+        return wf
+
+    def _validate_publish_answer(self, payload: dict[str, Any]):
+        wf = self._checked_workflow(payload, {"network_id", "role", "text", "workflow_id"}, "publishAnswer")
+        role, text, height = payload["role"], payload["text"], self._exec_height()
+        cr = wf.checks
+        if cr["closed_at"] is None:
+            raise RegistryError(f"a role of workflow {wf.workflow_id} is still open: its answers are published once "
+                                "no role is (ADR 0007 §11.5.2 item 1)")
+        answer = self._answer_role(wf, str(role))
+        if answer is None:
+            raise RegistryError(f"{role} of workflow {wf.workflow_id} has no answer pending")
+        if height >= cr["answer_deadline"]:  # a missed answer is recorded at the deadline, before this
+            raise RegistryError(f"the answer deadline of workflow {wf.workflow_id} is {cr['answer_deadline']}: too late")
+        if not isinstance(text, str) or content_hash(text.encode("utf-8")) != answer["content_hash"]:
+            raise RegistryError(f"the {role} answer is not the one its node signed in its checkpoint")
+
+        def commit() -> None:
+            cr["answers"][role] = {"text": text, "height": height}
+            if not self._pending_answers(wf):
+                self._settle_answers(wf, height)
+
+        return commit
+
+    def _validate_reveal(self, payload: dict[str, Any]):
+        wf = self._checked_workflow(payload, {"answers", "checks", "network_id", "salt", "workflow_id"},
+                                    "revealChecks")
+        cr, height = wf.checks, self._exec_height()
+        if cr["revealed"] is not None:
+            raise RegistryError(f"workflow {wf.workflow_id} is already revealed")
+        if cr["missed_reveal"]:
+            raise RegistryError(f"workflow {wf.workflow_id} missed its reveal and ended with no status")
+        if wf.outcome == "insufficient":
+            raise RegistryError(f"workflow {wf.workflow_id} ended insufficient: it has nothing to settle "
+                                "(ADR 0007 §15.2 item 6)")
+        if cr["closed_at"] is None:
+            raise RegistryError(f"a role of workflow {wf.workflow_id} is still open: the reveal waits until no role, "
+                                "the review included, is open (ADR 0007 §11.3)")
+        if cr["reveal_deadline"] is not None and height >= cr["reveal_deadline"]:
+            raise RegistryError(f"the reveal deadline of workflow {wf.workflow_id} was {cr['reveal_deadline']}")
+        salt, checks = payload["salt"], payload["checks"]
+        if not isinstance(salt, str) or not re.fullmatch(f"[0-9a-f]{{{MIN_SALT_HEX},{MAX_SALT_HEX}}}", salt):
+            raise RegistryError(f"the salt is {MIN_SALT_HEX} to {MAX_SALT_HEX} lowercase hex digits: at least 128 bits "
+                                "(ADR 0007 §11.5.1 item 6)")
+        if not isinstance(checks, dict) or checks_commitment(self.network_id, wf.workflow_id, wf.body["task_id"],
+                                                             checks, salt) != wf.body["checks_commitment"]:
+            raise RegistryError("the revealed checks do not match the workflow's commitment")
+        answers = payload["answers"]
+        if not isinstance(answers, dict):
+            raise RegistryError("answers maps roles to their answer's text")
+        carried = {}
+        for role, text in sorted(answers.items()):
+            if role not in cr["answer_roles"]:
+                raise RegistryError(f"{role} of workflow {wf.workflow_id} contributed no answer")
+            if role in cr["missed"]:
+                raise RegistryError(f"the {role} answer was recorded missed at height {cr['answer_deadline']}: "
+                                    "a reveal cannot carry it (ADR 0007 §11.5 Revision 7)")
+            if not isinstance(text, str) or content_hash(text.encode("utf-8")) != \
+                    cr["answer_roles"][role]["content_hash"]:
+                raise RegistryError(f"the {role} answer is not the one its node signed in its checkpoint")
+            if role not in cr["answers"]:
+                carried[role] = text
+        lacking = [r for r in sorted(cr["answer_roles"])
+                   if r not in cr["answers"] and r not in cr["missed"] and r not in carried]
+        if lacking:
+            raise RegistryError(f"the reveal lacks the answers of {lacking}: each contributed answer is carried, "
+                                "published, or recorded missed (ADR 0007 §7.1 item 2)")
+        # Carrying is publishing, with the same deadline. At or after it every answer is already
+        # published or missed, so nothing is left to carry (§11.5 Revision 7).
+        if carried and height >= cr["answer_deadline"]:
+            raise RegistryError(f"the answer deadline of workflow {wf.workflow_id} was {cr['answer_deadline']}")
+
+        def commit() -> None:
+            for role, text in carried.items():
+                cr["answers"][role] = {"text": text, "height": height}
+            if cr["settled_at"] is None:
+                self._settle_answers(wf, height)
+            cr["revealed"] = {"height": height, "checks": checks, "salt": salt}
+
+        return commit
+
+    def _validate_missed_reveal(self, payload: dict[str, Any]):
+        wf = self._checked_workflow(payload, {"network_id", "workflow_id"}, "missedReveal")
+        cr, height = wf.checks, self._exec_height()
+        if cr["revealed"] is not None or cr["missed_reveal"]:
+            raise RegistryError(f"workflow {wf.workflow_id} is already revealed, or its reveal recorded missed")
+        if cr["reveal_deadline"] is None or height < cr["reveal_deadline"]:
+            raise RegistryError(f"the reveal deadline of workflow {wf.workflow_id} has not passed "
+                                f"({cr['reveal_deadline']}; ADR 0007 §11.4 item 1)")
+
+        def commit() -> None:
+            cr["missed_reveal"] = True
+            rec = self.state.reveal_records.setdefault(self._requester_operator(wf), {"due": 0, "missed": 0})
+            rec["missed"] += 1
 
         return commit
 
@@ -1255,6 +1612,8 @@ class StateMachine:
             wf.current = [dict(a) for a in payload["assignments"]]
             wf.weakened = list(payload["weakened"])
             self._commit_grants(wf, payload["grants"])
+            if wf.checks is not None and wf.outcome != "insufficient":
+                self.state.unclosed[wf.workflow_id] = None
 
         commit.full = payload  # type: ignore[attr-defined]
         return commit
@@ -1506,6 +1865,9 @@ class StateMachine:
         wf = self.workflow(str(payload["workflow_id"]))
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
+        if wf.checks is not None and wf.checks["missed_reveal"]:
+            raise RegistryError(f"workflow {wf.workflow_id} missed its reveal and ended with no status "
+                                "(ADR 0007 §11.4 item 1)")
         try:
             schemas.validate("verification_record", payload["record"])
         except schemas.SchemaError as e:
@@ -1567,7 +1929,7 @@ def _check_requirements(req: Any) -> None:
         raise RegistryError("requirements must be an object")
     allowed = {"mode", "independence", "insufficient_policy", "task_kind", "fixed_roles", "reviewer_eligibility",
                "contributor_eligibility", "paired_contributor_eligibility", "pair_complementarity", "pair_rescue", "acceptance",
-               "deadline", "liveness"}
+               "deadline", "liveness", "answer_deadline", "reveal_deadline"}
     if not set(req) <= allowed or not {"mode", "independence", "insufficient_policy", "task_kind"} <= set(req):
         raise RegistryError("requirements have missing or unknown fields")
     for name, options in (("mode", selection.MODES), ("independence", selection.INDEPENDENCE_LEVELS),
@@ -1586,6 +1948,11 @@ def _check_requirements(req: Any) -> None:
                               or not selection.MIN_DEADLINE <= req["deadline"] <= GRANT_TTL):
         raise RegistryError(f"requirements.deadline must be an integer from {selection.MIN_DEADLINE} to {GRANT_TTL} "
                             "ledger heights (ADR 0007 §10.6.3 item 9)")
+    for name in ("answer_deadline", "reveal_deadline"):  # ADR 0007 §11.4, §11.5.2: left out at the default
+        if name in req and (not isinstance(req[name], int) or isinstance(req[name], bool)
+                            or not selection.MIN_DEADLINE <= req[name] <= GRANT_TTL):
+            raise RegistryError(f"requirements.{name} must be an integer from {selection.MIN_DEADLINE} to "
+                                f"{GRANT_TTL} ledger heights (ADR 0007 §11.5.2 item 1)")
     lv = req.get("liveness")
     if lv is not None and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in lv.values())
@@ -1782,6 +2149,18 @@ class LocalRegistry:
 
     def score_calibration(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("scoreCalibration", payload)
+
+    def register_requester(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerRequester", payload)
+
+    def publish_answer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("publishAnswer", payload)
+
+    def reveal_checks(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("revealChecks", payload)
+
+    def record_missed_reveal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("missedReveal", payload)
 
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded

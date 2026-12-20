@@ -53,13 +53,23 @@ from .artifacts import ArtifactStore, SignedArtifact
 from .canonical import hash_value
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
-from .registry import LocalRegistry, build_missed_deadline, build_workflow_registration
+from .registry import (
+    LocalRegistry,
+    RegistryError,
+    build_missed_deadline,
+    build_publish_answer,
+    build_reveal,
+    build_workflow_registration,
+    checks_commitment,
+    checks_of,
+)
 from .tasks import Task
 from .transport import LocalBus, TransportError
 from .verification import (
     CheckResult,
     answers_equivalent,
     check,
+    check_is_derivable,
     comparison_spec,
     comparison_task,
 )
@@ -421,13 +431,22 @@ class Workflow:
             n += 1
         return f"{prefix}{task.task_id}-{n}"
 
+    def _salt(self, wid: str) -> str:
+        """The salt of a workflow's commitment (ADR 0007 §7.1 item 1): secret to the requester until
+        the reveal, and derived from its key so a run is reproducible. 256 bits."""
+        signature = self.requester.key.sign(self.registry.network_id, "checksSalt", {"workflow_id": wid})
+        return hash_value({"checks_salt": signature})[len("sha256:"):]
+
     def _assign(self, task: Task, wid: str) -> None:
+        checked = not check_is_derivable(comparison_spec(task))
         self.registry.register_workflow(build_workflow_registration(
             self.registry.network_id, workflow_id=wid, workflow_type=WORKFLOW_TYPE, task_id=task.task_id,
             task_hash=hash_value(task.public_view()), requirements=self.selection.requirements(task.kind),
             comparison=comparison_spec(task),
             seed_delay=self.selection.seed_delay, requester_id=self.requester.requester_id,
-            requester_key=self.requester.key))
+            requester_key=self.requester.key,
+            checks_commitment=checks_commitment(self.registry.network_id, wid, task.task_id, checks_of(task),
+                                                self._salt(wid)) if checked else None))
         while self.registry.seed_for(wid) is None:
             self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
         self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
@@ -461,6 +480,22 @@ class Workflow:
                 continue
             self.registry.record_checkpoint(rep["checkpoint"])
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
+
+    def _reveal(self, task: Task, wid: str) -> None:
+        """Once no role of the workflow is open: publish each contributed answer, then reveal the
+        checks (ADR 0007 §7.1 item 2, §11.5.2 item 1). An answer too large for a deadline-sensitive
+        operation is carried in the reveal instead, which has the same deadline."""
+        wf = self.registry.workflow(wid)
+        carried = {}
+        for role, answer in sorted(wf.checks["answer_roles"].items()):
+            text = self.store.get(answer["content_hash"]).decode("utf-8")
+            try:
+                self.registry.publish_answer(build_publish_answer(self.registry.network_id, workflow_id=wid,
+                                                                  role=role, text=text))
+            except RegistryError:
+                carried[role] = text
+        self.registry.reveal_checks(build_reveal(self.registry.network_id, workflow_id=wid, checks=checks_of(task),
+                                                 salt=self._salt(wid), answers=carried))
 
     def _wait_out(self, wf: Any, role: str, node_id: str) -> None:
         """Let the ledger pass the holder's deadline. In replay mode beacon rounds stand in for the
@@ -500,6 +535,8 @@ class Workflow:
                                                         "artifact": hyp[0].to_dict(), "parent": hyp[1]}) if der else None
         if rev is None:
             return self._not_run(task, wid, sum(1 for x in (hyp, der) if x))
+        if self.registry.workflow(wid).checks is not None:
+            self._reveal(task, wid)
 
         # 4. Objective verification + 5. synthesis: a computation, submitted to the ledger.
         arts = {"hypothesis": hyp, "derivation": der, "review": rev}

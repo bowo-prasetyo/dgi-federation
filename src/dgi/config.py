@@ -29,7 +29,13 @@ from .node import FederationNode, LogicalClock
 from .provenance import (SYNTHETIC_DATA_VALUES, ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions,
                          derive_runtime, provenance_differences, software_hash)
 from .providers import ModelProvider, build_provider
-from .registry import LocalRegistry, build_activation, build_provenance_update, build_registration
+from .registry import (
+    LocalRegistry,
+    build_activation,
+    build_provenance_update,
+    build_registration,
+    build_requester_registration,
+)
 from .selection import FIXED_ROLE_ALIASES, ROLES, TASK_KINDS, SelectionConfig
 from .tasks import Task
 from .transport import LocalBus
@@ -325,6 +331,13 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
                                              tasks=task_map, clock=clock)
 
     requester = Requester(REQUESTER_ID, key("requester"), bus, cfg.network_id, clock)
+    if cfg.nodes and REQUESTER_ID not in registry.state.requester_operators:
+        # A requester of workflows with a real check is tied to a registered operator (ADR 0007
+        # §11.4 item 2): here the operator of the first node.
+        operator_id = cfg.nodes[0].spec.operator_id
+        registry.register_requester(build_requester_registration(
+            cfg.network_id, requester_id=REQUESTER_ID, requester_key=requester.key, operator_id=operator_id,
+            operator_key=key(f"operator-{operator_id}")))
     workflow = Workflow(registry, store, nodes, requester, cfg.selection,
                         allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
                         run_label=run_label)
