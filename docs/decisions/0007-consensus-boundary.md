@@ -1611,7 +1611,7 @@ Nothing else limits the number of comparisons in a block. A reveal that carries 
 
 ## 25. Build record: step 3, part 3 (commit and reveal keeps honest results: §9 item 7)
 
-- **Status:** **Proposed** (2026-12-20), with its build, for review. It is the last of the three parts of step 3 (§22): §9 item 7, which reports how many comparison checks were recomputed and how many attested (§11.5 item 4). It changes no rule. The replays are dispatched by the owner; their results are recorded in §25.3 once they have run.
+- **Status:** **Proposed** (2026-12-20), with its build, for review. It is the last of the three parts of step 3 (§22): §9 item 7, which reports how many comparison checks were recomputed and how many attested (§11.5 item 4). It changes no rule. The owner dispatched the replays on 2026-12-20 (runs #51 to #63, from `main` at `8ebf376`); all pass (§25.3, §25.4).
 
 ### 25.1 What is built
 
@@ -1631,6 +1631,22 @@ Nothing else limits the number of comparisons in a block. A reveal that carries 
 | Checks run again are compared with the settled outcome, and a settled outcome that differs from the rerun is reported though the record agrees | `tests/test_settlement.py::test_checks_run_again_are_compared_with_the_settled_outcomes_too` | passes |
 | The report splits the outcomes by comparison type | `tests/test_settlement.py::test_a_report_counts_every_revealed_workflow` | passes |
 | CI's mock runs: the single-validator orderer and four validators give the same reports, the settlement section included | the CometBFT job's last step | passes |
-| §9 item 7, single-validator orderer: math-confirm3 (A, F and H, 20 seeds, warm-up, `default`) and nocheck-targeted (F, 20 seeds, `high_stakes`), against #41 and #42 | `replay.yml`, dispatched by the owner | **to run** |
-| §9 item 7, four validators: math-confirm3 A; F and H in ranges of 5 seeds; nocheck-targeted F in ranges of 10 seeds, against #37 and #43 to #50 | `replay.yml` with `orderer: cometbft`, dispatched by the owner | **to run** |
-| §9 item 7: checks run again differ in 0 outcomes, recorded or settled; counts of recomputed and attested outcomes | the same runs' `ledger.checks_reproduced` and `ledger.settlement` | **to run** |
+| §9 item 7, single-validator orderer: math-confirm3 (A, F and H, 20 seeds, warm-up, `default`) and nocheck-targeted (F, 20 seeds, `high_stakes`), against #41 and #42 | `replay.yml`: #51 (math-confirm3) and #52 (nocheck-targeted) | **passes**. Every seed of every configuration is identical to #41 and #42, and to the four-validator runs of §19.3. The experiment, the reviews and the gating comparison are identical byte for byte. The evaluation differs only in the runtime provenance id, which hashes the source (§13.3), and in the ledger: its height and head hash, and the new `settlement` section |
+| §9 item 7, four validators: math-confirm3 A; F and H in ranges of 5 seeds; nocheck-targeted F in ranges of 10 seeds, against #37 and #43 to #50 | `replay.yml` with `orderer: cometbft`: #53 (A); #54 to #57 (F, first seeds 1, 6, 11, 16); #58 to #61 (H, the same); #62 and #63 (nocheck-targeted F, first seeds 1 and 11). Each run's inputs checked in its log | **passes**. Every seed is identical to the same seed in the old four-validator runs (#37, #43 to #50) and in both single-validator runs, before (#41, #42) and after (#51, #52). Each run's reviews, gating comparison and evaluation are identical to #51's or #52's, but for the ledger's height and head hash |
+| §9 item 7: checks run again differ in 0 outcomes, recorded or settled; counts of recomputed and attested outcomes | the same runs' `ledger.checks_reproduced` and `ledger.settlement` | **passes**: 0 mismatches in every run (159 workflows of math-confirm3, 200 of nocheck-targeted). The counts are in §25.4 |
+
+### 25.4 What the replays show
+
+1. **How the outcomes settled** (§11.5 item 4). The same in every math-confirm3 run, on either orderer. All 159 workflows with a real check were revealed, settled and synthesized: no missed reveal, no missed synthesis. Of their 318 outcomes (two solving roles each):
+
+   | Comparison | Recomputed `exact` | Recomputed `identity_test` | Attested |
+   |---|---|---|---|
+   | `sympy_equivalent` (81 tasks) | 60 | 0 | 102 |
+   | `sympy_antiderivative` (39) | 0 | 0 | 78 |
+   | `sympy_roots` (39) | 0 | 0 | 78 |
+   | **all** | **60** | **0** | **258** |
+
+   §25.2 item 3 expected about 56 recomputed, from the reference answers alone. There is no identity test under the stand-in beacon, so Σ ε is not stated (§11.5.1 item 9). nocheck-targeted has no workflow with a real check: its 200 workflows' outcomes are all `derived`.
+2. **The ledger grows.** math-confirm3 on the single-validator orderer reaches 1,905 heights against 1,149 before (#41): the answers, the reveals and two attestations for each attested workflow. nocheck-targeted reaches 1,491 against 1,488: only the requester's and the two checkers' registrations. On four validators, heights include the network's empty blocks (2,785 to 3,739).
+3. **Time on four validators.** A took 75 minutes (#53). F took 283 to 311 minutes for 5 seeds, and H 292 to 318: about 1 hour a seed, against about 36 minutes before (#43). The slowest, #58, finished 42 minutes inside the job's 6-hour limit. A replay of more than 5 seeds of F or H on four validators would pass it. nocheck-targeted took 196 and 206 minutes for 10 seeds, about as before.
+
