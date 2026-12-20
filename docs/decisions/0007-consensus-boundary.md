@@ -1731,7 +1731,7 @@ So §11.5.2 item 2's "at the end of the first block in which r\* is final" becom
 | A backlog: with K = 2, a workflow whose two comparisons use the budget, then six with every answer missed, revealed in one block: two of the six settle in each of the next three blocks, in queue order, and no block settles more than K | `::test_a_backlog_of_workflows_with_nothing_to_compare_drains_at_most_k_a_block` | passes; fails before the revision (all six settled with the first) |
 | A block whose queue holds more than K workflows with nothing to compare settles exactly K of them, within a tenth of the block interval | `::test_k_workflows_with_nothing_to_compare_settle_within_the_budget` | passes, in about 21 ms; fails before the revision |
 | The settlement tests with `DGI_CHECK_APP_HASH=1` | `tests/test_settlement.py` | passes |
-| The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | RESULT_SUITE |
+| The whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,115 tests |
 | CI's mock runs against `main` | the same runs on `main` and on this branch, and the CometBFT job's last step | passes. The experiment is identical to `main`'s byte for byte, and so are the evaluation's results and heights; the evaluation differs only in the runtime provenance id and the head hash, which hash the source. CI's runs reveal one workflow at a time, so they never reach the cap. The CometBFT job's last step runs on the PR |
 
 ## 27. Amendment 10: checker operators named in the genesis
