@@ -521,7 +521,10 @@ class Workflow:
 
     def _attest(self, task: Task, wid: str) -> None:
         """Run today's check on each answer the bounded comparison left to attestation, and attest the
-        outcomes as each of the runner's checkers until they settle (ADR 0007 §7.4, §11.5 item 2)."""
+        outcomes as each of the runner's checkers until they settle (ADR 0007 §7.4, §11.5 item 2). While
+        the workflow waits in the settlement queue, blocks pass first (Amendment 9)."""
+        while self.registry.comparison_pending(self.registry.workflow(wid)):
+            self.registry.wait_past(self.registry.height, self.selection.beacon_seed or self.registry.network_id)
         cr = self.registry.workflow(wid).checks
         if not cr["attest_roles"]:
             return

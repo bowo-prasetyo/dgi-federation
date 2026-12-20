@@ -87,6 +87,9 @@ class ConsensusParams:
     # validator must be configured with (Amendment 6). A deadline of N blocks lasts at least
     # about N times this; failed rounds and faulty proposers make it longer.
     block_interval_ms: int = 1000
+    # The most bounded comparisons the state machine runs at the end of one block (Amendment 9):
+    # revealed workflows wait in the settlement queue, in reveal order, for blocks with room.
+    max_comparisons_per_block: int = 256
 
     @property
     def max_extension_bytes(self) -> int:
@@ -114,7 +117,7 @@ def reports_bound(params: ConsensusParams, validators: int) -> int:
 def check_params(params: ConsensusParams, validators: int) -> None:
     """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
     parameters, that breaks one is refused (no operation changes them yet)."""
-    for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max"):
+    for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
