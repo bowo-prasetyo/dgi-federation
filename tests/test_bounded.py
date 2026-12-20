@@ -296,18 +296,15 @@ def test_selective_reveal_the_bound_holds_whatever_the_requester_decides():
 
 # -- the environment (§11.5 item 3) ---------------------------------------------------------
 
-def test_a_validator_with_another_hash_seed_refuses_to_start(tmp_path):
-    genesis = tmp_path / "genesis.json"
-    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": environment.pinned()}}}))
-    code = "import sys; from pathlib import Path; from dgi.cometbft.app import check_environment; " \
-           "check_environment(Path(sys.argv[1]))"
-    run = lambda seed: subprocess.run([sys.executable, "-c", code, str(genesis)], capture_output=True, text=True, check=False,
-                                      env={**os.environ, "PYTHONHASHSEED": seed})
+def test_a_process_with_another_hash_seed_refuses_the_environment():
+    """The check a validator runs at start (``dgi.cometbft.app.check_environment``, tested with the
+    genesis in ``test_restart_genesis.py``), in processes started under other hash seeds."""
+    named = json.dumps(environment.pinned())
+    code = "import json, sys; from dgi import environment; environment.check(json.loads(sys.argv[1]))"
+    run = lambda seed, env=named: subprocess.run([sys.executable, "-c", code, env], capture_output=True, text=True,
+                                                 check=False, env={**os.environ, "PYTHONHASHSEED": seed})
     assert run("0").returncode == 0
     refused = run("1")
-    assert refused.returncode != 0 and "GenesisMismatch" in refused.stderr and "pythonhashseed" in refused.stderr
-    other = {**environment.pinned(), "sympy": "0.0.1"}
-    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": other}}}))
-    assert "sympy" in run("0").stderr
-    genesis.write_text(json.dumps({"app_state": {"dgi": {}}}))
-    assert run("0").returncode != 0  # a genesis that names no environment
+    assert refused.returncode != 0 and "EnvironmentMismatch" in refused.stderr and "pythonhashseed" in refused.stderr
+    assert "sympy" in run("0", json.dumps({**environment.pinned(), "sympy": "0.0.1"})).stderr
+    assert run("0", json.dumps({})).returncode != 0  # no environment named
