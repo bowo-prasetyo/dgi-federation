@@ -1,6 +1,6 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; nothing of it is built yet. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
@@ -1845,7 +1845,7 @@ At 2,000,000 leaves a bucket holds about 30, and sorting and hashing them is mos
 
 ### 28.5 What it does not settle
 
-1. **The state's growth in memory and on disk.** The tree bounds the cost of committing to the state per block, not the state's size. `op_ids` still grows with every operation. Pruning it needs operations with an expiry height (§8.10), so that an id past its expiry can be dropped and a replay of it refused by the height alone. (Amendment 13, §30, accepted: `op_ids` is removed, since state refuses replays without it; its build is recorded in §30.8.) Workflows are never removed from the state (§15.2 item 5). Both stay open.
+1. **The state's growth in memory and on disk.** The tree bounds the cost of committing to the state per block, not the state's size. `op_ids` still grows with every operation. Pruning it needs operations with an expiry height (§8.10), so that an id past its expiry can be dropped and a replay of it refused by the height alone. (Amendment 13, §30, accepted: `op_ids` is removed, since state refuses replays without it; its build is recorded in §30.8.) Workflows are never removed from the state (§15.2 item 5). Both stay open. (Amendment 14, §31, accepted as a design: a finished workflow retires from the state, and a registration expires so that it cannot be replayed once its workflow has gone.)
 2. **The buckets' size.** At tens of millions of entries a bucket holds hundreds of leaves, and a block's cost grows with them. A third level, or more buckets, would keep them small; either changes the app hash. Not needed at Phase 2's sizes. (Amendment 12, §29, accepted: a measured threshold reopens it, and the tree's shape is fixed before any public network starts, §29.4.)
 3. **Other work that grows with the state,** found while building this, outside the app hash:
    - `registerWorkflow` checks that its id is new against every recorded checkpoint, not only against the workflows;
@@ -2024,7 +2024,7 @@ So `op_ids` is the only protection for one operation, and an extra check for the
 ### 30.7 What it does not settle
 
 1. **Syntheses per workflow are not bounded.** Anyone may submit a different synthesis for a workflow, and each is kept. That is growth by submission, not by history, and bounding it needs a rule on who may add a synthesis or how many. Proposed for a later amendment.
-2. **Workflows, checkpoints and the other permanent ids are never removed** (§28.5 item 1). Archiving them, and state sync for new validators, stay open.
+2. **Workflows, checkpoints and the other permanent ids are never removed** (§28.5 item 1). Archiving them, and state sync for new validators, stay open. (Amendment 14, §31, accepted as a design: workflows and their checkpoints.)
 
 ### 30.8 Build record
 
@@ -2054,3 +2054,173 @@ So `op_ids` is the only protection for one operation, and an extra check for the
 | Item 1: every operation applied in the whole suite, replayed at once | `pytest` with `DGI_CHECK_REPLAY` | all 20 operations reached; about 92,000 replays, none applied again and none refused only at the cap (most: `recordCheckpoint` 15,319; fewest: `missedReveal` and `missedSynthesis`, 2 each) |
 | Item 7: the whole suite, with the CometBFT tests | `pytest` with `DGI_COMETBFT_BIN` | 1,189 passed, 1 failed: `test_assignment_can_be_recomputed_and_tampering_is_rejected` still expected the old "duplicate operation" refusal for a copy in a later block. It now expects the state's reason, "already has a role assignment", and its file passes. |
 | Item 7: CI's mock runs against `main` | the same runs on `main` and on this branch | the same outcomes; only the state's hashes differ, as expected now that `op_ids` has left the state. The CI CometBFT step passes. |
+
+## 31. Amendment 14: finished workflows leave the state
+
+- **Status:** **Accepted** (2026-12-21), by the owner, as a design, as written, with the workflow id carrying its expiry (§31.3 item 2) and the defaults of §31.3 item 8, which the build measures. Proposed 2026-12-21. Nothing is built. It answers §28.5 item 1 and §30.7 item 2 for workflows, as the owner asked on 2026-12-21. It changes the workflow registration (§31.3 items 1 and 2) and adds a reveal deadline to calibration commitments (§31.3 item 5).
+
+### 31.1 Context
+
+A registered workflow stays in the state for good. It keeps its body, a copy of the pool frozen at registration, the role assignment, grants, syntheses and checks. Its checkpoints stay as well.
+
+Amendment 11 bounded the cost of committing to the state per block, but not the state's size (§28.5 item 1). Amendment 13 removed `op_ids` (§30) and left workflows open (§30.7 item 2).
+
+A measurement on the mock federation (20 math tasks, a pool of 6) found:
+
+| Part of the state | Bytes (as JSON) | Per workflow |
+|---|---|---|
+| `workflows` | 441,634 | 22,082 |
+| `checkpoints` | 83,678 | 4,184 |
+| `checkpoints_by_workflow`, `workflows_by_task`, `schedule` | 7,797 | 390 |
+| everything else (nodes, records, beacons, …) | 19,900 | |
+| **total** | **553,009** | |
+
+**About 96% of the state is workflows and their checkpoints.** The pool's copy grows with the pool, by about 730 bytes per node; the rest grows with the roles. At a million workflows, the state would be about 27 GB at a pool of 6, and more at real pool sizes.
+
+### 31.2 What was found
+
+Three facts constrain how a workflow can be removed.
+
+1. **A workflow is the one-time key of its own registration** (§30.3, `ONE_TIME_KEYS`: "the workflow id, never removed"). A registration has no expiry. If the workflow were deleted, anyone holding the old signed registration could submit it again. It would be applied again under the requester's signature: a new pool frozen, roles drawn and work assigned.
+
+2. **A workflow id must never name two workflows.** Grant ids are derived from it (`{workflow_id}.grant.{role}`). Most operations on a workflow name it only by its id:
+   - publishing an answer;
+   - attesting checks;
+   - recording a synthesis;
+   - the missed operations.
+
+   If an id were registered again after its workflow left, an old signed operation could apply to the new workflow. For example:
+   - an old attestation would attest the new workflow's outcomes;
+   - an old synthesis would be recorded and counted for it;
+   - an old role checkpoint could use a new grant with the same id.
+
+   Remembering every retired id would keep a set that grows with history, which is what §30 removed.
+
+3. **The state still reads finished workflows** in three places:
+   - **revealing a calibration set:** every task of the set must have a finished workflow registered after the commitment (`_validate_calibration_reveal`);
+   - **scoring a sealed answer:** the workflow must have a synthesis and no score yet (`scoreCalibration`);
+   - **reports outside consensus:** `settlement_report`, the calibration recount (`calibration.py`) and the CLI totals.
+
+   A calibration commitment has no reveal deadline, so the state cannot tell when a finished workflow is no longer needed for a reveal.
+
+What does not depend on finished workflows:
+- **Reputation:** `records` is updated when a workflow synthesizes, not recomputed from the workflows.
+- **The operator counters:** `reveal_records` and `missed_syntheses`.
+- **A retired workflow's role checkpoints.** Each names a grant, its replay protection, and a checkpoint that names a grant of an unregistered workflow is refused. So a replayed role checkpoint is still refused once its workflow and its checkpoint id are gone.
+
+### 31.3 Decision
+
+1. **A registration expires.** The signed registration body gains `register_by`, a height. A registration is refused once `register_by` is behind the block being executed, and refused if `register_by` is more than `registration_window` heights ahead.
+
+2. **A workflow id carries its expiry.** A workflow id must end in `.r<register_by>`, with the body's own `register_by` (for example `wf-42.r18000`). So once a registration's `register_by` has passed, no registration with that id can be valid again. A replay of the old one, or a new one reusing the id, is refused by the height alone, without the state remembering the id. Item 31.2.2 is then met by construction. Grant ids, and every operation that names a workflow, keep their form.
+
+3. **A finished workflow retires.** It leaves the state once all of these hold:
+   - **it has ended** (Amendment 4, §15): synthesized, `insufficient`, missed reveal or missed synthesis;
+   - **nothing of it is open:**
+     - no active grant;
+     - not in the settlement queue;
+     - no answer pending;
+     - no deadline scheduled;
+   - **no calibration set still needs it.** Either no unrevealed set was committed at or before its registration height, or the set it belongs to is revealed and the workflow is scored, or that set's score window has passed (item 5);
+   - **`workflow_retention` heights have passed since it ended,** and its `register_by` has passed.
+
+   With it go:
+   - its checkpoints;
+   - its entry in `checkpoints_by_workflow`;
+   - its id in `workflows_by_task` (the task's entry, once empty);
+   - its synthesis ids;
+   - any remaining entry naming it in `unclosed`, `answer_pending` or `schedule`.
+
+   `check_indexes` (§29) checks that no index names a retired workflow.
+
+4. **Retirement runs at the end of a block, not by an operation.** No one submits anything, and every validator does the same thing.
+   - **The queue.** A workflow joins a retirement queue when it ends. The queue is built like the settlement queue (§28.2 item 2): a map from position to id, with a head and a tail.
+   - **Each block.** At the end of each block, the state machine retires workflows from the head, at most `max_retirements_per_block` of them. It stops at the first workflow not yet eligible.
+   - **Holds.** A workflow held by a calibration set holds the queue behind it. The hold is bounded by the calibration windows (item 5).
+   - **Cost.** A block retires at most a fixed number of workflows and changes a bounded number of leaves.
+
+5. **Calibration sets get deadlines.**
+   - **Reveal.** A commitment must be revealed within `calibration_reveal_window` heights of its commit. After that, it is recorded as missed: it scores nothing and holds nothing, as a missed checks reveal (`missedReveal`) does.
+   - **Scoring.** A revealed set's workflows can be scored within `calibration_score_window` heights of the reveal. After that, they can retire unscored.
+
+   Both deadlines are checked at the end of the block, from a schedule by height, so no operation has to be submitted.
+
+6. **Nothing that records keep is lost.**
+   - Records, the operator counters and the requesters are untouched.
+   - The blocks remain the full history.
+   - The app hash covers the state without the retired workflows. A block's hash still covers the workflows that block changed, up to the block that retired them.
+
+7. **Reports read an archive.** Each node writes a retired workflow, with its checkpoints, to a local archive as it retires it. The archive is outside the app hash and can be rebuilt by replaying blocks. `settlement_report`, the calibration recount and the CLI totals read both the state and the archive.
+
+8. **The parameters are consensus parameters in the genesis,** as the block interval is (Amendment 6, §18). Their defaults are below; the build measures them (§31.5 item 7) and may propose other values.
+
+   | Parameter | Default | Why |
+   |---|---|---|
+   | `registration_window` | 1,000 heights | A registration is submitted within about 17 minutes at one block a second. A longer window only delays retirement. |
+   | `workflow_retention` | 10,000 heights | The same as a grant's lifetime (§15.2 item 5). Every grant has expired before its workflow retires, and clients have about 3 hours to read a finished workflow from the state. |
+   | `max_retirements_per_block` | 256 | The same bound as `max_comparisons_per_block` (Amendment 9). |
+   | `calibration_reveal_window` | 100,000 heights | About 28 hours for every task of a set to run and finish. |
+   | `calibration_score_window` | 10,000 heights | Scoring follows the reveal. |
+
+### 31.4 Why this is safe, and what it costs
+
+- **Replays stay refused, with no set of ids.** Each operation that names a retired workflow is refused:
+  - a registration, by its `register_by` (item 31.3.1), as is any registration of the same id (item 31.3.2);
+  - a role checkpoint, because its grant's workflow is not registered (§31.2);
+  - every other operation, because its workflow is unknown.
+
+  §30.5 item 1's replay test is extended to replays after retirement.
+- **Ids cannot be reused,** by item 31.3.2, without a set of retired ids.
+- **The state's size follows live work, not history.** A workflow stays for at most:
+  - its run;
+  - `workflow_retention`;
+  - any calibration hold.
+
+  So the state holds the workflows of about the last `workflow_retention` heights, plus those still running.
+- **What it costs.**
+  - **Clients.** A requester signs `register_by`, and the workflow id carries it. Existing workflow ids do not have this form, and a registration in the Phase 1 log has no `register_by`. As in §28.2 item 6 and §30.4, no network is running, and the mock runs register new workflows.
+  - **Calibration suppliers** get a reveal deadline.
+  - **Clients and auditors** read a finished workflow from the state only for `workflow_retention` heights. After that they read the archive or the blocks.
+- **The app hash changes value,** because registrations change and the state no longer holds retired workflows.
+
+### 31.5 Checks, fixed before the build
+
+1. **Registration expiry:** a registration past its `register_by`, more than `registration_window` ahead, or whose id does not end in `.r<register_by>` is refused with code 1.
+2. **Retirement:** a finished workflow retires exactly when §31.3 item 3 holds, and not one height before. It is gone from the state and from every index, and `check_indexes` passes.
+3. **Replays after retirement** are refused by state for every operation of a retired workflow, including:
+   - its registration;
+   - a role checkpoint;
+   - an attestation;
+   - a synthesis.
+
+   A new registration reusing the id is refused.
+4. **The cap and the holds:**
+   - a block retires at most `max_retirements_per_block` workflows;
+   - a workflow held by an unrevealed calibration set is not retired, nor is anything behind it in the queue;
+   - a set past its reveal window is recorded missed and the hold ends;
+   - a revealed set's unscored workflows retire after the score window.
+5. **Calibration still works:** a set revealed and scored within its windows is accepted and scored as today.
+6. **Reports:** `settlement_report`, the calibration recount and the CLI totals give the same numbers from the state and the archive as from a state with nothing retired. The archive rebuilt from blocks equals the one written.
+7. **Measured:**
+   - the state's size and the cost of a block with retirements, after 100,000 workflows, against the same run with retirement off;
+   - the per-block cost with `max_retirements_per_block` retirements due.
+8. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes, the workflow ids and the registrations' new field.
+
+### 31.6 Considered and not chosen
+
+- **Tombstones: keep each retired id.** This is simpler, and retirement would need no `register_by`. But it keeps an entry per workflow forever, a set that grows with history, which §30 removed for operations.
+- **Derive grant ids, and the workflow every operation names, from the registration's hash.** This would also prevent id reuse. But it changes every operation that names a workflow, and it still needs `register_by` to refuse a replayed registration.
+- **An operation that retires a workflow,** submitted by anyone. It needs no work at the end of a block. But it adds a key and a cap of its own, and a workflow nobody retires stays.
+- **A per-task summary kept for calibration reveals** in place of the reveal deadline (§31.3 item 5). It keeps an entry per task forever.
+- **Pruning only the pool's copy.** The pool is the largest single part, but `pool_hash` is all the role assignment needs once the draw is recorded. This saves about 20% of a workflow and does not bound the state. It can be done as well, separately.
+
+### 31.7 What it does not settle
+
+1. **Other state that grows with history:**
+   - beacon rounds (about 110 bytes a round);
+   - checkpoints of workflows never registered (Phase 1's path, protected by signer sequences);
+   - nodes, requesters, checkers and calibration sets, which are never removed.
+
+   They are small beside workflows, and recorded for a later amendment.
+2. **State sync for new validators.** A new validator still replays every block. With the state bounded, a snapshot becomes small enough to offer; that is a separate amendment.
+3. **Syntheses per workflow** (§30.7 item 1) stay unbounded while the workflow is in the state. Retirement bounds how long they are kept.
