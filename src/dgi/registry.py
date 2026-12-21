@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import os
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -169,6 +170,8 @@ class WorkflowState:
     grant_status: dict[str, str] = field(default_factory=dict)
     contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
     syntheses: list[dict[str, Any]] = field(default_factory=list)
+    # The operation ids of the syntheses recorded, the one-time key of ``recordSynthesis`` (Amendment 13).
+    synthesis_ids: set[str] = field(default_factory=set)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
     corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
     sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
@@ -209,7 +212,6 @@ class RegistryState:
     nodes: dict[str, NodeRecord] = field(default_factory=dict)
     checkpoints: dict[str, dict[str, Any]] = field(default_factory=dict)
     signer_sequences: dict[str, int] = field(default_factory=dict)
-    op_ids: set[str] = field(default_factory=set)
     requesters: dict[str, str] = field(default_factory=dict)  # requester_id -> public key
     workflows: dict[str, WorkflowState] = field(default_factory=dict)
     beacons: list[dict[str, Any]] = field(default_factory=list)  # {"round", "height", "value"}
@@ -294,7 +296,7 @@ class RegistryState:
 
 # The collection fields of the state, each a part of the state tree (Amendment 11).
 COLLECTIONS = (
-    "operators", "nodes", "checkpoints", "signer_sequences", "op_ids", "requesters", "workflows",
+    "operators", "nodes", "checkpoints", "signer_sequences", "requesters", "workflows",
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
     "requester_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
@@ -511,12 +513,40 @@ def beacon_value(network_id: str, beacon_seed: str, round_: int) -> str:
 # and no effect. The text of the rejection is kept as a log, outside the app hash.
 CODE_APPLIED = 0
 CODE_REJECTED = 1  # a protocol rule refused it (a RegistryError)
-CODE_DUPLICATE = 2  # its op_id was already applied (§3.4: a duplicate is rejected, not an error)
+CODE_DUPLICATE = 2  # its op_id was applied earlier in the same block (§3.4; Amendment 13)
 
 CODE_AT_CAP = 4  # a draw that would raise the roles with a deadline above G_max (§10.6.3 item 11)
 # (Code 3 is the orderer's "mempool full", which is never in a block.)
 
 DUPLICATE_MESSAGE = "duplicate operation (replay)"
+CHECK_REPLAY_ENV = "DGI_CHECK_REPLAY"
+
+# The one-time key each operation uses up (ADR 0007 Amendment 13, §30.2): once an operation is
+# applied, its handler refuses the same request, so no set of used operation ids is kept. An
+# operation is admitted only with its key named here; tests/test_replay_protection.py checks the table covers
+# the handler table, and with DGI_CHECK_REPLAY every applied operation is replayed at once.
+ONE_TIME_KEYS: dict[str, str] = {
+    "registerNode": "the node id, never removed",
+    "activateNode": "the node's status, Registered to Active, one way",
+    "updateProvenance": "the node's provenance version, which must be the next",
+    "recordCheckpoint": "the checkpoint id, never removed; and a role's grant, used once, or the signers' sequences",
+    "registerWorkflow": "the workflow id, never removed",
+    "beaconRound": "the round, which must be the next",
+    "roleAssignment": "the workflow's assignment, made once",
+    "recordWithdrawal": "the role's grant, which leaves the issued status once",
+    "assignCorroboration": "the workflow's third solver, drawn once",
+    "recordSynthesis": "the synthesis's operation id, kept per workflow",
+    "commitCalibration": "the set id, never removed",
+    "revealCalibration": "the set's reveal, made once",
+    "scoreCalibration": "the workflow's score, made once",
+    "registerRequester": "the requester id, never removed",
+    "publishAnswer": "the role's pending answer, published once",
+    "revealChecks": "the workflow's reveal, made once",
+    "missedReveal": "the workflow's missed reveal, recorded once",
+    "registerChecker": "the checker id, never removed",
+    "attestChecks": "the (checker, workflow) pair, attested once",
+    "missedSynthesis": "the workflow's missed synthesis, recorded once",
+}
 INCLUSION_REPORTS = "inclusionReports"
 # Operations that may carry only their request (§11.2), and the fields of the request.
 REQUEST_FIELDS = {
@@ -618,6 +648,11 @@ class StateMachine:
         self._block_head = GENESIS_HASH  # the chain head at the end of the previous block
         # Keys of state an applied operation may have changed, for the incremental app hash.
         self.touched: dict[str, set[str]] = {"nodes": set(), "workflows": set(), "calibration_sets": set()}
+        # The request ids applied in the open block, for the duplicate code (§3.4). Not state.
+        self._block_ids: set[str] = set()
+        # With DGI_CHECK_REPLAY set (the tests), every applied operation is validated again at once
+        # and must be refused by the one-time key it used up (Amendment 13).
+        self._check_replay = bool(os.environ.get(CHECK_REPLAY_ENV))
         # Validations done by check(), by op_id, with the state they were done against.
         self._checked: dict[str, tuple[tuple[int, str], Any]] = {}
         # The open block's inclusion reports (§10.6.6): None if it has none to carry, "" if the
@@ -645,6 +680,7 @@ class StateMachine:
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
         self._ending = {}
         self._attested = set()
+        self._block_ids = set()
         self._run_schedule(block.height)
 
     def end_block(self) -> None:
@@ -656,6 +692,7 @@ class StateMachine:
         self._drop_expired(self._block.height)
         self.state.height = self._block.height
         self._block = None
+        self._block_ids = set()
         self._checked.clear()
 
     def _end_workflows(self) -> None:
@@ -927,7 +964,9 @@ class StateMachine:
         if operation == INCLUSION_REPORTS:
             return self._apply_reports(context)
         op_id, used = operation_id(operation, payload), used_id(operation, payload)
-        if used in self.state.op_ids:
+        # A copy of a request applied earlier in this block is a duplicate (§3.4). A copy of one
+        # applied in an earlier block is refused by the one-time key it used up (Amendment 13).
+        if used in self._block_ids:
             return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
         checked = self._checked.pop(op_id, None)
         if checked is not None and checked[0] == (self.state.height, self.state.head_hash):
@@ -943,7 +982,9 @@ class StateMachine:
                 return Result(CODE_REJECTED, str(e))
         commit()
         self._touch(operation, payload)
-        self.state.op_ids.add(used)
+        self._block_ids.add(used)
+        if self._check_replay:
+            self._refuses_replay(operation, payload)
         # The Phase 1 entry carries the full payload, and its op_id is that payload's, as in Phase 1
         # (§11.2 item 5). A request-only operation gets its full payload from the handler.
         full = getattr(commit, "full", payload)
@@ -975,8 +1016,6 @@ class StateMachine:
         if operation == INCLUSION_REPORTS:
             return Result(CODE_REJECTED, "inclusion reports are made by the proposer, not submitted")
         op_id = operation_id(operation, payload)
-        if used_id(operation, payload) in self.state.op_ids:
-            return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
         try:
             commit = self._handler(operation)(payload)
         except CapError as e:
@@ -998,8 +1037,26 @@ class StateMachine:
         """The chain head at the end of the previous block (§11.2 item 2)."""
         return self._block_head if self._block is not None else self.state.head_hash
 
+    def _refuses_replay(self, operation: str, payload: Any) -> None:
+        """For checks: the request just applied, validated again at once, is refused by the one-time
+        key it used up (Amendment 13). Not at the cap: a cap frees, a used key does not."""
+        try:
+            self._handler(operation)(request_of(operation, payload))
+        except CapError as e:
+            raise RuntimeError(f"a replay of {operation} was refused only at the cap: {e}") from e
+        except RegistryError:
+            return
+        raise RuntimeError(f"a replay of {operation} would be applied again (Amendment 13)")
+
     def _handler(self, operation: Any):
-        handler = {
+        handler = self.handlers().get(operation) if isinstance(operation, str) else None
+        if handler is None:
+            raise RegistryError(f"unsupported operation {operation!r}")
+        return handler
+
+    def handlers(self) -> dict[str, Any]:
+        """Each operation and its handler, which validates and returns the change."""
+        return {
             "registerNode": self._validate_register,
             "activateNode": self._validate_activate,
             "updateProvenance": self._validate_provenance_update,
@@ -1020,10 +1077,7 @@ class StateMachine:
             "registerChecker": self._validate_checker,
             "attestChecks": self._validate_attestation,
             "missedSynthesis": self._validate_missed_synthesis,
-        }.get(operation) if isinstance(operation, str) else None
-        if handler is None:
-            raise RegistryError(f"unsupported operation {operation!r}")
-        return handler
+        }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
         """Record which nodes, workflows and calibration sets an applied operation may have
@@ -2317,6 +2371,8 @@ class StateMachine:
         if payload["network_id"] != self.network_id:
             raise RegistryError("synthesis for a different network")
         wf = self.workflow(str(payload["workflow_id"]))
+        if operation_id("recordSynthesis", payload) in wf.synthesis_ids:
+            raise RegistryError(f"this synthesis is already recorded for workflow {wf.workflow_id}")
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
         cr = wf.checks
@@ -2370,9 +2426,12 @@ class StateMachine:
         holders.pop(selection.CORROBORATION, None)  # the third solver enters no quality record (ADR 0005)
         self._check_substance(wf, payload)
 
+        synthesis_id = operation_id("recordSynthesis", payload)
+
         def commit() -> None:
             first = not wf.syntheses
             wf.syntheses.append(payload)
+            wf.synthesis_ids.add(synthesis_id)
             if first:  # the workflow ends, at the end of the block (Amendment 4, §15.2 item 1)
                 self._ending.setdefault(wf.workflow_id, False)
             if first and cr is not None:  # the solvers were counted at settlement (§11.5.2 item 3)
@@ -2694,7 +2753,8 @@ class LocalRegistry:
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded
         once (same content, same op_id): returns None and changes nothing."""
-        if operation_id("recordSynthesis", payload) in self.state.op_ids:
+        wf = self.state.workflows.get(payload.get("workflow_id")) if isinstance(payload, dict) else None
+        if wf is not None and operation_id("recordSynthesis", payload) in wf.synthesis_ids:
             return None
         return self._append("recordSynthesis", payload)
 

@@ -65,7 +65,8 @@ def test_lifecycle_and_epochs(setup):
 
 def test_cannot_register_twice_or_with_bad_signature(setup):
     reg, op, keys = setup
-    with pytest.raises(RegistryError, match="replay"):  # byte-identical resubmission
+    # A byte-identical resubmission in a later block is refused by the id it used up (Amendment 13).
+    with pytest.raises(RegistryError, match="already registered"):
         reg.register_node(build_registration(NET, spec("node-a"), op, keys["node-a"]))
     with pytest.raises(RegistryError, match="already registered"):  # same id, new key: identity takeover
         reg.register_node(build_registration(NET, spec("node-a"), op, KeyPair.generate()))

@@ -53,7 +53,7 @@ def populated() -> RegistryState:
         s.nodes[f"node-{i}"] = node(i)
     s.checkpoints["cp-1"] = {"participants": [{"node_id": "node-1"}]}
     s.signer_sequences.update({"node-1": 3, "node-2": 1})
-    s.op_ids.update({"sha256:01", "sha256:02", "sha256:03"})
+    s.signer_sequences.update({"node-3": 7})
     s.requesters["req-1"] = "rkey"
     s.workflows["wf-1"] = WorkflowState(workflow_id="wf-1", height=1, body={"requirements": {"task_kind": "math"}},
                                         pool=[], pool_hash="h")
@@ -101,9 +101,9 @@ def test_the_incremental_root_equals_the_full_root_after_random_changes():
         for _ in range(20):
             r, k = rng.randrange(12), f"k{rng.randrange(40)}"
             if r == 0:
-                s.op_ids.add(k)
+                s.suppliers[k] = f"key-{batch}"
             elif r == 1:
-                s.op_ids.discard(k)
+                s.suppliers.pop(k, None)
             elif r == 2:
                 s.reveal_records.setdefault(k, {"due": 0, "missed": 0})["due"] += 1
             elif r == 3:
@@ -131,14 +131,24 @@ def test_the_incremental_root_equals_the_full_root_after_random_changes():
         assert not s.changes
 
 
+def test_a_tracked_set_logs_what_it_adds_and_removes():
+    log = set()
+    t = TrackedSet("ids", log, ["a"])
+    log.clear()
+    t.add("b")
+    t.discard("a")
+    t |= {"c"}
+    assert log == {("ids", "b"), ("ids", "a"), ("ids", "c")} and t == {"b", "c"}
+
+
 def test_a_collection_replaced_whole_is_tracked():
     s = populated()
     m = machine_of(s)
     hasher = StateHasher()
     hasher.app_hash(m)
     s.open_grants = {"g-9": "wf-9"}
-    s.op_ids = {"sha256:ff"}
-    assert isinstance(s.open_grants, TrackedDict) and isinstance(s.op_ids, TrackedSet)
+    s.suppliers = {"sup-9": "k9"}
+    assert isinstance(s.open_grants, TrackedDict) and isinstance(s.suppliers, TrackedDict)
     assert hasher.app_hash(m) == StateHasher.full(m)
 
 
@@ -152,7 +162,7 @@ def entry_changes():
 
     return {
         "queued workflow": queued,
-        "op id": lambda s: s.op_ids.add("sha256:04"),
+        "supplier": lambda s: s.suppliers.update({"sup-2": "k2"}),
         "beacon": lambda s: s.beacons[0].update(value="other"),
         "nested record": nested,
         "record kind": lambda s: s.records.setdefault("pairing", {}),
@@ -182,8 +192,8 @@ def test_changing_any_one_entry_changes_the_root(kind):
 def test_the_tree_is_the_same_function_of_the_entries_whatever_the_order():
     a, b = RegistryState(), RegistryState()
     for i in range(50):
-        a.op_ids.add(f"x{i}")
-        b.op_ids.add(f"x{49 - i}")
+        a.suppliers[f"x{i}"] = "k"
+        b.suppliers[f"x{49 - i}"] = "k"
     assert StateHasher.full(machine_of(a)) == StateHasher.full(machine_of(b))
     # Paths keep collections apart: the same key in two maps is two leaves.
     c, d = RegistryState(), RegistryState()
@@ -224,13 +234,14 @@ def test_positions_keep_counting_after_the_queue_empties(cfg):
 # The cost (Amendment 11 item 1)
 # ---------------------------------------------------------------------------
 
-CHANGES = 256  # of each kind, per block: settled, revealed, new operation ids
+CHANGES = 256  # of each kind, per block: settled, revealed, new signer sequences
 
 
 def sized_state(n: int) -> RegistryState:
-    """A state with n operation ids and a settlement queue n long."""
+    """A state with n signer sequences and a settlement queue n long. (Before Amendment 13 this
+    measured n used operation ids, a set; the state no longer keeps one.)"""
     s = RegistryState()
-    s.op_ids = {f"sha256:{i:064x}" for i in range(n)}
+    s.signer_sequences = {f"signer-{i:064x}": i for i in range(n)}
     s.settlement_queue = {i: f"wf-{i}" for i in range(n)}
     s.settlement_tail = n
     return s
@@ -242,7 +253,7 @@ def block_ms(m: SimpleNamespace, hasher: StateHasher, j: int) -> float:
         del s.settlement_queue[s.settlement_head]
         s.settlement_head += 1
         s.enqueue(f"wf-{j}-{s.settlement_tail}")
-        s.op_ids.add(f"sha256:{j}-{s.settlement_tail}")
+        s.signer_sequences[f"signer-{j}-{s.settlement_tail}"] = j
     start = time.perf_counter()
     hasher.app_hash(m)
     return (time.perf_counter() - start) * 1000
@@ -250,7 +261,8 @@ def block_ms(m: SimpleNamespace, hasher: StateHasher, j: int) -> float:
 
 def test_a_block_costs_about_the_same_at_ten_thousand_and_a_million_entries():
     """Measured on the build machine, 768 changed entries a block (the hash only):
-    10,000 op ids and queue entries: about 5 ms; 1,000,000 of each: about 11 ms. The whole state
+    10,000 entries in each of two maps (signer sequences, before Amendment 13 operation ids)
+    and the queue: about 5 ms; 1,000,000 of each: about 11 ms. The whole state
     hashed at 1,000,000 entries, as before the amendment, took about 1 s. A block's cost grows only
     with its buckets' sizes, n / 65,536 entries each."""
     medians = {}

@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # Every block of every test checks its incremental app hash against a full hash of the state
 # (ADR 0007 §11.6 item 5, dgi.orderer.StateHasher).
 os.environ.setdefault("DGI_CHECK_APP_HASH", "1")
+# Every operation applied in every test is validated again at once and must be refused by the
+# one-time key it used up (ADR 0007 Amendment 13, dgi.registry.ONE_TIME_KEYS).
+os.environ.setdefault("DGI_CHECK_REPLAY", "1")
 
 
 @pytest.fixture(scope="session")
