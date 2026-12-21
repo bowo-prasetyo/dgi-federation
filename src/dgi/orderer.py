@@ -314,10 +314,10 @@ class StateHasher:
         state = machine.state
         # A copy, then clear: a query between blocks may log a read (it changes nothing) while this
         # runs, and must not change the set being read.
-        changes = list(state.changes)
+        changes = set(state.changes)
         state.changes.clear()
         for name, keys in machine.touched.items():
-            changes.extend((name, key) for key in keys)
+            changes.update((name, key) for key in keys)
             keys.clear()
         if self._loaded:
             self._tree.apply(changes, lambda path: getattr(state, path))
