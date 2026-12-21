@@ -53,11 +53,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from . import acceptance, calibration, records, schemas, selection
+from .statetree import RecordsDict, TrackedDict, TrackedList, TrackedSet, collection_leaves
 from .canonical import content_hash, hash_value
 from .consensus import ConsensusParams, answer_role_key, role_key
 from .keys import KeyPair, verify
@@ -231,8 +232,76 @@ class RegistryState:
     missed_syntheses: dict[str, int] = field(default_factory=dict)
     # Revealed workflows whose bounded comparisons have not all run, in reveal order: reveal
     # height, then position in the block (Amendment 9). At most ``max_comparisons_per_block``
-    # comparisons run at the end of each block, from the front.
-    settlement_queue: list[str] = field(default_factory=list)
+    # comparisons run at the end of each block, from the front. A map from position to workflow,
+    # the front at ``settlement_head`` and the next free position at ``settlement_tail``, so a
+    # block changes only the entries it adds and removes (Amendment 11).
+    settlement_queue: dict[int, str] = field(default_factory=dict)
+    settlement_head: int = 0
+    settlement_tail: int = 0
+
+    # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
+    # Every collection field is held in a tracked container that logs (path, key) of each entry it
+    # writes, or hands out to be changed in place, to ``changes``; the app hash rehashes only those
+    # (``dgi.statetree``). The four keyed maps are changed in place without a read through the map,
+    # so their in-place changes are logged by ``StateMachine.touched`` instead.
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "changes", set())
+        for name in COLLECTIONS:
+            setattr(self, name, getattr(self, name))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        changes = self.__dict__.get("changes")
+        if name in COLLECTIONS and changes is not None:
+            old = self.__dict__.get(name)
+            value = _track(name, value, changes)
+            for coll in (old, value):
+                if coll is not None:
+                    changes.update((p, k) for p, k, _ in collection_leaves(name, coll))
+        object.__setattr__(self, name, value)
+
+    def leaves(self) -> Any:
+        """Every leaf of the state tree: (path, key, value)."""
+        for name in COLLECTIONS:
+            yield from collection_leaves(name, getattr(self, name))
+
+    def scalars(self) -> dict[str, Any]:
+        """The fields that are not collections, committed directly by the app hash."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in COLLECTIONS}
+
+    def enqueue(self, workflow_id: str) -> None:
+        """Add a revealed workflow at the back of the settlement queue."""
+        self.settlement_queue[self.settlement_tail] = workflow_id
+        self.settlement_tail += 1
+
+    def queued(self) -> list[str]:
+        """The settlement queue, front first."""
+        return [self.settlement_queue[i] for i in range(self.settlement_head, self.settlement_tail)]
+
+
+# The collection fields of the state, each a part of the state tree (Amendment 11).
+COLLECTIONS = (
+    "operators", "nodes", "checkpoints", "signer_sequences", "op_ids", "requesters", "workflows",
+    "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
+    "requester_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
+    "missed_syntheses", "settlement_queue",
+)
+# Maps whose values are changed in place without a read through the map: their in-place changes are
+# logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
+KEYED = ("nodes", "workflows", "calibration_sets", "checkpoints")
+
+
+def _track(name: str, value: Any, changes: set) -> Any:
+    if name == "records":
+        return value if isinstance(value, RecordsDict) and value.log is changes else RecordsDict(name, changes, value)
+    if isinstance(value, (set, frozenset)):
+        return value if isinstance(value, TrackedSet) and value.log is changes else TrackedSet(name, changes, value)
+    if isinstance(value, list):
+        return value if isinstance(value, TrackedList) and value.log is changes else TrackedList(name, changes, value)
+    if isinstance(value, dict):
+        if isinstance(value, TrackedDict) and value.log is changes and value.path == name:
+            return value
+        return TrackedDict(name, changes, value, track_reads=name not in KEYED)
+    raise TypeError(f"state field {name} must be a collection")
 
 
 # ---------------------------------------------------------------------------
@@ -694,9 +763,10 @@ class StateMachine:
         the front of the settlement queue, a workflow with none counting as one, then settle the attested outcomes whose attestations are
         met (§11.5.2 item 2 as Amendment 9 changes it). No operation is needed for either, and the
         records update in the block in which a workflow's last outcome settles."""
-        queue, budget, done = self.state.settlement_queue, self.params.max_comparisons_per_block, 0
-        while done < len(queue) and budget > 0:
-            wf = self.state.workflows[queue[done]]
+        state, budget = self.state, self.params.max_comparisons_per_block
+        queue = state.settlement_queue
+        while state.settlement_head < state.settlement_tail and budget > 0:
+            wf = state.workflows[queue[state.settlement_head]]
             if self._uncompared(wf):
                 budget = self._compare(wf, height, budget)
                 if self._uncompared(wf):
@@ -706,9 +776,8 @@ class StateMachine:
                 # most K workflows leave the queue in a block (Amendment 9, Revision 1).
                 budget -= 1
             self._compared(wf, height)
-            done += 1
-        if done:
-            del queue[:done]
+            del queue[state.settlement_head]
+            state.settlement_head += 1
         for wid in sorted(self._attested):
             self._settle_attested(self.state.workflows[wid], height)
         self._attested = set()
@@ -1624,7 +1693,7 @@ class StateMachine:
             if cr["settled_at"] is None:
                 self._settle_answers(wf, height)
             cr["revealed"] = {"height": height, "checks": checks, "salt": salt}
-            self.state.settlement_queue.append(wf.workflow_id)
+            self.state.enqueue(wf.workflow_id)
 
         return commit
 

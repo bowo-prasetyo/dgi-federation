@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §28, Amendment 11: a state commitment whose cost per block is bounded (proposed 2026-12-21, with its build). It changes §13.1 item 5 and §26.6 item 2;
   - §27, Amendment 10: checker operators named in the genesis (accepted 2026-12-20, built with it). It answers §23.4 and changes §7.4 item 1 and `registerChecker` (§23.2) and `registerNode`;
   - §26, Amendment 9: a settlement queue and a cap on comparisons per block (accepted 2026-12-20, built with it). It changes §11.5.2 item 2 and answers §24.3. Its Revision 1 (§26.8, accepted 2026-12-21, built with it): a workflow with no answer to compare counts as one comparison; it changes §26.2 items 3 and 5;
   - §23, Amendment 8: registering checkers (accepted 2026-12-20, built with it, §24). It adds `registerChecker`, which §7.4 item 1 assumes, and names a checker's environment at registration;
@@ -931,7 +932,7 @@ These join the CometBFT step of §9's build order, except item 2, which joins st
 2. **The application and the engine** (`src/dgi/orderer.py`). The application answers `InitChain`, `CheckTx`, `PrepareProposal`, `ProcessProposal`, `FinalizeBlock`, `Commit`, `Info` and `Query` (§10.3, §10.7). The engine, one validator in process, keeps the mempool and the block chain. A block's hash covers the chain id, height, previous block hash, previous app hash, commit round and its operations. `ProcessProposal` checks structure alone: canonical encoding, the fields, the op_id, the network, the sizes, and that the block extends the committed chain.
 3. **The client interface** (`LocalRegistry`, §3.3) keeps the Phase 1 API, so no caller changed. Each operation is submitted, put in a block of its own and run to `Commit`; the call returns the applied entry. **Replay mode** is the default (§11.6 item 2): no empty blocks. **Clock mode** (`clock=True`, also on `build_federation`) makes empty blocks with `advance`. Waiting for a height to pass is `wait_past`: beacon rounds in replay mode, as in Phase 1, empty blocks in clock mode. The runner's `_wait_out` uses it.
 4. **Persistence** (§10.4). Beside the Phase 1 log `registry.jsonl` are two SQLite stores: `registry.engine.sqlite`, the engine's decided blocks, written before `FinalizeBlock`; and `registry.blocks.sqlite`, the committed blocks with their results and app hash, written at `Commit` in one transaction. The Phase 1 log is appended after that transaction. On start the application replays its blocks from genesis, checking every result and app hash, then the engine and the application compare heights: equal, or the application one block behind and the engine's block replayed; anything else refuses to start. The engine's block is replayed only if it extends the application's chain: its chain id, its height, and the block hash and app hash it names as its parent must be the committed ones, or the node refuses to start. `FinalizeBlock` checks the same of every block it is given, and stops the node on a mismatch, which can only be corruption or a bug (§10.5). (Corrected after review: the first version checked the parents only of the application's own blocks, so a replayed engine block that was consistent with its own hash but named another parent was applied.) Then the log is checked against the blocks: a log that is behind (the process stopped while writing it) is completed, and one that differs is refused. A Phase 1 log with no stores beside it is read as one block per height and must apply in full; if it does not, it is left as it was.
-5. **The app hash** (§3.1, §11.6 item 5) is the hash of the chain head and of a canonical hash of the whole state: one digest per state field, and for the four large maps (nodes, workflows, calibration sets, checkpoints) one digest per key. A key is hashed again only when an applied operation may have changed it; the state machine records which (`StateMachine.touched`). It is the same function of the state as a hash computed from nothing (`StateHasher.full`). The tests set `DGI_CHECK_APP_HASH`, and every block of the whole suite checks that the two agree.
+5. **The app hash** (§3.1, §11.6 item 5) is the hash of the chain head and of a canonical hash of the whole state: one digest per state field, and for the four large maps (nodes, workflows, calibration sets, checkpoints) one digest per key. A key is hashed again only when an applied operation may have changed it; the state machine records which (`StateMachine.touched`). It is the same function of the state as a hash computed from nothing (`StateHasher.full`). The tests set `DGI_CHECK_APP_HASH`, and every block of the whole suite checks that the two agree. (Amendment 11, §28, proposed: one bucketed Merkle tree over every collection of the state, kept up to date from the changes each block makes, replaces the per-field digests.)
 
 ### 13.2 Choices the design left open
 
@@ -1689,13 +1690,13 @@ So §11.5.2 item 2's "at the end of the first block in which r\* is final" becom
 
 ### 26.5 What it does not settle
 
-1. **The backlog's size.** A full block of reveals (about 144,000 workflows, 290,000 comparisons) takes about 1,130 blocks to drain at K = 256: about 19 minutes at a 1-second interval. Every workflow behind it waits that long to settle. (Revision 1, §26.8: a workflow with nothing to compare now takes one unit of K, so a queue of such workflows drains at K a block too.) The queue is hashed in full with each block, like every state field but the four large maps (§13.1 item 5); a queue of 144,000 workflows takes about 25 ms to hash on the build machine.
+1. **The backlog's size.** A full block of reveals (about 144,000 workflows, 290,000 comparisons) takes about 1,130 blocks to drain at K = 256: about 19 minutes at a 1-second interval. Every workflow behind it waits that long to settle. (Revision 1, §26.8: a workflow with nothing to compare now takes one unit of K, so a queue of such workflows drains at K a block too.) The queue is hashed in full with each block, like every state field but the four large maps (§13.1 item 5); a queue of 144,000 workflows takes about 25 ms to hash on the build machine. (Amendment 11, §28, proposed: the queue is a map in the state tree, and a block rehashes only the entries it adds and removes.)
 2. **Shares between operators** (item 26.2.7). One requester operator can fill the queue ahead of the others. Bounding that needs the shares §8 leaves open.
 
 ### 26.6 What is built
 
 1. **`max_comparisons_per_block`** in `ConsensusParams` (`src/dgi/consensus.py`), default 256, checked as a positive integer with the other parameters. It is in the genesis, so a genesis file names it; a genesis written before it reads as 256.
-2. **`settlement_queue`** in the registry's state (`src/dgi/registry.py`): the workflow ids, in reveal order. `revealChecks` appends to it.
+2. **`settlement_queue`** in the registry's state (`src/dgi/registry.py`): the workflow ids, in reveal order. `revealChecks` appends to it. (Amendment 11, §28, proposed: a map from position to workflow, with a head and a tail.)
 3. **Settlement runs from the queue.** At the end of each block, `_settle` runs the comparisons of the workflows at the front of the queue, at most K, then settles the attested outcomes whose attestations are met. A workflow's comparisons that have run are those whose roles have an outcome or are left to attestation, so no other field is added to a workflow's state. The transient set of the block's reveals is gone.
 4. **`attestChecks` is refused while the workflow's comparisons are pending** (`comparison_pending`).
 5. **The runner waits for the comparisons.** After the reveal, the runner's checkers attest only once its workflow has left the queue; while it waits, blocks pass (in replay mode, beacon rounds, as for a deadline).
@@ -1787,3 +1788,87 @@ It replaces "anyone can make two operators" with "the genesis names who may atte
 | CI's mock runs against `main` | the same runs on `main` (`8fac6c1`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs in the runtime provenance id and the ledger's head hash, both of which hash the source (the head hash chains the operations, and the registrations carry the source's hash), and in the new `checker_operators` line of `ledger.settlement` |
 | CI's mock runs on four validators, whose `genesis.json` carries the list, give the same reports as the single-validator orderer | the CometBFT job's last step | passes. Both reports name the two listed operators |
 | A correction to §26.7: the head hash differed there because the source changed, not because of the new state field | — | corrected in §26.7 |
+
+## 28. Amendment 11: a state commitment whose cost per block is bounded
+
+- **Status:** **Proposed** (2026-12-21), with its build, for review. The owner found the gap on 2026-12-21 and decided the design proposed here. It changes §13.1 item 5 and §26.6 item 2, and answers what §26.5 item 1 left about hashing the queue.
+
+### 28.1 Context
+
+Amendment 9 bounded the comparisons a block runs, but not the cost of committing to the state they leave. The app hash (§13.1 item 5) digests four large maps per key, and hashes every other field in full at every block. Two of those fields grow without a bound:
+
+- **the settlement queue** (§26.6 item 2). A flood of reveals can make it grow faster than K a block drains it, and a full block of reveals adds about 144,000 workflows;
+- **the set of used operation ids** (`op_ids`, §8.10), which grows with every operation and never shrinks.
+
+So every validator rehashes them at every block, whatever the block did. On the build machine, a queue of 1,000,000 workflows takes about 120 ms to hash, and 1,000,000 operation ids about 0.9 s, against a block interval of 1 second (§18). The four keyed maps are not bounded either: each block compares their keys with the digests it holds, which costs as much as there are keys. Bounded settlement computation did not bound the cost of committing to settlement state.
+
+### 28.2 Decision
+
+1. **One bucketed Merkle tree commits to every collection in the state.**
+   - Every entry of a collection is a leaf `(path, key, value)`. The path names the collection: a state field, or `records/<kind>` (item 4).
+   - A leaf's id is the sha256 of the canonical JSON of `[path, key]`. Its first two bytes choose its bucket, one of 65,536.
+   - A bucket's digest is the sha256 of its leaves' `leaf id || value digest`, in the order of their ids. A value digest is the sha256 of the value's canonical JSON. An empty bucket's digest is the sha256 of nothing.
+   - 256 level-one nodes each hash 256 bucket digests, in order. The root hashes the 256 level-one digests.
+   - **The app hash** is the hash of the chain head, the root, and the scalar fields: the height, the head hash, the authorization epoch, the beacon seed, the issuer sequence, and the queue's head and tail (item 2).
+   - **At each block, only what changed is rehashed:** the changed leaves, their buckets, and the level-one nodes above those buckets, then the root.
+2. **The settlement queue becomes a map from position to workflow,** with two counters, a head and a tail. A reveal adds its workflow at the tail and moves the tail on. A workflow that leaves the queue is removed at the head, and the head moves on. Positions are never reused. The order is unchanged: reveal height, then position in the block (§26.2 item 2). A block that settles k workflows and admits r reveals changes k + r leaves, and the list's shift on removal is gone.
+3. **The used operation ids and the beacon rounds go into the tree.** `op_ids` is keyed by operation id. `beacons` is keyed by position from 1, which is the round, and is append-only.
+4. **Every field's changes are tracked.**
+   - Each collection is held in a container that records the key of each entry it writes or removes, and of each mutable value it hands out to be changed in place.
+   - The four keyed maps (nodes, workflows, calibration sets, checkpoints) are changed in place after a read through the map. Their in-place changes are recorded as before, by the state machine (`StateMachine.touched`). Adding and removing their keys is now recorded by their containers, so a block no longer compares all of their keys.
+   - **The records are tracked at their second level.** Each kind (`liveness`, `review`, `contribution`, `pairing`, `co_failure`) is a leaf `("records", kind)`, and each node's records of that kind are one leaf, `("records/<kind>", node)`. A changed counter rehashes one node's records of one kind.
+   - A field replaced whole is tracked too: all of its old and new keys count as changed.
+5. **The reference stays.** `StateHasher.full` builds the same tree from nothing. With `DGI_CHECK_APP_HASH` set, as `tests/conftest.py` sets it for every test, every block checks that the incremental and the full hash agree (§13.1 item 5).
+6. **The app hash changes value for every ledger.** No network is running, so no chain has to move from one hash to the other. The stores written before this amendment do not replay under it (§14.2 item 8). A Phase 1 log still imports, since its blocks are replayed and hashed afresh. §9 item 7's replays compare reports, not app hashes, so they are unchanged.
+
+### 28.3 The cost
+
+A block's cost is the leaves it changed, each hashed once, plus their buckets. A bucket holds about n / 65,536 leaves for n entries in the state. Then come the level-one nodes above the changed buckets, at most 256, each 256 digests long, and the root. Nothing else depends on the size of the state.
+
+Measured on the build machine, for a block that settles 256 workflows, admits 256 reveals and applies 256 operations (768 changed leaves), the hash alone:
+
+| State | Per block (median) | Before the amendment |
+|---|---|---|
+| 10,000 operation ids and a queue of 10,000 | about 5 ms | — |
+| 1,000,000 operation ids and a queue of 1,000,000 | about 11 ms | about 1 s (0.9 s for the ids, 0.12 s for the queue) |
+
+At 2,000,000 leaves a bucket holds about 30, and sorting and hashing them is most of the difference between the two rows. Building the tree from nothing at that size takes about 9 s. That happens only once, when a node replays its blocks from genesis or a test checks a block.
+
+### 28.4 Considered and not chosen
+
+- **A cap on the queue's length.** It bounds the hash, but a reveal that finds the queue full has to be refused or wait. Whoever fills the queue then pushes honest requesters past their reveal deadlines, the attack that §26.4 rules out for a cap on reveals.
+- **A rolling hash of the queue alone.** It bounds the queue and leaves `op_ids` and every other field hashed in full.
+- **A sparse Merkle tree of depth 256.** It needs 256 hashes for each change, which costs too much in Python at hundreds of changes a block.
+- **A multiset hash (AdHash, LtHash).** It updates in constant time, but its security rests on parameters chosen with care (AdHash is broken at small sizes), for a gain the bucketed tree already gives.
+
+### 28.5 What it does not settle
+
+1. **The state's growth in memory and on disk.** The tree bounds the cost of committing to the state per block, not the state's size. `op_ids` still grows with every operation. Pruning it needs operations with an expiry height (§8.10), so that an id past its expiry can be dropped and a replay of it refused by the height alone. Workflows are never removed from the state (§15.2 item 5). Both stay open.
+2. **The buckets' size.** At tens of millions of entries a bucket holds hundreds of leaves, and a block's cost grows with them. A third level, or more buckets, would keep them small; either changes the app hash. Not needed at Phase 2's sizes.
+3. **Other work that grows with the state,** found while building this, outside the app hash:
+   - `registerWorkflow` checks that its id is new against every recorded checkpoint, not only against the workflows;
+   - a role's checkpoint (`_role_checkpoint`) is found by a scan of every checkpoint;
+   - a workflow's seed (`seed_for`) is found by a scan of the beacon rounds.
+
+   Each costs as much as the checkpoints or the rounds recorded so far, at every operation that uses it. An index kept in state would bound each. They are recorded here and left to a later amendment.
+
+### 28.6 What is built
+
+1. **`dgi.statetree`** (`src/dgi/statetree.py`): the tree (`StateTree`, `full_root`), and the tracked containers. `TrackedDict` records writes, removals and the reads of mutable values. `RecordsDict` holds the records at their second level. `TrackedSet` holds `op_ids`. `TrackedList` holds `beacons`, which is append-only and refuses any other change.
+2. **The registry's state** (`src/dgi/registry.py`). `RegistryState` wraps each collection field in its container when it is made, and again when a field is replaced. Its change log is not a state field. `settlement_queue` is a map with `settlement_head` and `settlement_tail`. `enqueue` adds at the tail, and `queued()` lists the queue from the front. `_settle` removes at the head, and the reveal enqueues.
+3. **The app hash** (`StateHasher`, `src/dgi/orderer.py`) keeps the tree. At each block it takes the state's change log and `StateMachine.touched`, rehashes what they name, and seals the root with the chain head and the scalar fields. `StateHasher.full` builds it from nothing.
+
+### 28.7 Checks
+
+| Check | Test or run | Result |
+|---|---|---|
+| Every collection field is tracked and has leaves in the tree, the records at both levels | `tests/test_state_tree.py::test_every_collection_field_is_tracked_and_in_the_tree` | passes |
+| After a thousand random writes, removals and in-place changes in fifty blocks, the incremental hash equals the full one at every block | `::test_the_incremental_root_equals_the_full_root_after_random_changes` | passes |
+| A field replaced whole is tracked | `::test_a_collection_replaced_whole_is_tracked` | passes |
+| Changing any one entry changes the root: a queued workflow, an operation id, a beacon, a nested record, a record kind, an operator, a signer sequence, a reveal record, a schedule entry, an unclosed workflow, a checker, the queue's head, the height | `::test_changing_any_one_entry_changes_the_root` (13 cases) | passes |
+| The root does not depend on the order entries were added, and the same key in two fields is two leaves | `::test_the_tree_is_the_same_function_of_the_entries_whatever_the_order` | passes |
+| The queue keeps reveal order across head and tail; emptied positions leave the map; positions keep counting once the queue is empty | `::test_the_queue_keeps_reveal_order_across_head_and_tail`, `::test_positions_keep_counting_after_the_queue_empties` | passes |
+| A block of 768 changes costs about the same at 10,000 as at 1,000,000 entries in `op_ids` and in the queue (§28.3) | `::test_a_block_costs_about_the_same_at_ten_thousand_and_a_million_entries` | passes: about 5 ms and 11 ms. The test allows four times the small case, plus 5 ms, and a tenth of the block interval |
+| The settlement tests, with the queue as a map | `tests/test_settlement.py` | passes |
+| The whole suite, with the CometBFT tests, every block checking the incremental hash against the full one | `pytest` with `DGI_COMETBFT_BIN` | to be run |
+| CI's mock runs against `main` | the same runs on `main` and on this branch | to be run |

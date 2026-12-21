@@ -51,7 +51,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +83,7 @@ from .registry import (
     deadline_sensitive,
     operation_id,
 )
+from .statetree import StateTree, canonical, full_root
 
 APP_VERSION = 1
 # Size limits that ProcessProposal checks (§10.3 item 3). The block size limit and the largest
@@ -287,69 +288,53 @@ def _view_line(entry: dict[str, Any]) -> str:
 # The app hash
 # ---------------------------------------------------------------------------
 
-def _extra(value: Any) -> Any:
-    if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: getattr(value, f.name) for f in fields(value)}
-    if isinstance(value, (set, frozenset)):
-        return sorted(value)
-    raise TypeError(f"{type(value).__name__} is not part of the registry state")
-
-
 def _digest(value: Any) -> str:
     """The hash of a piece of state: canonical JSON (sorted keys, no whitespace, UTF-8), with a
-    dataclass written as the object of its fields and a set as its sorted list. The state holds
-    only what canonical operations put there, so no float reaches it."""
-    data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=_extra)
-    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+    dataclass written as the object of its fields and a set as its sorted list."""
+    return "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
 
 
 class StateHasher:
-    """A canonical hash of the whole state (ADR 0007 §3.1, §11.6 item 5), kept up to date
-    incrementally.
+    """A canonical hash of the whole state (ADR 0007 §3.1, §11.6 item 5), kept up to date at a
+    bounded cost per block (Amendment 11).
 
-    The state hash is the hash of one digest per state field. The four large maps (nodes,
-    workflows, calibration sets, checkpoints) are digested per key, and a key is hashed
-    again only when an applied operation may have changed it (``StateMachine.touched``);
-    a checkpoint is never changed once recorded. Every other field is hashed in full at
-    every block. The result is the same function of the state as :meth:`full`, which hashes
-    everything; with ``DGI_CHECK_APP_HASH`` set, every block checks that they agree.
+    Every collection of the state is a part of one bucketed Merkle tree (``dgi.statetree``): a block
+    rehashes only the entries it changed, their buckets and their buckets' level-one parents. The
+    changes are those the state's tracked containers logged, and those ``StateMachine.touched``
+    logged for the keyed maps changed in place. The app hash is the hash of the chain head, the
+    tree's root and the scalar fields. It is the same function of the state as :meth:`full`, which
+    builds the tree from nothing; with ``DGI_CHECK_APP_HASH`` set, every block checks that they agree.
     """
 
-    KEYED = ("nodes", "workflows", "calibration_sets", "checkpoints")
-
     def __init__(self) -> None:
-        self._digests: dict[str, dict[str, str]] = {name: {} for name in self.KEYED}
+        self._tree = StateTree()
+        self._loaded = False
 
     def app_hash(self, machine: StateMachine) -> str:
         state = machine.state
-        parts: dict[str, str] = {}
-        for name in self.KEYED:
-            items, cache = getattr(state, name), self._digests[name]
-            dirty = set(items.keys() - cache.keys()) | set(cache.keys() - items.keys())
-            if name != "checkpoints":
-                dirty |= machine.touched[name]
-                machine.touched[name].clear()
-            for key in dirty:
-                if key in items:
-                    cache[key] = _digest(items[key])
-                else:
-                    cache.pop(key, None)
-            parts[name] = _digest(cache)
-        for f in fields(state):
-            if f.name not in self.KEYED:
-                parts[f.name] = _digest(getattr(state, f.name))
-        return _digest({"chain_head": state.head_hash, "state": _digest(parts)})
+        # A copy, then clear: a query between blocks may log a read (it changes nothing) while this
+        # runs, and must not change the set being read.
+        changes = list(state.changes)
+        state.changes.clear()
+        for name, keys in machine.touched.items():
+            changes.extend((name, key) for key in keys)
+            keys.clear()
+        if self._loaded:
+            self._tree.apply(changes, lambda path: getattr(state, path))
+        else:
+            self._tree.load(state.leaves())
+            self._loaded = True
+        return self._seal(machine, self._tree.root())
+
+    @staticmethod
+    def _seal(machine: StateMachine, root: str) -> str:
+        state = machine.state
+        return _digest({"chain_head": state.head_hash, "root": root, "scalars": state.scalars()})
 
     @classmethod
     def full(cls, machine: StateMachine) -> str:
         """The same hash, computed from nothing (for checks)."""
-        state = machine.state
-        parts = {name: _digest({k: _digest(v) for k, v in getattr(state, name).items()})
-                 for name in cls.KEYED}
-        for f in fields(state):
-            if f.name not in cls.KEYED:
-                parts[f.name] = _digest(getattr(state, f.name))
-        return _digest({"chain_head": state.head_hash, "state": _digest(parts)})
+        return cls._seal(machine, full_root(machine.state.leaves()))
 
 
 # ---------------------------------------------------------------------------

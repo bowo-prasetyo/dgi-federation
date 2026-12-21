@@ -527,13 +527,13 @@ def test_more_comparisons_than_the_cap_run_in_queue_order_and_the_rest_settle_la
     assert len(calls) == 3
     assert b.cr["outcomes_settled_at"] == h and sorted(b.cr["outcomes"]) == ["derivation", "hypothesis"]
     assert sorted(a.cr["outcomes"]) == ["derivation"] and a.cr["outcomes_settled_at"] is None
-    assert a.reg.machine.state.settlement_queue == [a.wid]
+    assert a.reg.machine.state.queued() == [a.wid]
     assert a.reg.comparison_pending(a.wf)
     a.reg.advance(1)
     assert len(calls) == 4
     assert a.cr["outcomes"]["hypothesis"]["settled_at"] == h + 1 and a.cr["outcomes_settled_at"] == h + 1
     assert a.cr["synthesis_deadline"] == h + 1 + a.reg.machine._window(a.wf, "synthesis_deadline")
-    assert a.reg.machine.state.settlement_queue == []
+    assert a.reg.machine.state.queued() == []
     assert not a.reg.comparison_pending(a.wf)
     # A queued workflow settles to what it would have settled to at once.
     assert {r: o["result"] for r, o in a.cr["outcomes"].items()} == \
@@ -546,7 +546,7 @@ def test_with_room_every_reveal_of_a_block_settles_in_it(cfg):
     cap(a, 4)
     h = reveal_in_one_block([a, b])
     assert a.cr["outcomes_settled_at"] == b.cr["outcomes_settled_at"] == h
-    assert a.reg.machine.state.settlement_queue == []
+    assert a.reg.machine.state.queued() == []
 
 
 def test_an_attestation_is_refused_until_the_comparison_has_run(cfg):
@@ -581,9 +581,10 @@ def test_the_settlement_queue_is_in_the_app_hash(cfg):
     cap(a, 1)
     reveal_in_one_block([a, b])
     machine = a.reg.machine
-    assert machine.state.settlement_queue == [a.wid, b.wid]
+    assert machine.state.queued() == [a.wid, b.wid]
     before = StateHasher.full(machine)
-    machine.state.settlement_queue.reverse()
+    q, front = machine.state.settlement_queue, machine.state.settlement_head
+    q[front], q[front + 1] = q[front + 1], q[front]
     assert StateHasher.full(machine) != before
 
 
@@ -614,14 +615,14 @@ def test_the_worst_block_under_the_cap_stays_within_its_budget(cfg):
         for answer in cr["answers"].values():
             answer["text"] = long
         machine.state.workflows[wf.workflow_id] = wf
-        machine.state.settlement_queue.append(wf.workflow_id)
+        machine.state.enqueue(wf.workflow_id)
         queued.append(wf)
     start = time.perf_counter()
     flow.reg.advance(1)
     elapsed_ms = (time.perf_counter() - start) * 1000
     compared = sum(len(wf.checks["attest_roles"]) + len(wf.checks["outcomes"]) for wf in queued)
     assert compared == k
-    assert len(machine.state.settlement_queue) == 10
+    assert len(machine.state.queued()) == 10
     assert all(r is None for r in (wf.checks["outcomes_settled_at"] for wf in queued))
     # A quarter of the interval, not a tenth: the measured time leaves room for slower machines.
     assert elapsed_ms < interval / 4, f"{k} comparisons took {elapsed_ms:.0f} ms"
@@ -666,7 +667,7 @@ def test_a_workflow_with_no_answer_to_compare_counts_as_one_comparison(cfg):
     assert all(flow.cr["outcomes"] == {} for flow in flows_)
     flows_[0].reg.advance(1)
     assert settled_at(flows_) == [h, h, h, h + 1, h + 1]
-    assert flows_[0].reg.machine.state.settlement_queue == []
+    assert flows_[0].reg.machine.state.queued() == []
 
 
 def test_a_backlog_of_workflows_with_nothing_to_compare_drains_at_most_k_a_block(cfg):
@@ -702,11 +703,11 @@ def test_k_workflows_with_nothing_to_compare_settle_within_the_budget(cfg):
         wf.workflow_id = f"{flow.wid}-z{i}"
         wf.checks.update(outcomes_settled_at=None, synthesis_deadline=None)
         machine.state.workflows[wf.workflow_id] = wf
-        machine.state.settlement_queue.append(wf.workflow_id)
+        machine.state.enqueue(wf.workflow_id)
         queued.append(wf)
     start = time.perf_counter()
     flow.reg.advance(1)
     elapsed_ms = (time.perf_counter() - start) * 1000
     assert sum(wf.checks["outcomes_settled_at"] is not None for wf in queued) == k
-    assert len(machine.state.settlement_queue) == 10
+    assert len(machine.state.queued()) == 10
     assert elapsed_ms < interval / 10, f"{k} settlements took {elapsed_ms:.0f} ms"
