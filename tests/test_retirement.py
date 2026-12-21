@@ -31,6 +31,7 @@ from dgi.registry import (
     latest_register_by,
     request_of,
     settlement_report,
+    task_key,
 )
 from dgi.tasks import load_tasks
 from dgi.workflow import reproduce_checks
@@ -114,7 +115,7 @@ def test_a_finished_workflow_retires_exactly_when_it_may_with_its_checkpoints_an
     assert wid not in state.workflows and not state.retiring()
     assert wid not in state.checkpoints_by_workflow and task_hash not in state.workflows_by_task
     assert not any(cp in state.checkpoints for cp in cps)
-    assert state.task_first_registered[task_hash] == wf.height  # kept (§31.8)
+    assert state.task_first_registered[task_key(task_hash)] == wf.height  # kept (§31.8)
     archived = machine.archive[wid]
     assert archived["retired_at"] == at and archived["workflow"] is wf and sorted(archived["checkpoints"]) == sorted(cps)
     machine.check_indexes()

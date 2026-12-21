@@ -102,6 +102,12 @@ class ConsensusParams:
     # and its workflows can be scored within this many heights of its reveal:
     calibration_reveal_window: int = 100000
     calibration_score_window: int = 10000
+    # A workflow is assigned before its registration height + its seed_delay + this many heights, or it ends
+    # as unassigned; beacon rounds this far (and MAX_SEED_DELAY) behind are pruned (Amendment 15, §32.3):
+    assignment_window: int = 1000
+    # Checkpoints with no grant are accepted only when re-reading a ledger written before ADR 0001
+    # (Amendment 15, §32.3 item 4); no network sets it:
+    checkpoints_without_grant: bool = False
 
     @property
     def max_extension_bytes(self) -> int:
@@ -131,10 +137,12 @@ def check_params(params: ConsensusParams, validators: int) -> None:
     parameters, that breaks one is refused (no operation changes them yet)."""
     for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block",
                  "registration_window", "workflow_retention", "max_retirements_per_block",
-                 "calibration_reveal_window", "calibration_score_window"):
+                 "calibration_reveal_window", "calibration_score_window", "assignment_window"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
+    if type(params.checkpoints_without_grant) is not bool:
+        raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:
         raise GenesisError("block_interval_ms must be a non-negative integer (ADR 0007 §18)")
     if params.e_max > E_MAX_LIMIT:
