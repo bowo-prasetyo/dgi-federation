@@ -74,6 +74,8 @@ def populated() -> RegistryState:
     s.missed_syntheses["op-1"] = 1
     for wid in ("wf-1", "wf-2", "wf-3"):
         s.enqueue(wid)
+    s.checkpoints_by_workflow["wf-1"] = {"hypothesis/node-1": "cp-1"}
+    s.workflows_by_task["sha256:t1"] = ["wf-1"]
     return s
 
 
