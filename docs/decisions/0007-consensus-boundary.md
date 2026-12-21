@@ -1931,5 +1931,6 @@ The tree keeps its shape. The question reopens when either of these happens, whi
 | The check catches a wrong checkpoint index, a wrong task index, and rounds out of height order | `::test_the_check_catches_an_index_that_differs` (3 cases) | passes |
 | The lookups cost about the same at 10,000 as at 1,000,000 checkpoints, rounds and tasks | `::test_the_lookups_cost_about_the_same_at_ten_thousand_and_a_million_entries` | passes: about 4 µs at both, against 0.27 s, 0.31 s and 0.14 s for the scans at 1,000,000 |
 | Calibration sets, revealed through the index | `tests/test_calibration.py` | passes |
-| The whole suite, with the CometBFT tests, every block checking the indexes and the app hash | `pytest` with `DGI_COMETBFT_BIN` | to be run |
-| CI's mock runs against `main` | the same runs on `main` and on this branch | to be run |
+| The whole suite, with the CometBFT tests, every block checking the indexes and the app hash | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,143 tests (1,135 on `main`) |
+| CI's mock runs against `main` | the same runs on `main` (`7d058a0`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs only in the runtime provenance id and the ledger's head hash, which hash the source |
+| CI's mock runs on four validators give the same reports as the single-validator orderer | the CometBFT job's last step | passes |
