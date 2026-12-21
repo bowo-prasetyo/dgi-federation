@@ -625,3 +625,88 @@ def test_the_worst_block_under_the_cap_stays_within_its_budget(cfg):
     assert all(r is None for r in (wf.checks["outcomes_settled_at"] for wf in queued))
     # A quarter of the interval, not a tenth: the measured time leaves room for slower machines.
     assert elapsed_ms < interval / 4, f"{k} comparisons took {elapsed_ms:.0f} ms"
+
+
+# ---------------------------------------------------------------------------
+# Amendment 9, Revision 1: a workflow with no answer to compare counts as one comparison
+# ---------------------------------------------------------------------------
+
+def silent_flows(cfg, tasks, published=()):
+    """Workflows of one federation, contributed, with a short answer deadline. The answers of the
+    tasks in ``published`` are published; every other answer is recorded missed at its deadline,
+    so those workflows are revealed with nothing to compare (§11.5.2 item 1)."""
+    fed = build_federation(cfg, tasks, clock=True)
+    out = []
+    for task in tasks:
+        flow = Flow(cfg, task, fed=fed, answer_deadline=3).contribute()
+        if task.task_id in published:
+            flow.publish()  # before its own deadline, which the later workflows' set-up passes
+        out.append(flow)
+    last = max(flow.cr["answer_deadline"] for flow in out)
+    if out[0].reg.height < last:
+        out[0].reg.advance(last - out[0].reg.height)
+    for flow in out:
+        expect = [] if flow.task.task_id in published else ["derivation", "hypothesis"]
+        assert sorted(flow.cr["missed"]) == expect
+    return out
+
+
+def settled_at(flows_):
+    return [flow.cr["outcomes_settled_at"] for flow in flows_]
+
+
+def test_a_workflow_with_no_answer_to_compare_counts_as_one_comparison(cfg):
+    """Revision 1: with K = 3 and five workflows revealed in one block with every answer missed,
+    three settle at its end and two in the next, in reveal order. Before the revision all five
+    settled at once, with no comparison counted."""
+    flows_ = silent_flows(cfg, [number_task(f"num-{i}") for i in range(5)])
+    cap(flows_[0], 3)
+    h = reveal_in_one_block(flows_)
+    assert settled_at(flows_) == [h, h, h, None, None]
+    assert all(flow.cr["outcomes"] == {} for flow in flows_)
+    flows_[0].reg.advance(1)
+    assert settled_at(flows_) == [h, h, h, h + 1, h + 1]
+    assert flows_[0].reg.machine.state.settlement_queue == []
+
+
+def test_a_backlog_of_workflows_with_nothing_to_compare_drains_at_most_k_a_block(cfg):
+    """Revision 1: workflows with nothing to compare queued behind one that uses the whole budget
+    are not all settled when it leaves the queue: each block settles at most K workflows,
+    whatever they compare, in queue order."""
+    tasks = [number_task("num-a")] + [number_task(f"num-z{i}") for i in range(6)]
+    flows_ = silent_flows(cfg, tasks, published={"num-a"})
+    cap(flows_[0], 2)
+    h = reveal_in_one_block(flows_)
+    assert settled_at(flows_) == [h] + [None] * 6  # num-a's two comparisons use the budget
+    for _ in range(3):
+        flows_[0].reg.advance(1)
+    assert settled_at(flows_) == [h, h + 1, h + 1, h + 2, h + 2, h + 3, h + 3]
+    per_block = {}
+    for at in settled_at(flows_):
+        per_block[at] = per_block.get(at, 0) + 1
+    assert max(per_block.values()) <= 2
+
+
+def test_k_workflows_with_nothing_to_compare_settle_within_the_budget(cfg):
+    """Revision 1: a block whose queue holds more than K workflows with nothing to compare settles
+    exactly K of them, far within a tenth of the block interval (the budget of §26.2 item 5)."""
+    import copy
+
+    (flow,) = silent_flows(cfg, [number_task()])
+    machine = flow.reg.machine
+    k, interval = machine.params.max_comparisons_per_block, machine.params.block_interval_ms
+    reveal_in_one_block([flow])
+    queued = []
+    for i in range(k + 10):
+        wf = copy.deepcopy(flow.wf)
+        wf.workflow_id = f"{flow.wid}-z{i}"
+        wf.checks.update(outcomes_settled_at=None, synthesis_deadline=None)
+        machine.state.workflows[wf.workflow_id] = wf
+        machine.state.settlement_queue.append(wf.workflow_id)
+        queued.append(wf)
+    start = time.perf_counter()
+    flow.reg.advance(1)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert sum(wf.checks["outcomes_settled_at"] is not None for wf in queued) == k
+    assert len(machine.state.settlement_queue) == 10
+    assert elapsed_ms < interval / 10, f"{k} settlements took {elapsed_ms:.0f} ms"

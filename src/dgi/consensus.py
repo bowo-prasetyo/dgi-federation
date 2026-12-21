@@ -88,7 +88,8 @@ class ConsensusParams:
     # about N times this; failed rounds and faulty proposers make it longer.
     block_interval_ms: int = 1000
     # The most bounded comparisons the state machine runs at the end of one block (Amendment 9):
-    # revealed workflows wait in the settlement queue, in reveal order, for blocks with room.
+    # revealed workflows wait in the settlement queue, in reveal order, for blocks with room. A
+    # workflow with no answer to compare counts as one (Revision 1).
     max_comparisons_per_block: int = 256
 
     @property
