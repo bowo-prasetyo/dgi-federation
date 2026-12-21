@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, is proposed as a design. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §30, Amendment 13: replay protection by state, and no set of used operation ids (proposed 2026-12-21, as a design; nothing built). It would change §3.4, §11.2 items 3 and 4 and §24.2 item 5;
   - §29, Amendment 12: no scans of what grows with the ledger's history (accepted 2026-12-21, built with it). It answers §28.5 item 3 and adds to §28.5 item 2;
   - §28, Amendment 11: a state commitment whose cost per block is bounded (accepted 2026-12-21, built with it). It changes §13.1 item 5 and §26.6 item 2;
   - §27, Amendment 10: checker operators named in the genesis (accepted 2026-12-20, built with it). It answers §23.4 and changes §7.4 item 1 and `registerChecker` (§23.2) and `registerNode`;
@@ -95,7 +96,7 @@ Code that today reads `registry.state` or calls `append_beacon` directly goes th
 
 An operation that a block includes but the state machine rejects is kept in the block with its error code, and has no effect. This is how ABCI works, and it keeps the chain honest about what was proposed. In particular:
 
-- **A duplicate is rejected, not an error.** Unsigned operations may be sent by any validator or client (START_HERE §3 item 5). Two copies can reach the same block; the first is applied and the second is rejected as a duplicate.
+- **A duplicate is rejected, not an error.** Unsigned operations may be sent by any validator or client (START_HERE §3 item 5). Two copies can reach the same block; the first is applied and the second is rejected as a duplicate. (Amendment 13, §30, proposed: within one block, still; a copy in a later block is refused by state, with code 1 and the state's reason.)
 - **The first synthesis still counts.** Block order, and the order within a block, decide which synthesis is first. Every validator sees the same order, so every validator counts the same one.
 
 ### 3.5 The Phase 1 log stays, as a view
@@ -631,8 +632,8 @@ Smaller findings are in §11.6.
 
    The state machine computes the effects when it applies the operation, from the state at the operation's position in the block, with the code that recomputes them today (`prepare_role_assignment`, `prepare_withdrawal`, `prepare_corroboration`). It records them in the state and as the operation's result.
 2. **Grant fields at the block's height.** `valid_from` is the height of the block being executed (§4 item 2). `previous_state_hash` is the head of the operation hash chain at the end of the previous block, not at the previous position. `issuer_sequence` is still counted per position; the state machine counts it, so no submitter has to predict it.
-3. **The operation id is the request's.** The ordering layer, the duplicate check and the inclusion reports (§10.6.3 item 2) use it. Two copies of one request are the same operation, whenever and by whomever they were submitted. A signed `no_answer` or `withdrawn` keeps one id from the moment its holder signs it, so the condition of §10.6.4 holds for an honest node.
-4. **Only applied operations count as used.** A rejected operation stays in its block with its code (§3.4), but its id does not enter the set of used ids. A request refused at the open-role cap (§10.6.3 item 11), or a draw submitted before its seed exists, can be submitted again unchanged. A signed request is valid only while its signer holds the role it names, so this gives a replay nothing its signer did not sign for.
+3. **The operation id is the request's.** The ordering layer, the duplicate check and the inclusion reports (§10.6.3 item 2) use it. Two copies of one request are the same operation, whenever and by whomever they were submitted. A signed `no_answer` or `withdrawn` keeps one id from the moment its holder signs it, so the condition of §10.6.4 holds for an honest node. (Amendment 13, §30, proposed: the duplicate check keeps only the block's own ids; a later copy is refused by the one-time key its operation used up.)
+4. **Only applied operations count as used.** A rejected operation stays in its block with its code (§3.4), but its id does not enter the set of used ids. A request refused at the open-role cap (§10.6.3 item 11), or a draw submitted before its seed exists, can be submitted again unchanged. A signed request is valid only while its signer holds the role it names, so this gives a replay nothing its signer did not sign for. (Amendment 13, §30, proposed: there is no set of used ids; an operation refused at the cap uses up no one-time key, so it can still be sent again.)
 5. **The Phase 1 log is unchanged.** The applied-operations log of §3.5 writes each of these operations with its full payload, request and effects together, in the Phase 1 entry format. With one operation per block, `valid_from` is `height + 1` and the previous block's chain head is today's `head_hash`, so the log is identical to Phase 1's and §9 item 1 still holds.
 6. **Clients.** The `prepare_*` functions stay as queries that show what a request would produce against committed state. Nothing requires a client to call them before submitting.
 
@@ -1554,7 +1555,7 @@ Settlement, checkers, the bounded comparison, the identity test, records updatin
 2. **The limits** (item 24.1.1): 10⁸ steps, 40-digit literals, exponents to 64, 512 nodes, depth 64, D up to 2¹⁰, t = 2, 64-bit points. On every benchmark task with candidate answers, wherever the bounded comparison settles a check it gives the outcome today's `check` gives, with and without a test beacon (0 differences).
 3. **Records wait for the workflow's last outcome.** §11.5.2 item 3 updates records "in the block where they settle". A workflow with one role recomputed and one attested updates both when the second settles, because the pair's record (both solvers right or wrong together) needs both outcomes.
 4. **An attestation agrees or differs as a whole.** Support is counted for the whole set of outcomes, not role by role, so one attestation is one vote. The count of differing attestations is kept per role.
-5. **One attestation per checker per workflow.** A second, changed attestation by the same checker is refused. An identical one is a duplicate operation (§3.4).
+5. **One attestation per checker per workflow.** A second, changed attestation by the same checker is refused. An identical one is a duplicate operation (§3.4). (Amendment 13, §30, proposed: in a later block, an identical one is refused as already attested.)
 
 ### 24.3 A finding: how many settlements one block can hold
 
@@ -1934,3 +1935,93 @@ The tree keeps its shape. The question reopens when either of these happens, whi
 | The whole suite, with the CometBFT tests, every block checking the indexes and the app hash | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,143 tests (1,135 on `main`) |
 | CI's mock runs against `main` | the same runs on `main` (`7d058a0`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs only in the runtime provenance id and the ledger's head hash, which hash the source |
 | CI's mock runs on four validators give the same reports as the single-validator orderer | the CometBFT job's last step | passes |
+
+## 30. Amendment 13: replay protection by state, and no set of used operation ids
+
+- **Status:** **Proposed** (2026-12-21), as a design, for review. Nothing is built. It answers §28.5 item 1 for `op_ids`, as the owner asked on 2026-12-21. It departs from the approach agreed then, expiry heights on every operation, for the reason in §30.2; that approach is recorded in §30.6. It would change §3.4, §11.2 items 3 and 4, and §24.2 item 5.
+
+### 30.1 Context
+
+The state machine refuses an operation whose request id is in `op_ids`, the set of every request id ever applied (§11.2 item 3). That set grows with every operation and never shrinks (§28.1). Amendment 11 bounded the cost of committing to it per block, but not its size. Nothing can be dropped from it, because nothing says when an old operation stops being valid.
+
+The agreed plan was to give every operation an expiry height, refuse an operation past it, and drop its id once it expires. Before designing that, it was checked which operations actually need `op_ids` to be refused a second time.
+
+### 30.2 What was found
+
+A probe re-validated every applied operation at once, at the next position, with the `op_ids` check left out. It ran on the flows of the settlement, commit and reveal, checker, calibration, liveness, role assignment, registry and workflow tests: about 30,000 applied operations of 17 kinds. **State alone refused every replay but one kind:**
+
+| Operation | Replays | Refused by state, with |
+|---|---|---|
+| `registerNode` | 1,102 | "node … already registered" |
+| `activateNode` | 1,101 | "cannot activate node in state Active" |
+| `recordCheckpoint` | 5,283 | "duplicate checkpoint id" |
+| `registerWorkflow` | 1,785 | "workflow … already exists" |
+| `beaconRound` | 1,819 | the round is not the next one |
+| `roleAssignment` | 1,779 | "already has a role assignment" |
+| `recordWithdrawal` | 16 | the node no longer holds the role (its grant is no longer issued) |
+| `publishAnswer` | 3,385 | "has no answer pending" |
+| `revealChecks` | 1,705 | "is already revealed" |
+| `registerRequester`, `registerChecker` | 205, 421 | the id is already registered |
+| `attestChecks` | 3,118 | "already attested" |
+| `commitCalibration`, `revealCalibration` | 6, 4 | "already exists", "already revealed" |
+| `missedReveal`, `missedSynthesis` | 2, 2 | already recorded |
+| **`recordSynthesis`** | **1,705** | **none: accepted again** |
+
+The three operations the probe did not reach are refused by state too, by reading their checks:
+
+- `updateProvenance` needs the next provenance version;
+- `assignCorroboration` refuses a workflow whose third solver was already drawn;
+- `scoreCalibration` refuses a workflow already scored.
+
+The reason is the same for all of them. **Each operation uses up a one-time key in state:**
+
+- an id that is never removed (node, checkpoint, workflow, requester, checker, calibration set);
+- a number that must be the next one (beacon round, provenance version, signer sequence);
+- a status that moves only one way (a node's activation, a grant's use, a role's answer, a workflow's assignment, reveal, third solver, score, missed reveal and missed synthesis);
+- an (attesting checker, workflow) pair.
+
+`recordSynthesis` is the exception. A workflow keeps every synthesis submitted for it: the first counts, and the others, from another environment or a fault, are recorded and not counted (§11.5.2 item 3). So an identical second copy is refused only by `op_ids`.
+
+So `op_ids` is the only protection for one operation, and an extra check for the others.
+
+### 30.3 Decision
+
+1. **Every operation names its one-time key, and its handler refuses an operation whose key is used up.** The table of §30.2 is the rule. A new operation is admitted only with its key named in that table, and with a test that its replay is refused (§30.5).
+2. **`recordSynthesis` gets a key: the synthesis's operation id, per workflow.** A workflow keeps the ids of the syntheses recorded for it, and refuses one already there. That set grows only with syntheses of that workflow, not with the ledger, and is looked up in constant time.
+3. **`op_ids` is removed from the state.** The state machine no longer keeps a set of used ids, and the app hash no longer covers one.
+4. **Duplicates in one block keep their code.** Two copies of one request in a block are told apart as today: the second gets code 2, "duplicate", from the block's own set of applied request ids. That set is transient: it is emptied at the end of the block and is not state. A replay in a later block is refused by state with code 1 and the state's reason. `CheckTx` (`check`) does the same against committed state.
+5. **What does not change:**
+   - the operation id, which is still the request's hash: blocks, mempools, the inclusion reports and forcing still name operations by it (§11.2 item 3, §10.6.3);
+   - signed bodies, clients and the Phase 1 log, which never held a duplicate;
+   - §11.2 item 4: an operation refused at the open-role cap uses up no key, so it can be sent again.
+
+### 30.4 Why this is safe, and what it costs
+
+- **The specification asks for replay protection, not for a set of ids** (spec §8.10). It asks for unique operation identifiers, per-signer sequences, network ids, canonical hashes and idempotent processing, and that "a repeated submission of the same valid operation must not produce duplicate effects". Under this amendment:
+  - each operation's one-time key is its unique identifier;
+  - signer sequences stay as they are;
+  - a repeated submission has no effect, because its key is used up.
+- **The risk is an operation added later without a key.** Item 30.3.1 makes the key part of admitting an operation, and §30.5 item 2 tests that every operation in the handler table has one.
+- **Every one-time key is permanent state already.** The ids, numbers and statuses are kept by Amendment 11's tree for their own sake, so removing `op_ids` adds nothing in their place but the per-workflow synthesis ids. **The state shrinks by one entry per applied operation.**
+- **The app hash changes value**, because the field is removed. As in §28.2 item 6, no network is running.
+
+### 30.5 Checks, fixed before the build
+
+1. **The probe becomes a test.** For every operation of the flows of §30.2, a replay at the next position, and again at the end of the run, is refused by state with code 1, with no set of used ids.
+2. **Every operation in the handler table names its one-time key** in a table the test reads; an operation missing from it fails the test.
+3. **The three operations the probe did not reach** (`updateProvenance`, `assignCorroboration` and `scoreCalibration`): a replay of each is refused.
+4. **`recordSynthesis`:** an identical synthesis is refused, and a different synthesis of the same workflow is still recorded and not counted.
+5. **Two copies in one block:** the first is applied and the second gets code 2. In the next block a copy gets code 1. The inclusion reports and forcing are unchanged (their tests pass).
+6. **`op_ids` is gone:** the state has no set of used ids. A state with 1,000,000 applied operations holds no entry for them beyond their own effects.
+7. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes and the code of a later replay.
+
+### 30.6 Considered and not chosen
+
+- **An expiry height on every operation** (the plan agreed on 2026-12-21). Every operation would carry a height past which it is refused, at most a window W ahead, and its id would be dropped at that height through an index from height to ids. It bounds `op_ids` to the operations of the last W heights. But it changes what every client signs, adds a consensus parameter, keeps a set of ids, and makes a valid operation fail once its window passes. All that buys protection that state already gives. It remains the fallback for a future operation that cannot have a one-time key.
+- **A bounded window of recent ids with no expiry in the operation.** It drops ids that state does not otherwise protect, which today means `recordSynthesis` could then be replayed.
+- **Keeping `op_ids` and pruning it by height.** Without an expiry in the operation, no height says when an id may go.
+
+### 30.7 What it does not settle
+
+1. **Syntheses per workflow are not bounded.** Anyone may submit a different synthesis for a workflow, and each is kept. That is growth by submission, not by history, and bounding it needs a rule on who may add a synthesis or how many. Proposed for a later amendment.
+2. **Workflows, checkpoints and the other permanent ids are never removed** (§28.5 item 1). Archiving them, and state sync for new validators, stay open.
