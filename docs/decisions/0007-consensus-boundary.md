@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, is proposed with its build. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §29, Amendment 12: no scans of what grows with the ledger's history (proposed 2026-12-21, with its build). It answers §28.5 item 3 and adds to §28.5 item 2;
   - §28, Amendment 11: a state commitment whose cost per block is bounded (accepted 2026-12-21, built with it). It changes §13.1 item 5 and §26.6 item 2;
   - §27, Amendment 10: checker operators named in the genesis (accepted 2026-12-20, built with it). It answers §23.4 and changes §7.4 item 1 and `registerChecker` (§23.2) and `registerNode`;
   - §26, Amendment 9: a settlement queue and a cap on comparisons per block (accepted 2026-12-20, built with it). It changes §11.5.2 item 2 and answers §24.3. Its Revision 1 (§26.8, accepted 2026-12-21, built with it): a workflow with no answer to compare counts as one comparison; it changes §26.2 items 3 and 5;
@@ -1844,13 +1845,13 @@ At 2,000,000 leaves a bucket holds about 30, and sorting and hashing them is mos
 ### 28.5 What it does not settle
 
 1. **The state's growth in memory and on disk.** The tree bounds the cost of committing to the state per block, not the state's size. `op_ids` still grows with every operation. Pruning it needs operations with an expiry height (§8.10), so that an id past its expiry can be dropped and a replay of it refused by the height alone. Workflows are never removed from the state (§15.2 item 5). Both stay open.
-2. **The buckets' size.** At tens of millions of entries a bucket holds hundreds of leaves, and a block's cost grows with them. A third level, or more buckets, would keep them small; either changes the app hash. Not needed at Phase 2's sizes.
+2. **The buckets' size.** At tens of millions of entries a bucket holds hundreds of leaves, and a block's cost grows with them. A third level, or more buckets, would keep them small; either changes the app hash. Not needed at Phase 2's sizes. (Amendment 12, §29, proposed: a measured threshold reopens it, and the tree's shape is fixed before any public network starts, §29.4.)
 3. **Other work that grows with the state,** found while building this, outside the app hash:
    - `registerWorkflow` checks that its id is new against every recorded checkpoint, not only against the workflows;
    - a role's checkpoint (`_role_checkpoint`) is found by a scan of every checkpoint;
    - a workflow's seed (`seed_for`) is found by a scan of the beacon rounds.
 
-   Each costs as much as the checkpoints or the rounds recorded so far, at every operation that uses it. An index kept in state would bound each. They are recorded here and left to a later amendment.
+   Each costs as much as the checkpoints or the rounds recorded so far, at every operation that uses it. An index kept in state would bound each. They are recorded here and left to a later amendment. (Amendment 12, §29, proposed: two indexes kept in state and a binary search bound all three, and a fourth found then, the workflows of a calibration set's tasks.)
 
 ### 28.6 What is built
 
@@ -1873,3 +1874,62 @@ At 2,000,000 leaves a bucket holds about 30, and sorting and hashing them is mos
 | The whole suite, with the CometBFT tests, every block checking the incremental hash against the full one | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,135 tests (1,115 on `main`) |
 | CI's mock runs against `main` | the same runs on `main` (`f2ee248`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs only in the runtime provenance id and the ledger's head hash, which hash the source |
 | CI's mock runs on four validators give the same reports as the single-validator orderer | the CometBFT job's last step | passes |
+
+## 29. Amendment 12: no scans of what grows with the ledger's history
+
+- **Status:** **Proposed** (2026-12-21), with its build, for review. It answers §28.5 item 3, as the owner decided on 2026-12-21, and adds a threshold to §28.5 item 2. No rule changes: every operation is accepted or refused as before, with the same effects.
+
+### 29.1 Context
+
+Amendment 11 bounded the cost of committing to the state per block. Building it found three operations whose own work grows with the ledger's history (§28.5 item 3): `registerWorkflow` checked its id against every recorded checkpoint, a role's checkpoint was found by a scan of every checkpoint, and a workflow's seed by a scan of the beacon rounds. A fourth was found while building this amendment: `revealCalibration` collected the workflows of the set's tasks by a scan of every registered workflow. Checkpoints, rounds and workflows are never removed, so each of these grows without a bound, and every validator runs it for the operation. At 1,000,000 of each, on the build machine, the three scans of §28.5 took about 0.27 s, 0.31 s and 0.14 s.
+
+### 29.2 Decision
+
+1. **Two indexes, kept in state.**
+   - **`checkpoints_by_workflow`:** for every recorded checkpoint, whether or not its workflow is registered, its workflow id maps to `"<role>/<node_id>"` of its first participant, which maps to the checkpoint's id. The first checkpoint recorded for a key keeps it, as the scan returned the first in recording order. `registerWorkflow` refuses an id the index holds, and a role's checkpoint is one lookup.
+   - **`workflows_by_task`:** a task hash maps to the ids of the workflows registered for it, in registration order, the order the scan gave. `revealCalibration` reads the set's tasks from it.
+
+   The operation that records a checkpoint or registers a workflow updates the index in the same commit. Both indexes are collections of the state tree (§28.2 item 1), so the app hash covers them. They are not a cache outside the state, which a validator could get wrong unseen.
+2. **The seed by binary search.** Beacon rounds are recorded at the height of their block, so their heights never decrease. The first round at or after a height is found by a binary search, with no new state.
+3. **A check of the indexes.** `StateMachine.check_indexes` rebuilds both indexes from the checkpoints and the workflows and compares them, and checks that the rounds are in height order. With `DGI_CHECK_APP_HASH` set, as for every test, every block runs it after the app hash check.
+4. **The app hash changes value for every ledger,** by the two new fields. As in §28.2 item 6, no network is running, and replays compare reports.
+
+### 29.3 What is not changed
+
+- **The pool snapshot.** `registerWorkflow` lists every Active node into the workflow's pool (ADR 0001). Its cost grows with the active nodes, not with history, and the pool is what the draw is defined over. It is kept as it is.
+- **The other loops over state at each block** run over `open_grants`, `unclosed` and `answer_pending`. These hold open roles and roles with deadlines only, bounded by `G_max` (§15.2 item 5, §10.6.3 item 11), so they are not history.
+- **`skip_to`** sorts the schedule, but it is used only to read a Phase 1 log.
+
+### 29.4 The tree's size: a threshold (§28.5 item 2)
+
+The tree keeps its shape. The question reopens when either of these happens, whichever comes first:
+
+- a measurement like §28.3's, of a block of 768 changes, passes **25 ms**, a quarter of the budget of a tenth of the block interval;
+- the state passes **10,000,000 leaves**.
+
+**The tree's shape is fixed before any public network starts.** Until then a change of shape costs only a new app hash; after launch it would need a migration.
+
+### 29.5 What is built
+
+1. **The state** (`src/dgi/registry.py`): `checkpoints_by_workflow` and `workflows_by_task`, in `COLLECTIONS`. `recordCheckpoint` and `registerWorkflow` update them in their commits.
+2. **The lookups:**
+   - `registerWorkflow`'s id check is `wid in checkpoints_by_workflow`;
+   - `_role_checkpoint` reads the index;
+   - `revealCalibration` reads `workflows_by_task`;
+   - `seed_for` runs `bisect` over the rounds' heights.
+3. **The check:** `StateMachine.check_indexes`, called by the application after every block when `DGI_CHECK_APP_HASH` is set.
+4. **Tests that put workflows into the state directly** (two settlement timing tests) keep `workflows_by_task` as well.
+
+### 29.6 Checks
+
+| Check | Test or run | Result |
+|---|---|---|
+| A role's checkpoint is the one the scan finds, for every holder of every workflow of a run | `tests/test_indexes.py::test_a_roles_checkpoint_is_the_one_the_scan_finds` | passes |
+| The indexes follow the ledger, and the check agrees | `::test_the_indexes_follow_the_ledger` | passes |
+| A workflow id named only by a checkpoint cannot be registered, and a fresh one can | `::test_a_workflow_id_named_by_a_checkpoint_cannot_be_registered` | passes |
+| The seed is the first round at or after the target, for every target, rounds of equal height included | `::test_the_seed_is_the_first_round_at_or_after_the_target` | passes |
+| The check catches a wrong checkpoint index, a wrong task index, and rounds out of height order | `::test_the_check_catches_an_index_that_differs` (3 cases) | passes |
+| The lookups cost about the same at 10,000 as at 1,000,000 checkpoints, rounds and tasks | `::test_the_lookups_cost_about_the_same_at_ten_thousand_and_a_million_entries` | passes: about 4 µs at both, against 0.27 s, 0.31 s and 0.14 s for the scans at 1,000,000 |
+| Calibration sets, revealed through the index | `tests/test_calibration.py` | passes |
+| The whole suite, with the CometBFT tests, every block checking the indexes and the app hash | `pytest` with `DGI_COMETBFT_BIN` | to be run |
+| CI's mock runs against `main` | the same runs on `main` and on this branch | to be run |

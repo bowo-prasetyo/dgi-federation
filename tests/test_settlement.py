@@ -615,6 +615,7 @@ def test_the_worst_block_under_the_cap_stays_within_its_budget(cfg):
         for answer in cr["answers"].values():
             answer["text"] = long
         machine.state.workflows[wf.workflow_id] = wf
+        machine.state.workflows_by_task[wf.body["task_hash"]].append(wf.workflow_id)
         machine.state.enqueue(wf.workflow_id)
         queued.append(wf)
     start = time.perf_counter()
@@ -703,6 +704,7 @@ def test_k_workflows_with_nothing_to_compare_settle_within_the_budget(cfg):
         wf.workflow_id = f"{flow.wid}-z{i}"
         wf.checks.update(outcomes_settled_at=None, synthesis_deadline=None)
         machine.state.workflows[wf.workflow_id] = wf
+        machine.state.workflows_by_task[wf.body["task_hash"]].append(wf.workflow_id)
         machine.state.enqueue(wf.workflow_id)
         queued.append(wf)
     start = time.perf_counter()

@@ -51,6 +51,7 @@ the operation's position, and the Phase 1 log still shows the full payload.
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from dataclasses import dataclass, field, fields
@@ -244,6 +245,13 @@ class RegistryState:
     settlement_queue: dict[int, str] = field(default_factory=dict)
     settlement_head: int = 0
     settlement_tail: int = 0
+    # Indexes, kept by the operations that record what they index, so that no operation scans a
+    # collection that grows with the ledger's history (Amendment 12). They are state, in the tree.
+    # workflow_id -> {"<role>/<node_id>" of a checkpoint's first participant -> the first such
+    # checkpoint's id}, for every recorded checkpoint, whether or not its workflow is registered.
+    checkpoints_by_workflow: dict[str, dict[str, str]] = field(default_factory=dict)
+    # task_hash -> the ids of the workflows registered for that task, in registration order.
+    workflows_by_task: dict[str, list[str]] = field(default_factory=dict)
 
     # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
     # Every collection field is held in a tracked container that logs (path, key) of each entry it
@@ -289,7 +297,7 @@ COLLECTIONS = (
     "operators", "nodes", "checkpoints", "signer_sequences", "op_ids", "requesters", "workflows",
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
     "requester_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
-    "missed_syntheses", "settlement_queue",
+    "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -1152,11 +1160,34 @@ class StateMachine:
             raise RegistryError(f"unknown grant {grant_id}")
         return wf.grants[grant_id], wf.grant_status[grant_id]
 
+    def check_indexes(self) -> None:
+        """Check the indexes of Amendment 12 against the collections they index, rebuilt from
+        nothing, and that beacon rounds are in height order (for checks: with
+        ``DGI_CHECK_APP_HASH`` set, every block runs it)."""
+        by_workflow: dict[str, dict[str, str]] = {}
+        for cp_id, cp in self.state.checkpoints.items():
+            first = cp["participants"][0]
+            by_workflow.setdefault(cp["workflow"]["workflow_id"], {}) \
+                .setdefault(f"{first['role']}/{first['node_id']}", cp_id)
+        by_task: dict[str, list[str]] = {}
+        for wid, wf in self.state.workflows.items():
+            by_task.setdefault(wf.body["task_hash"], []).append(wid)
+        if by_workflow != self.state.checkpoints_by_workflow:
+            raise RuntimeError("checkpoints_by_workflow differs from the checkpoints it indexes")
+        if by_task != self.state.workflows_by_task:
+            raise RuntimeError("workflows_by_task differs from the workflows it indexes")
+        heights = [b["height"] for b in list.__iter__(self.state.beacons)]
+        if heights != sorted(heights):
+            raise RuntimeError("beacon rounds are not in height order")
+
     def seed_for(self, workflow_id: str) -> dict[str, Any] | None:
         """The first beacon at or after height h + k, or None if it does not exist yet."""
         wf = self.workflow(workflow_id)
         target = wf.height + wf.body["seed_delay"]
-        return next((b for b in self.state.beacons if b["height"] >= target), None)
+        # Rounds are recorded in height order, so a binary search finds the first (Amendment 12).
+        beacons = self.state.beacons
+        i = bisect.bisect_left(range(len(beacons)), target, key=lambda j: list.__getitem__(beacons, j)["height"])
+        return beacons[i] if i < len(beacons) else None
 
     def beacon_round(self, beacon_seed: str) -> dict[str, Any]:
         """The payload of the next stand-in beacon round."""
@@ -1403,6 +1434,9 @@ class StateMachine:
 
         def commit() -> None:
             self.state.checkpoints[cp_id] = cp
+            first = cp["participants"][0]
+            self.state.checkpoints_by_workflow.setdefault(wf["workflow_id"], {}) \
+                .setdefault(f"{first['role']}/{first['node_id']}", cp_id)
             if role_checkpoint:
                 wf_state.grant_status[grant_id] = "used"
                 self.state.open_grants.pop(grant_id, None)
@@ -1528,8 +1562,7 @@ class StateMachine:
         wid = body["workflow_id"]
         if not isinstance(wid, str) or not _IDENTIFIER.match(wid) or len(wid) > 96:
             raise RegistryError("workflow_id is not a valid identifier")
-        if wid in self.state.workflows or any(c["workflow"]["workflow_id"] == wid
-                                              for c in self.state.checkpoints.values()):
+        if wid in self.state.workflows or wid in self.state.checkpoints_by_workflow:
             raise RegistryError(f"workflow {wid} already exists")
         rid, rkey = body["requester_id"], body["requester_public_key"]
         if not isinstance(rid, str) or not _IDENTIFIER.match(rid) or rid in self.state.nodes:
@@ -1557,6 +1590,7 @@ class StateMachine:
             self.state.requesters.setdefault(rid, rkey)
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
+            self.state.workflows_by_task.setdefault(body["task_hash"], []).append(wid)
             if checked:
                 self.state.workflows[wid].checks = {
                     "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
@@ -1919,10 +1953,8 @@ class StateMachine:
         if len(hashes) != cset["count"] or \
                 calibration.commitment(body["set_id"], body["salt"], hashes, sealed) != cset["commitment"]:
             raise RegistryError("the revealed set does not match its commitment")
-        by_hash: dict[str, list[WorkflowState]] = {}
-        for wf in self.state.workflows.values():
-            if wf.body["task_hash"] in hashes:
-                by_hash.setdefault(wf.body["task_hash"], []).append(wf)
+        by_hash = {h: [self.state.workflows[wid] for wid in self.state.workflows_by_task.get(h, ())]
+                   for h in hashes}
         for h in hashes:
             wfs = by_hash.get(h, [])
             if not wfs:
@@ -2159,11 +2191,10 @@ class StateMachine:
     def _role_checkpoint(self, wf: WorkflowState, role: str) -> dict[str, Any]:
         """The checkpoint the current holder of ``role`` recorded in ``wf``."""
         holder = wf.holder(role)
-        for cp in self.state.checkpoints.values():
-            p = cp["participants"][0]
-            if cp["workflow"]["workflow_id"] == wf.workflow_id and holder is not None \
-                    and p["role"] == role and p["node_id"] == holder["node_id"]:
-                return cp
+        cp_id = None if holder is None else \
+            self.state.checkpoints_by_workflow.get(wf.workflow_id, {}).get(f"{role}/{holder['node_id']}")
+        if cp_id is not None:
+            return self.state.checkpoints[cp_id]
         raise RegistryError(f"no {role} contribution recorded by its holder in workflow {wf.workflow_id}")
 
     def _check_agreed(self, wf: WorkflowState, contents: Any) -> None:

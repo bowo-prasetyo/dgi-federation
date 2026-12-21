@@ -601,6 +601,8 @@ class Application:
                 app_hash = self.hasher.app_hash(self.machine)
                 if self._check_hash and app_hash != StateHasher.full(self.machine):
                     raise RuntimeError(f"incremental app hash differs from the full hash at height {block.height}")
+                if self._check_hash:
+                    self.machine.check_indexes()
                 return results, app_hash
 
             results, app_hash = self._stop_on_error(run)
