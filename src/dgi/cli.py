@@ -321,7 +321,7 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
 
             store = ArtifactStore(Path(args.state_dir) / "artifacts")
             scored = skipped = 0
-            for wf in list(reg.state.workflows.values()):
+            for wf in list(reg.state.workflows.values()):  # a retired workflow can no longer be scored
                 cset = reg.state.calibration_sets.get(wf.calibration_set or "", {})
                 sealed = cset.get("sealed_tasks") or {}
                 task = sealed.get(wf.body["task_hash"])
@@ -354,7 +354,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
     print(f"OK: {reg.height} entries, {len(reg.state.nodes)} nodes, {len(reg.state.checkpoints)} checkpoints, "
-          f"{len(reg.state.workflows)} registered workflows, head {reg.state.head_hash}")
+          f"{len(reg.all_workflows())} registered workflows ({len(reg.machine.archive)} retired), "
+          f"head {reg.state.head_hash}")
     if args.tasks:
         from .workflow import reproduce_checks
 
@@ -372,7 +373,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         revealed = {k: v for k, v in sets.items() if v["revealed"]}
         print(f"calibration sets: {len(sets)} committed, {len(revealed)} revealed"
               + "".join(f"; {k}: {len(v['revealed']['workflows'])} workflows" for k, v in sorted(revealed.items())))
-        scored = sum(1 for wf in reg.state.workflows.values() if wf.sealed_score is not None)
+        scored = sum(1 for wf in reg.all_workflows() if wf.sealed_score is not None)
         if scored:
             print(f"{scored} scored on sealed answers")
     return 0

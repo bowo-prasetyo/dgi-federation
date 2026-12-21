@@ -74,12 +74,12 @@ def test_a_workflow_id_named_by_a_checkpoint_cannot_be_registered(ran, tasks):
     reg = ran.registry
     state = reg.machine.state
     cp = dict(next(iter(state.checkpoints.values())), checkpoint_id="cp-standalone",
-              workflow={"workflow_id": "wf-standalone", "workflow_type": "t", "sequence": 1})
+              workflow={"workflow_id": "wf-standalone.r1000", "workflow_type": "t", "sequence": 1})
     state.checkpoints["cp-standalone"] = cp
     first = cp["participants"][0]
-    state.checkpoints_by_workflow["wf-standalone"] = {f"{first['role']}/{first['node_id']}": "cp-standalone"}
+    state.checkpoints_by_workflow["wf-standalone.r1000"] = {f"{first['role']}/{first['node_id']}": "cp-standalone"}
     t = tasks[0]
-    for wid, ok in (("wf-standalone", False), ("wf-fresh", True)):
+    for wid, ok in (("wf-standalone.r1000", False), ("wf-fresh.r1000", True)):
         payload = build_workflow_registration(
             reg.network_id, workflow_id=wid, workflow_type="x", task_id=t.task_id,
             task_hash="sha256:" + "0" * 64, requirements=ran.workflow.selection.requirements(t.kind),

@@ -76,6 +76,9 @@ def populated() -> RegistryState:
         s.enqueue(wid)
     s.checkpoints_by_workflow["wf-1"] = {"hypothesis/node-1": "cp-1"}
     s.workflows_by_task["sha256:t1"] = ["wf-1"]
+    s.task_first_registered["sha256:t1"] = 1  # Amendment 14
+    s.enqueue_retirement("wf-1")
+    s.calibration_open["set-1"] = 3
     return s
 
 

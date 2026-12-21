@@ -177,10 +177,10 @@ def test_replay_mode_makes_no_empty_blocks(run):
 def test_a_missed_deadline_is_refused_before_the_blocks_pass(cfg, tasks):
     fed = build_federation(cfg, tasks[:1], clock=True)
     reg = fed.registry
-    fed.workflow._assign(tasks[0], "wf-1")
-    wf = reg.workflow("wf-1")
+    fed.workflow._assign(tasks[0], "wf-1.r1000")
+    wf = reg.workflow("wf-1.r1000")
     holder = wf.holder("review")["node_id"]
-    missed = build_missed_deadline(reg.network_id, workflow_id="wf-1", role="review", node_id=holder)
+    missed = build_missed_deadline(reg.network_id, workflow_id="wf-1.r1000", role="review", node_id=holder)
     with pytest.raises(RegistryError, match="the deadline has not passed"):
         reg.record_withdrawal(reg.prepare_withdrawal(missed))
     beacons = len(reg.state.beacons)

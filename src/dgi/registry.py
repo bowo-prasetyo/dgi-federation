@@ -194,6 +194,12 @@ class WorkflowState:
     #   synthesis_deadline   outcomes_settled_at + the synthesis window
     #   missed_synthesis     once ``missedSynthesis`` is applied: {"height", "status", ...}
     checks: dict[str, Any] | None = None
+    # Retirement (Amendment 14, §31): the ids of the workflow's checkpoints, which leave the state with
+    # it; the height at which it ended (None while it runs); and the last height at which the
+    # schedule names it, which it must pass first.
+    checkpoint_ids: list[str] = field(default_factory=list)
+    ended_at: int | None = None
+    scheduled_until: int = 0
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -254,6 +260,17 @@ class RegistryState:
     checkpoints_by_workflow: dict[str, dict[str, str]] = field(default_factory=dict)
     # task_hash -> the ids of the workflows registered for that task, in registration order.
     workflows_by_task: dict[str, list[str]] = field(default_factory=dict)
+    # task_hash -> the height at which a workflow for that task was first registered. Never removed:
+    # a calibration reveal refuses a task that ran before its commitment, whether or not that
+    # workflow has retired (Amendment 14, §31.8).
+    task_first_registered: dict[str, int] = field(default_factory=dict)
+    # Finished workflows waiting to retire, in the order they ended (Amendment 14, §31.3 item 4): a
+    # map from position to workflow, as the settlement queue is.
+    retire_queue: dict[int, str] = field(default_factory=dict)
+    retire_head: int = 0
+    retire_tail: int = 0
+    # Calibration sets committed and neither revealed nor missed: set_id -> commit height (§31.3 item 5).
+    calibration_open: dict[str, int] = field(default_factory=dict)
 
     # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
     # Every collection field is held in a tracked container that logs (path, key) of each entry it
@@ -293,6 +310,15 @@ class RegistryState:
         """The settlement queue, front first."""
         return [self.settlement_queue[i] for i in range(self.settlement_head, self.settlement_tail)]
 
+    def enqueue_retirement(self, workflow_id: str) -> None:
+        """Add a finished workflow at the back of the retirement queue (Amendment 14)."""
+        self.retire_queue[self.retire_tail] = workflow_id
+        self.retire_tail += 1
+
+    def retiring(self) -> list[str]:
+        """The retirement queue, front first."""
+        return [self.retire_queue[i] for i in range(self.retire_head, self.retire_tail)]
+
 
 # The collection fields of the state, each a part of the state tree (Amendment 11).
 COLLECTIONS = (
@@ -300,6 +326,7 @@ COLLECTIONS = (
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
     "requester_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
+    "task_first_registered", "retire_queue", "calibration_open",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -377,18 +404,57 @@ def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in checkpoint.items() if k != "signatures"}
 
 
+_EXPIRY_SUFFIX = re.compile(r"\.r(0|[1-9][0-9]*)$")
+
+
+def expiring_workflow_id(name: str, register_by: int) -> str:
+    """A workflow id that carries its registration's expiry (Amendment 14, §31.3 item 2)."""
+    return f"{name}.r{register_by}"
+
+
+def register_by_of(workflow_id: str) -> int | None:
+    """The ``register_by`` a workflow id carries, or None if it carries none."""
+    m = _EXPIRY_SUFFIX.search(workflow_id) if isinstance(workflow_id, str) else None
+    return int(m.group(1)) if m else None
+
+
+def latest_register_by(registry: Any) -> int:
+    """The latest ``register_by`` a registration submitted now may carry: the committed height plus
+    the registration window, which the next block accepts (§31.3 item 1)."""
+    machine = getattr(registry, "machine", registry)
+    return machine.state.height + machine.params.registration_window
+
+
+def rounded_register_by(registry: Any) -> int:
+    """The ``register_by`` the runner gives a registration submitted now: a multiple of half the
+    registration window, at least half a window and at most a whole window past the committed
+    height. A registration then has at least half the window to land, and ids, which seed the role
+    draw, do not change with small differences in height between two runs of the same work."""
+    machine = getattr(registry, "machine", registry)
+    height, step = machine.state.height, max(1, machine.params.registration_window // 2)
+    return (height // step + 2) * step
+
+
 def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_type: str, task_id: str,
                                 task_hash: str, requirements: dict[str, Any], seed_delay: int,
                                 requester_id: str, requester_key: KeyPair,
                                 comparison: dict[str, Any] | None = None,
-                                checks_commitment: str | None = None) -> dict[str, Any]:
+                                checks_commitment: str | None = None,
+                                register_by: int | None = None) -> dict[str, Any]:
     """``comparison``: how two answers to the task are compared (``verification.comparison_spec``),
     fixed before any answer exists, so the registry can recompute agreement (ADR 0006).
     ``checks_commitment``: for a task with a real check, the salted hash of its checks (ADR 0007
-    §7.1 item 1, :func:`checks_commitment`); required for such a task, and only for one."""
+    §7.1 item 1, :func:`checks_commitment`); required for such a task, and only for one.
+    ``register_by``: the last height at which the registration is valid (Amendment 14); by default,
+    the one ``workflow_id`` carries (:func:`expiring_workflow_id`)."""
+    if register_by is None:
+        register_by = register_by_of(workflow_id)
+        if register_by is None:
+            raise ValueError(f"workflow id {workflow_id!r} carries no register_by (.r<height>; ADR 0007 §31)")
     body = {
         "comparison": {"type": "none"} if comparison is None else dict(comparison),
         "network_id": network_id,
+        "register_by": register_by,
         "requester_id": requester_id,
         "requester_public_key": requester_key.public,
         "requirements": requirements,
@@ -530,7 +596,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "activateNode": "the node's status, Registered to Active, one way",
     "updateProvenance": "the node's provenance version, which must be the next",
     "recordCheckpoint": "the checkpoint id, never removed; and a role's grant, used once, or the signers' sequences",
-    "registerWorkflow": "the workflow id, never removed",
+    "registerWorkflow": "the workflow id while it is in the state; once it has retired, its register_by, which "
+                        "the id carries (Amendment 14)",
     "beaconRound": "the round, which must be the next",
     "roleAssignment": "the workflow's assignment, made once",
     "recordWithdrawal": "the role's grant, which leaves the issued status once",
@@ -661,6 +728,10 @@ class StateMachine:
         # Workflows ended by an operation of the open block -> whether the end is ``insufficient``.
         # The end takes effect at the end of the block (Amendment 4, §15.2 item 2).
         self._ending: dict[str, bool] = {}
+        # Retired workflows, with their checkpoints (Amendment 14, §31.3 item 7): workflow_id ->
+        # {"retired_at", "workflow", "checkpoints"}. Not state: the node rebuilds it, as it rebuilds
+        # the state, by replaying its blocks (§10.4 item 6).
+        self.archive: dict[str, dict[str, Any]] = {}
         # Workflows attested by an operation of the open block: their outcomes settle at the end of
         # the block if they can (§11.5.2 item 2). Revealed workflows wait in the state's
         # settlement queue instead (Amendment 9).
@@ -690,6 +761,7 @@ class StateMachine:
         self._end_workflows()
         self._close_workflows(self._block.height)
         self._drop_expired(self._block.height)
+        self._retire(self._block.height)
         self.state.height = self._block.height
         self._block = None
         self._block_ids = set()
@@ -703,6 +775,9 @@ class StateMachine:
             wf = self.state.workflows[wid]
             if insufficient:
                 wf.outcome = "insufficient"
+            if wf.ended_at is None:  # it can retire from here on (Amendment 14, §31.3 item 3)
+                wf.ended_at = self._block.height
+                self.state.enqueue_retirement(wid)
             for gid, status in wf.grant_status.items():
                 if status == "active":
                     wf.grant_status[gid] = "closed"
@@ -718,6 +793,83 @@ class StateMachine:
         for gid in expired:
             del self.state.open_grants[gid]
 
+    # -- retirement (ADR 0007 Amendment 14, §31.3 items 3 and 4) ------------------------
+    def _retire(self, height: int) -> None:
+        """At the end of the block: retire finished workflows from the front of the retirement queue,
+        at most ``max_retirements_per_block``. The queue is in the order they ended, so it stops at
+        the first that ended less than ``workflow_retention`` heights ago. One still held (§31.3
+        item 3) goes to the back, so it holds up no other (§31.8)."""
+        state, params = self.state, self.params
+        budget = params.max_retirements_per_block
+        oldest_open = min(state.calibration_open.values(), default=None)
+        while budget > 0 and state.retire_head < state.retire_tail:
+            wid = state.retire_queue[state.retire_head]
+            wf = state.workflows[wid]
+            if height < wf.ended_at + params.workflow_retention:
+                break
+            del state.retire_queue[state.retire_head]
+            state.retire_head += 1
+            budget -= 1
+            if self.retirement_hold(wf, height, oldest_open) is not None:
+                state.enqueue_retirement(wid)
+            else:
+                self._retire_one(wf, height)
+
+    def retirement_hold(self, wf: WorkflowState, height: int, oldest_open: int | None = None) -> str | None:
+        """Why a finished workflow cannot retire at the end of block ``height``, or None if it can
+        (§31.3 item 3, apart from its retention, which the queue's order gives)."""
+        state, wid = self.state, wf.workflow_id
+        if wf.ended_at is None:
+            return "it has not ended"
+        if height < wf.body["register_by"]:
+            return "its registration has not expired"
+        if wid in state.unclosed or wid in state.answer_pending or self.comparison_pending(wf):
+            return "a role or an answer of it is still open"
+        if wf.scheduled_until > height:
+            return "a deadline of it is still scheduled"
+        if any(state.open_grants.get(gid) == wid for gid in wf.grants):
+            return "a grant of it is still open"
+        if oldest_open is None:
+            oldest_open = min(state.calibration_open.values(), default=None)
+        if oldest_open is not None and oldest_open < wf.height:
+            return "an unrevealed calibration set may hold its task"
+        cset = state.calibration_sets.get(wf.calibration_set or "")
+        if cset and cset.get("sealed_tasks") and wf.sealed_score is None \
+                and height < cset["revealed"]["height"] + self.params.calibration_score_window:
+            return "it can still be scored on its sealed answer"
+        return None
+
+    def _retire_one(self, wf: WorkflowState, height: int) -> None:
+        """Remove a workflow, its checkpoints and its index entries from the state; keep them in the
+        archive, which is not state (§31.3 items 3 and 7)."""
+        state, wid = self.state, wf.workflow_id
+        checkpoints = {cp_id: state.checkpoints.pop(cp_id) for cp_id in wf.checkpoint_ids}
+        state.checkpoints_by_workflow.pop(wid, None)
+        task_hash = wf.body["task_hash"]
+        rest = [w for w in state.workflows_by_task[task_hash] if w != wid]
+        if rest:
+            state.workflows_by_task[task_hash] = rest
+        else:
+            del state.workflows_by_task[task_hash]
+        del state.workflows[wid]
+        self.touched["workflows"].discard(wid)
+        self.archive[wid] = {"retired_at": height, "workflow": wf, "checkpoints": checkpoints}
+
+    def all_workflows(self) -> list[WorkflowState]:
+        """Every workflow registered so far: those in the state, then those retired (from the archive),
+        in registration order. For reports, outside consensus (§31.3 item 7)."""
+        out = list(self.state.workflows.values()) + [a["workflow"] for a in self.archive.values()]
+        return sorted(out, key=lambda wf: (wf.height, wf.workflow_id))
+
+    def any_workflow(self, workflow_id: str) -> WorkflowState:
+        """A workflow in the state, or else retired; for reports, outside consensus."""
+        wf = self.state.workflows.get(workflow_id)
+        if wf is not None:
+            return wf
+        if workflow_id in self.archive:
+            return self.archive[workflow_id]["workflow"]
+        raise RegistryError(f"unknown workflow {workflow_id}")
+
     # -- commit and reveal: what happens at a height with no operation (ADR 0007 §11.5.2) ----
     def _window(self, wf: WorkflowState, name: str) -> int:
         """A commit-and-reveal window in heights: the requirement if set, else the workflow's role
@@ -727,12 +879,23 @@ class StateMachine:
 
     def _schedule(self, height: int, kind: str, wid: str) -> None:
         self.state.schedule.setdefault(str(height), []).append([kind, wid])
+        if kind != "calibration":
+            wf = self.state.workflows[wid]
+            wf.scheduled_until = max(wf.scheduled_until, height)
+            self.touched["workflows"].add(wid)
 
     def _run_schedule(self, height: int) -> None:
         """At ``height``, before any operation of its block: record the answers missed at their
         deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
         missed-reveal gate (§11.4 item 3). Neither needs an operation, and none can prevent it."""
         for kind, wid in self.state.schedule.pop(str(height), []):
+            if kind == "calibration":  # its reveal window passed (Amendment 14, §31.3 item 5)
+                cset = self.state.calibration_sets[wid]
+                if cset["revealed"] is None:
+                    cset["missed"] = True
+                    self.state.calibration_open.pop(wid, None)
+                    self.touched["calibration_sets"].add(wid)
+                continue
             wf = self.state.workflows[wid]
             cr = wf.checks
             if kind == "answers" and wid in self.state.answer_pending:
@@ -1230,6 +1393,32 @@ class StateMachine:
             raise RuntimeError("checkpoints_by_workflow differs from the checkpoints it indexes")
         if by_task != self.state.workflows_by_task:
             raise RuntimeError("workflows_by_task differs from the workflows it indexes")
+        # Amendment 14: the retirement queue holds exactly the finished workflows, once each, and no
+        # index names a retired one.
+        state = self.state
+        queued = state.retiring()
+        ended = sorted(wid for wid, wf in state.workflows.items() if wf.ended_at is not None)
+        if sorted(queued) != ended:
+            raise RuntimeError("the retirement queue differs from the finished workflows")
+        if set(state.retire_queue) != set(range(state.retire_head, state.retire_tail)):
+            raise RuntimeError("the retirement queue has a gap")
+        live = state.workflows
+        named = list(state.unclosed) + list(state.answer_pending) + list(state.open_grants.values()) \
+            + state.queued() + [wid for entries in state.schedule.values() for kind, wid in entries
+                                if kind != "calibration"]
+        missing = sorted({wid for wid in named if wid not in live})
+        if missing:
+            raise RuntimeError(f"an index names a workflow not in the state: {missing[0]}")
+        for wid in self.archive:
+            if wid in live:
+                raise RuntimeError(f"workflow {wid} is both in the state and retired")
+        for wf in live.values():
+            if any(cp_id not in state.checkpoints for cp_id in wf.checkpoint_ids):
+                raise RuntimeError(f"a checkpoint of workflow {wf.workflow_id} is not in the state")
+        open_sets = {sid: c["commit_height"] for sid, c in state.calibration_sets.items()
+                     if c["revealed"] is None and not c.get("missed")}
+        if open_sets != dict(state.calibration_open):
+            raise RuntimeError("calibration_open differs from the calibration sets neither revealed nor missed")
         heights = [b["height"] for b in list.__iter__(self.state.beacons)]
         if heights != sorted(heights):
             raise RuntimeError("beacon rounds are not in height order")
@@ -1492,6 +1681,7 @@ class StateMachine:
             self.state.checkpoints_by_workflow.setdefault(wf["workflow_id"], {}) \
                 .setdefault(f"{first['role']}/{first['node_id']}", cp_id)
             if role_checkpoint:
+                wf_state.checkpoint_ids.append(cp_id)
                 wf_state.grant_status[grant_id] = "used"
                 self.state.open_grants.pop(grant_id, None)
                 wf_state.contributed[cp["participants"][0]["role"]] = self._exec_height()
@@ -1606,8 +1796,8 @@ class StateMachine:
 
     def _validate_workflow_registration(self, payload: dict[str, Any]):
         body = payload.get("body")
-        keys = {"comparison", "network_id", "requester_id", "requester_public_key", "requirements", "seed_delay",
-                "task_hash", "task_id", "workflow_id", "workflow_type"}
+        keys = {"comparison", "network_id", "register_by", "requester_id", "requester_public_key", "requirements",
+                "seed_delay", "task_hash", "task_id", "workflow_id", "workflow_type"}
         if not isinstance(body, dict) or set(body) - {"checks_commitment"} != keys \
                 or set(payload) != {"operation", "body", "requester_signature"}:
             raise RegistryError("malformed workflow registration")
@@ -1616,6 +1806,18 @@ class StateMachine:
         wid = body["workflow_id"]
         if not isinstance(wid, str) or not _IDENTIFIER.match(wid) or len(wid) > 96:
             raise RegistryError("workflow_id is not a valid identifier")
+        # A registration expires, and the id carries its expiry, so neither a replay nor a reuse of
+        # the id is valid once its workflow may have retired (Amendment 14, §31.3 items 1 and 2).
+        by, height = body["register_by"], self._exec_height()
+        if not isinstance(by, int) or isinstance(by, bool):
+            raise RegistryError("register_by must be an integer height")
+        if register_by_of(wid) != by:
+            raise RegistryError(f"workflow id {wid} must end in .r{by}, its register_by (ADR 0007 §31.3 item 2)")
+        if by < height:
+            raise RegistryError(f"the registration expired at height {by} (register_by; ADR 0007 §31.3 item 1)")
+        if by > height + self.params.registration_window:
+            raise RegistryError(f"register_by {by} is more than {self.params.registration_window} heights ahead "
+                                "(registration_window; ADR 0007 §31.3 item 1)")
         if wid in self.state.workflows or wid in self.state.checkpoints_by_workflow:
             raise RegistryError(f"workflow {wid} already exists")
         rid, rkey = body["requester_id"], body["requester_public_key"]
@@ -1645,6 +1847,7 @@ class StateMachine:
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
             self.state.workflows_by_task.setdefault(body["task_hash"], []).append(wid)
+            self.state.task_first_registered.setdefault(body["task_hash"], self._exec_height())
             if checked:
                 self.state.workflows[wid].checks = {
                     "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
@@ -1804,6 +2007,7 @@ class StateMachine:
             cr["missed_reveal"] = True
             rec = self.state.reveal_records.setdefault(self._requester_operator(wf), {"due": 0, "missed": 0})
             rec["missed"] += 1
+            self._ending.setdefault(wf.workflow_id, False)  # it ends with no status (Amendment 14, §31.3 item 3)
 
         return commit
 
@@ -1968,8 +2172,13 @@ class StateMachine:
 
         def commit() -> None:
             self.state.suppliers.setdefault(sup, skey)
+            height = self._exec_height()
+            deadline = height + self.params.calibration_reveal_window
             self.state.calibration_sets[sid] = {"supplier_id": sup, "commitment": body["commitment"], "count": n,
-                                                "commit_height": self._exec_height(), "revealed": None}
+                                                "commit_height": height, "revealed": None,
+                                                "reveal_deadline": deadline, "missed": False}
+            self.state.calibration_open[sid] = height
+            self._schedule(deadline, "calibration", sid)
         return commit
 
     def _validate_calibration_reveal(self, payload: dict[str, Any]):
@@ -1985,6 +2194,9 @@ class StateMachine:
             raise RegistryError(f"no calibration commitment for set {body['set_id']}")
         if cset["revealed"] is not None:
             raise RegistryError(f"calibration set {body['set_id']} is already revealed")
+        if cset["missed"] or self._exec_height() >= cset["reveal_deadline"]:
+            raise RegistryError(f"calibration set {body['set_id']} missed its reveal deadline "
+                                f"({cset['reveal_deadline']}; ADR 0007 §31.3 item 5)")
         if body["supplier_id"] != cset["supplier_id"]:
             raise RegistryError("only the supplier that committed a set can reveal it")
         if not verify(self.state.suppliers[cset["supplier_id"]], self.network_id, "revealCalibration", body,
@@ -2011,12 +2223,15 @@ class StateMachine:
                    for h in hashes}
         for h in hashes:
             wfs = by_hash.get(h, [])
+            # Read from the first registration, kept after its workflow retires (Amendment 14, §31.8).
+            first = self.state.task_first_registered.get(h)
+            if first is not None and first <= cset["commit_height"]:
+                early = next((wf.workflow_id for wf in wfs if wf.height <= cset["commit_height"]), None)
+                raise RegistryError(f"task {h} was registered before the commitment "
+                                    f"({f'workflow {early}' if early else f'at height {first}'}): "
+                                    "the ledger cannot show it was unseen")
             if not wfs:
                 raise RegistryError(f"task {h} of the set has not run: a set is revealed only after all its tasks")
-            early = [wf.workflow_id for wf in wfs if wf.height <= cset["commit_height"]]
-            if early:
-                raise RegistryError(f"task {h} was registered before the commitment (workflow {early[0]}): "
-                                    "the ledger cannot show it was unseen")
             pending = [wf.workflow_id for wf in wfs if not wf.syntheses and wf.outcome != "insufficient"]
             if pending:
                 raise RegistryError(f"workflow {pending[0]} of the set has not finished")
@@ -2024,6 +2239,7 @@ class StateMachine:
 
         def commit() -> None:
             cset["revealed"] = {"height": self._exec_height(), "workflows": workflows}
+            self.state.calibration_open.pop(body["set_id"], None)
             if sealed is not None:
                 cset["sealed_tasks"] = sealed
             for wfs in by_hash.values():
@@ -2124,6 +2340,8 @@ class StateMachine:
             self._commit_grants(wf, payload["grants"])
             if wf.checks is not None and wf.outcome != "insufficient":
                 self.state.unclosed[wf.workflow_id] = None
+            if wf.outcome == "insufficient":  # it issues no grants and is finished (Amendment 14, §31.3 item 3)
+                self._ending.setdefault(wf.workflow_id, False)
 
         commit.full = payload  # type: ignore[attr-defined]
         return commit
@@ -2444,7 +2662,17 @@ class StateMachine:
         return commit
 
 
-def settlement_report(state: RegistryState, workflow_ids: Any = None) -> dict[str, Any]:
+def all_workflows(source: Any) -> list[WorkflowState]:
+    """Every workflow registered so far, retired ones included (Amendment 14, §31.3 item 7), from a
+    registry or a state machine; from a bare state, those in it. For reports, outside consensus."""
+    machine = getattr(source, "machine", source)
+    if isinstance(machine, StateMachine):
+        return machine.all_workflows()
+    state = getattr(source, "state", source)
+    return sorted(state.workflows.values(), key=lambda wf: (wf.height, wf.workflow_id))
+
+
+def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
     """What a report over workflows with a real check states (ADR 0007 §11.5.2 item 5): it counts
     every revealed workflow, not only the synthesized ones, and states separately the missed
     reveals and missed syntheses. Outcomes are counted by how they settled, and the identity tests
@@ -2453,8 +2681,10 @@ def settlement_report(state: RegistryState, workflow_ids: Any = None) -> dict[st
     A report, read from committed state outside consensus: it may use floating point."""
     import math
 
-    chosen = [wf for wid, wf in sorted(state.workflows.items())
-              if wf.checks is not None and (workflow_ids is None or wid in workflow_ids)]
+    # ``state``: a registry or a state machine, so retired workflows count too (Amendment 14); or a state.
+    chosen = sorted((wf for wf in all_workflows(state)
+                     if wf.checks is not None and (workflow_ids is None or wf.workflow_id in workflow_ids)),
+                    key=lambda wf: wf.workflow_id)
     kinds = ("recomputed_exact", "recomputed_identity_test", "attested")
     outcomes = dict.fromkeys(kinds, 0)
     by_type: dict[str, dict[str, int]] = {}
@@ -2653,6 +2883,12 @@ class LocalRegistry:
 
     def workflow(self, workflow_id: str) -> WorkflowState:
         return self.machine.workflow(workflow_id)
+
+    def all_workflows(self) -> list[WorkflowState]:
+        return self.machine.all_workflows()
+
+    def any_workflow(self, workflow_id: str) -> WorkflowState:
+        return self.machine.any_workflow(workflow_id)
 
     def grant(self, workflow_id: str, grant_id: str) -> tuple[dict[str, Any], str]:
         return self.machine.grant(workflow_id, grant_id)

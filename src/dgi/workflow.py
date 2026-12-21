@@ -56,6 +56,7 @@ from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
 from .registry import (
     LocalRegistry,
     RegistryError,
+    all_workflows,
     build_attestation,
     build_missed_deadline,
     build_publish_answer,
@@ -64,6 +65,8 @@ from .registry import (
     check_result_dict,
     checks_commitment,
     checks_of,
+    expiring_workflow_id,
+    rounded_register_by,
 )
 from .tasks import Task
 from .transport import LocalBus, TransportError
@@ -405,7 +408,7 @@ def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
     checkers fixed it. Returns how many were reproduced and every outcome that differs (§9 item 7: 0).
     """
     reproduced, mismatches = 0, []
-    for wf in registry.state.workflows.values():
+    for wf in all_workflows(registry):
         if not wf.syntheses or wf.body["task_id"] not in tasks:
             continue
         task, first = tasks[wf.body["task_id"]], wf.syntheses[0]
@@ -445,12 +448,19 @@ class Workflow:
         self._runs += 1
         n = self._runs
         prefix = f"wf-{self.run_label}-" if self.run_label else "wf-"
-        taken = self.registry.state.workflows
+        # The id carries its registration's expiry (ADR 0007 Amendment 14, §31.3 item 2); a name is not
+        # used twice, whatever expiry an earlier workflow carried, retired ones included.
+        by = rounded_register_by(self.registry)
+        taken = {wid.rsplit(".r", 1)[0] for wid in self.registry.state.workflows} | \
+            {wid.rsplit(".r", 1)[0] for wid in self.registry.machine.archive}
+
+        def wid(n: int) -> str:
+            return expiring_workflow_id(f"{prefix}{task.task_id}-{n}", by)
+
         # Ledgers written before ADR 0001 hold checkpoints of unregistered workflows.
-        while f"{prefix}{task.task_id}-{n}" in taken or f"{prefix}{task.task_id}-{n}.cp1" in \
-                self.registry.state.checkpoints:
+        while f"{prefix}{task.task_id}-{n}" in taken or f"{wid(n)}.cp1" in self.registry.state.checkpoints:
             n += 1
-        return f"{prefix}{task.task_id}-{n}"
+        return wid(n)
 
     def _salt(self, wid: str) -> str:
         """The salt of a workflow's commitment (ADR 0007 §7.1 item 1): secret to the requester until

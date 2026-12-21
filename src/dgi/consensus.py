@@ -91,6 +91,17 @@ class ConsensusParams:
     # revealed workflows wait in the settlement queue, in reveal order, for blocks with room. A
     # workflow with no answer to compare counts as one (Revision 1).
     max_comparisons_per_block: int = 256
+    # Finished workflows leave the state (Amendment 14, §31.3 item 8). A registration is valid up to
+    # its ``register_by``, at most this many heights ahead of the block that applies it:
+    registration_window: int = 1000
+    # A finished workflow retires no earlier than this many heights after it ended, ...
+    workflow_retention: int = 10000
+    # ... at most this many at the end of one block:
+    max_retirements_per_block: int = 256
+    # A calibration set is revealed within this many heights of its commitment, or recorded missed,
+    # and its workflows can be scored within this many heights of its reveal:
+    calibration_reveal_window: int = 100000
+    calibration_score_window: int = 10000
 
     @property
     def max_extension_bytes(self) -> int:
@@ -118,7 +129,9 @@ def reports_bound(params: ConsensusParams, validators: int) -> int:
 def check_params(params: ConsensusParams, validators: int) -> None:
     """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
     parameters, that breaks one is refused (no operation changes them yet)."""
-    for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block"):
+    for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block",
+                 "registration_window", "workflow_retention", "max_retirements_per_block",
+                 "calibration_reveal_window", "calibration_score_window"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
