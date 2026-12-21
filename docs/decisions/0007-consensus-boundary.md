@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. Amendment 15 (§32), beacon rounds, task hashes and checkpoints without a grant, is proposed as a design; nothing of it is built. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §32, Amendment 15: beacon rounds, task hashes and checkpoints without a grant (proposed 2026-12-21, as a design). It adds a role assignment deadline, prunes beacon rounds, keys first registrations by a prefix, and refuses checkpoints without a grant except when re-reading old ledgers; it changes §31.8 item 10;
   - §31, Amendment 14: finished workflows leave the state (accepted 2026-12-21, as a design; its build, §31.8, accepted 2026-12-21). It answers §28.5 item 1 for workflows, changes the workflow registration and `registerWorkflow`'s one-time key (§30.2), and adds a reveal deadline to calibration commitments;
   - §30, Amendment 13: replay protection by state, and no set of used operation ids (accepted 2026-12-21, as a design). It changes §3.4, §11.2 items 3 and 4 and §24.2 item 5;
   - §29, Amendment 12: no scans of what grows with the ledger's history (accepted 2026-12-21, built with it). It answers §28.5 item 3 and adds to §28.5 item 2;
@@ -2304,3 +2305,110 @@ What does not depend on finished workflows:
   - the steady state with retirement on, one retirement a block: 0.2 ms.
 
 The defaults stand; the build proposes no other values.
+
+## 32. Amendment 15: beacon rounds, task hashes and checkpoints without a grant
+
+- **Status:** **Proposed** (2026-12-21), as a design. Nothing is built. Only the owner accepts it. It answers three items of §31.7 item 1, as the owner asked on 2026-12-21: beacon rounds, the record of first registrations that Amendment 14's build added (§31.8 item 10), and checkpoints of workflows never registered. It also closes a gap that Amendment 14 opened (§32.2 item 3) and one it left (§32.2 item 2). It changes role assignment (§32.3 item 1), the calibration reveal's check (§32.3 item 3) and `recordCheckpoint` (§32.3 item 4). Calibration sets, also in §31.7 item 1, are left for a later amendment (§32.7).
+
+### 32.1 Context
+
+Amendment 14 bounds what workflows and their checkpoints take, which was about 96% of the state (§31.1). What still grows with history, measured on pool-mock runs of 20 and 60 workflows (bytes as JSON):
+
+| Part of the state | Grows by | Per workflow |
+|---|---|---|
+| `beacons` | one round each time a workflow waits for its seed (in replay mode, one a block) | about 114 bytes |
+| `task_first_registered` | one entry per distinct task | about 80 bytes |
+| checkpoints with no grant | each one recorded, by any Active node | none in these runs |
+| `nodes`, `requesters`, `checkers`, `suppliers`, `signer_sequences`, `records` | one entry per participant, or per pair of nodes | does not grow with workflows |
+
+The first two together are under 1% of a live workflow (about 24 KB), but they are what retirement leaves: about 190 MB per million workflows. Beacon rounds are worse where a round is recorded every block: at one block a second, about 3.5 GB a year.
+
+### 32.2 What was found
+
+1. **Only a workflow without a role assignment reads beacon rounds.** `seed_for` gives the first round at or after the workflow's registration height plus its `seed_delay`. The role assignment records that round's value in the workflow (`assignment["seed"]`), and every later draw reads it from there: replacements, the corroborator and the withdrawal previews (`prepare_withdrawal`, `assignCorroboration`). Reports outside consensus read the assignment too. So a round is needed only while some workflow still waiting for its assignment could choose it.
+
+2. **A workflow that is never assigned never ends.** Nothing requires a role assignment to arrive. A workflow registered and never assigned is not ended by any of Amendment 4's ends (§15), so it never joins the retirement queue (§31.3 item 3) and stays in the state for good. It could also still choose any round at or after its own target, which is what keeps old rounds needed.
+
+3. **A retired workflow's checkpoint id can be used again, with no grant.** A checkpoint with no grant is accepted when its workflow is not in the state: the path kept for ledgers written before ADR 0001. Once a workflow has retired, it is not in the state. A test against `main` (01492e0) showed that:
+   - an Active node of the federation signed a checkpoint with no grant, naming the retired workflow `wf-math-001-1.r11`, with the id `wf-math-001-1.r11.cp1`;
+   - the checkpoint was applied with code 0, though the archive holds a checkpoint with the same id;
+   - `checkpoints_by_workflow` gained an entry for the retired workflow, and `check_indexes` did not object, since that index may name unregistered workflows.
+
+   The node signs alone; no requester or grant is involved. The reports, which read the state before the archive (§31.3 item 7), could then read the new checkpoint in place of the archived one. Without Amendment 14 this could not happen, since a registered workflow requires a grant.
+
+4. **No consensus run writes a checkpoint without a grant.** The runner registers every workflow, and the CI and test runs record none (§32.1). The path is used only to read ledgers written before ADR 0001. It is kept forever, protected by signer sequences, and any Active node can add to it.
+
+5. **`task_first_registered` cannot be bounded in time.** The calibration reveal refuses a set with a task registered before its commitment, however long before (§31.8 item 10). Dropping old entries would admit old tasks, whose outcomes are public. But the check only needs to refuse, so it can read a shorter key: a collision can wrongly refuse an honest task and never admit an early one.
+
+### 32.3 Decision
+
+1. **A role assignment has a deadline.** A consensus parameter `assignment_window` (default 1,000 heights). A workflow registered at height `h` with `seed_delay` `k` must be assigned before height `h + k + assignment_window`.
+   - At that height, if it has no assignment, it ends as **unassigned**, from the schedule, with no operation, as missed deadlines do (§11.5.2). It issues nothing and changes no record. It then retires as any finished workflow does (§31.3 item 3).
+   - A `roleAssignment` at or after that height is refused with code 1 ("its assignment window has passed").
+   - Its status in reports is `unassigned`.
+
+2. **Beacon rounds are pruned.** At the end of each block at height `H`, after retirement, the rounds whose height is below `H − assignment_window − MAX_SEED_DELAY` are removed from the oldest, at most `max_retirements_per_block` of them a block.
+   - Why this is safe: every workflow without an assignment ends by `h + k + assignment_window`, with `k ≤ MAX_SEED_DELAY`. A live one at height `H` therefore has a target `h + k ≥ H − assignment_window`. No round below that is the first at or after its target, and every round below `H − assignment_window − MAX_SEED_DELAY` is below that.
+   - The beacon list becomes a map from round to round, with the lowest kept round and the next round number, as the settlement and retirement queues are kept (§28.2 item 2, §31.3 item 4). The next round's number comes from the counter, not from the list's length.
+   - `seed_for` searches the kept rounds. If a workflow's target is below the lowest kept round, which by item 1 cannot happen for a live workflow without an assignment, it is an error, as a missing index entry is (§29).
+   - Each node's archive keeps a retired workflow's seed, which its assignment already holds. No report reads a beacon round.
+
+3. **First registrations are keyed by a 64-bit prefix.** `task_first_registered` keys each task by the first 16 hexadecimal digits of its `task_hash`, and keeps the earliest height for that key.
+   - The calibration reveal refuses a set when a task's prefix was first registered before the commitment.
+   - A collision can only refuse an honest task: with a billion distinct tasks, the chance that a given task collides with an earlier one is about 1 in 18 billion. A supplier refused this way can replace the task.
+   - An entry is about 30 bytes, against about 80.
+
+4. **A checkpoint needs a registered workflow and its grant.** `recordCheckpoint` refuses a checkpoint with no grant, with code 1 ("a checkpoint needs a registered workflow and a grant"), whatever workflow it names. With that:
+   - a retired workflow's checkpoint ids cannot be used again (§32.2 item 3);
+   - every key of `checkpoints_by_workflow`, and every checkpoint, belongs to a workflow in the state, and `check_indexes` checks it;
+   - signer sequences are no longer the replay protection of any new checkpoint: a role checkpoint's is its grant (§30.2). They stay in the state for old ledgers and are not removed here.
+
+   A consensus parameter, `checkpoints_without_grant` (default false), keeps the old path. Only re-reading a ledger written before ADR 0001 sets it, so those ledgers still verify; no network sets it.
+
+5. **The parameters are consensus parameters in the genesis,** as the others (§18, §31.3 item 8):
+
+   | Parameter | Default | Why |
+   |---|---|---|
+   | `assignment_window` | 1,000 heights | The same as `registration_window`: an assignment needs only the seed's beacon round and one operation. A longer window keeps more beacon rounds and delays the end of an abandoned workflow. |
+   | `checkpoints_without_grant` | false | Only for re-reading ledgers written before ADR 0001 (item 4). |
+
+### 32.4 Why this is safe, and what it costs
+
+- **Draws are unchanged.** A workflow assigned within its window chooses the same round as before, since every round it could choose is kept. Every later draw reads the recorded seed.
+- **No replay is opened.** Rounds are numbered by the counter, so a replayed `beaconRound` is still refused, as is one with a round number already used. A `roleAssignment` replayed after its workflow retired is refused as before ("unknown workflow"), and one late within the window is refused by item 32.3.1.
+- **The state stops growing with beacon rounds:** it keeps about `assignment_window + MAX_SEED_DELAY` heights of them.
+- **What it costs.**
+  - A requester whose assignment is not submitted within the window loses the workflow. A new registration, with a new id, can run the task again.
+  - A checkpoint with no grant can no longer be recorded, except when re-reading an old ledger. No current run records one (§32.2 item 4).
+  - A calibration task can be refused by a prefix collision (item 32.3.3), very rarely, and only in the safe direction.
+  - The state still grows by about 30 bytes per distinct task (`task_first_registered`).
+- **The app hash changes value,** as the beacon list's shape and `task_first_registered`'s keys change.
+
+### 32.5 Checks, fixed before the build
+
+1. **Unassigned:** a workflow not assigned within `assignment_window` ends as unassigned at exactly that height, from the schedule, and retires; a `roleAssignment` then is refused with code 1. One assigned at the last height before is assigned as before.
+2. **Beacon rounds:**
+   - rounds below `H − assignment_window − MAX_SEED_DELAY` are removed, at most the cap a block, and no others;
+   - a workflow with the largest `seed_delay`, assigned at the last height of its window, draws the same seed as with nothing pruned;
+   - the next round's number comes from the counter, and a replayed round is refused;
+   - `check_indexes` checks that the kept rounds are contiguous and in height order.
+3. **First registrations:** a reveal is refused for a task registered before the commitment, after its workflow retired, as in §31.5; and refused for a task whose prefix only matches one registered before (a constructed collision), with the same message.
+4. **Checkpoints with no grant:** the test of §32.2 item 3 is refused with code 1; so is one naming a workflow never registered. With `checkpoints_without_grant` set, a ledger with checkpoints that have no grant still verifies. `check_indexes` checks that every key of `checkpoints_by_workflow` is a workflow in the state.
+5. **Measured:** the state's size, per part, after 100,000 workflows with one beacon round a block, against `main`.
+6. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes. A test that records a checkpoint with no grant is changed to expect the refusal, or to set `checkpoints_without_grant` if it reads an old ledger, and is listed in the build record.
+
+### 32.6 Considered and not chosen
+
+- **Pruning beacon rounds below the oldest unassigned workflow's target.** This needs no new deadline, but it needs an index of unassigned workflows by target, and one abandoned workflow would keep every round after it for good. The deadline (item 32.3.1) bounds both and ends the abandoned workflow.
+- **Recording the seed's round at registration** (a later beacon round chosen by the requester). It changes registration again, and the seed must not be known when the workflow is registered.
+- **Keeping only the last round.** The first round at or after a target may not be the last; a workflow waiting with a small `seed_delay` would draw from a different round.
+- **A time limit on `task_first_registered`.** It admits tasks whose outcomes are public once they are old enough (§32.2 item 5).
+- **A fixed-size filter** (a Bloom filter) for first registrations. It is bounded, but it fills: after enough tasks it refuses every reveal.
+- **Retiring checkpoints with no grant** instead of refusing them. They have no workflow whose end could start a retirement, and nothing current reads them.
+
+### 32.7 What it does not settle
+
+1. **Calibration sets** stay in the state for good, with sealed tasks in full. They can retire as workflows do, with the set id carrying an expiry; that is a later amendment.
+2. **`task_first_registered`** still grows by about 30 bytes per distinct task (item 32.3.3).
+3. **Nodes, requesters, checkers, suppliers, signer sequences and records** grow with participants, not with history. Removing a participant that has left is a separate question.
+4. **State sync for new validators** (§31.7 item 2), and **checked workflows held about 10,000 heights by their schedule** (§31.8 item 13), are unchanged.
