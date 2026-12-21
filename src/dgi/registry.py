@@ -58,11 +58,17 @@ from pathlib import Path
 from typing import Any
 
 from . import acceptance, calibration, records, schemas, selection
-from .statetree import RecordsDict, TrackedDict, TrackedList, TrackedSet, collection_leaves
 from .canonical import content_hash, hash_value
 from .consensus import ConsensusParams, answer_role_key, role_key
 from .keys import KeyPair, verify
 from .provenance import NodeSpec, provenance_differences
+from .statetree import (
+    RecordsDict,
+    TrackedDict,
+    TrackedList,
+    TrackedSet,
+    collection_leaves,
+)
 from .tasks import Task
 from .verification import (
     COMPARISON_KEYS,

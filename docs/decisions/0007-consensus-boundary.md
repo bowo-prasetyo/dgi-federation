@@ -1870,5 +1870,6 @@ At 2,000,000 leaves a bucket holds about 30, and sorting and hashing them is mos
 | The queue keeps reveal order across head and tail; emptied positions leave the map; positions keep counting once the queue is empty | `::test_the_queue_keeps_reveal_order_across_head_and_tail`, `::test_positions_keep_counting_after_the_queue_empties` | passes |
 | A block of 768 changes costs about the same at 10,000 as at 1,000,000 entries in `op_ids` and in the queue (§28.3) | `::test_a_block_costs_about_the_same_at_ten_thousand_and_a_million_entries` | passes: about 5 ms and 11 ms. The test allows four times the small case, plus 5 ms, and a tenth of the block interval |
 | The settlement tests, with the queue as a map | `tests/test_settlement.py` | passes |
-| The whole suite, with the CometBFT tests, every block checking the incremental hash against the full one | `pytest` with `DGI_COMETBFT_BIN` | to be run |
-| CI's mock runs against `main` | the same runs on `main` and on this branch | to be run |
+| The whole suite, with the CometBFT tests, every block checking the incremental hash against the full one | `pytest` with `DGI_COMETBFT_BIN` | passes: 1,135 tests (1,115 on `main`) |
+| CI's mock runs against `main` | the same runs on `main` (`f2ee248`) and on this branch | passes. The experiment is identical byte for byte; the evaluation's results and heights are identical. The evaluation differs only in the runtime provenance id and the ledger's head hash, which hash the source |
+| CI's mock runs on four validators give the same reports as the single-validator orderer | the CometBFT job's last step | passes |
