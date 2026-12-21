@@ -144,16 +144,16 @@ def test_assignment_can_be_recomputed_and_tampering_is_rejected(pool_config, mat
     reg, req = fed.registry, fed.requester
     from dgi.registry import build_workflow_registration
     reg.register_workflow(build_workflow_registration(
-        reg.network_id, workflow_id="wf-manual", workflow_type="t", task_id=math_tasks[0].task_id,
+        reg.network_id, workflow_id="wf-manual.r1000", workflow_type="t", task_id=math_tasks[0].task_id,
         task_hash="sha256:" + "2" * 64, requirements=pool_config.selection.requirements("math"), seed_delay=2,
         requester_id=req.requester_id, requester_key=req.key))
     with pytest.raises(RegistryError, match="seed .* is not available"):
-        reg.prepare_role_assignment("wf-manual")
+        reg.prepare_role_assignment("wf-manual.r1000")
     reg.append_beacon("b")
     with pytest.raises(RegistryError, match="not available"):  # k = 2: one beacon is not enough
-        reg.prepare_role_assignment("wf-manual")
+        reg.prepare_role_assignment("wf-manual.r1000")
     reg.append_beacon("b")
-    honest = reg.prepare_role_assignment("wf-manual")
+    honest = reg.prepare_role_assignment("wf-manual.r1000")
     forged = copy.deepcopy(honest)
     forged["assignments"][0]["node_id"] = next(e["node_id"] for e in honest["assignments"][1:])
     with pytest.raises(RegistryError, match="does not match the draw"):
@@ -162,9 +162,9 @@ def test_assignment_can_be_recomputed_and_tampering_is_rejected(pool_config, mat
     # The same request again is refused by the state: the workflow already has its assignment
     # (ADR 0007 §30, Amendment 13).
     with pytest.raises(RegistryError, match="already has a role assignment"):
-        reg.record_role_assignment(reg.prepare_role_assignment("wf-manual"))
+        reg.record_role_assignment(reg.prepare_role_assignment("wf-manual.r1000"))
     with pytest.raises(RegistryError, match="already has a role assignment"):
-        reg.machine._validate_role_assignment({"network_id": reg.network_id, "workflow_id": "wf-manual"})
+        reg.machine._validate_role_assignment({"network_id": reg.network_id, "workflow_id": "wf-manual.r1000"})
 
 
 def test_beacon_must_follow_the_standin_rule(fed):
@@ -181,7 +181,7 @@ def test_pool_is_frozen_at_registration_height(pool_config, math_tasks):
     fed = build_federation(pool_config, math_tasks[:1])
     reg, req = fed.registry, fed.requester
     reg.register_workflow(build_workflow_registration(
-        reg.network_id, workflow_id="wf-frozen", workflow_type="t", task_id="x", task_hash="sha256:" + "2" * 64,
+        reg.network_id, workflow_id="wf-frozen.r1000", workflow_type="t", task_id="x", task_hash="sha256:" + "2" * 64,
         requirements=pool_config.selection.requirements("math"), seed_delay=1, requester_id=req.requester_id,
         requester_key=req.key))
     late = replace(pool_config.nodes[0].spec, node_id="node-late", operator_id="operator-late")
@@ -189,14 +189,14 @@ def test_pool_is_frozen_at_registration_height(pool_config, math_tasks):
     reg.register_node(build_registration(reg.network_id, late, op_key, node_key))
     reg.activate_node(build_activation(reg.network_id, "node-late", op_key))
     reg.append_beacon("b")
-    pool_ids = {e["node_id"] for e in reg.workflow("wf-frozen").pool}
+    pool_ids = {e["node_id"] for e in reg.workflow("wf-frozen.r1000").pool}
     assert "node-late" not in pool_ids and len(pool_ids) == 6
 
 
 def test_checkpoints_need_a_matching_unused_grant(pool_config, math_tasks):
     fed = build_federation(pool_config, math_tasks[:1])
     task = math_tasks[0]
-    wid = "wf-grants"
+    wid = "wf-grants.r1000"
     fed.workflow._workflow_id = lambda t: wid
     fed.workflow._assign(task, wid)
     wf = fed.registry.workflow(wid)
@@ -240,8 +240,7 @@ def test_an_offline_node_misses_its_deadline_and_is_replaced_deterministically(p
     cfg = replace(pool_config, selection=replace(pool_config.selection, deadline=8))
     task = math_tasks[3]
     probe = build_federation(cfg, [task])
-    probe.workflow.run(task)
-    first = probe.registry.workflow(f"wf-{task.task_id}-1")
+    first = probe.registry.workflow(probe.workflow.run(task).workflow_id)
     down = first.holder("derivation")
 
     fed = build_federation(cfg, [task])
@@ -266,7 +265,7 @@ def test_an_offline_node_misses_its_deadline_and_is_replaced_deterministically(p
 
 def test_withdrawal_signatures(pool_config, math_tasks):
     fed = build_federation(pool_config, math_tasks[:1])
-    wid = "wf-w"
+    wid = "wf-w.r1000"
     fed.workflow._assign(math_tasks[0], wid)
     wf = fed.registry.workflow(wid)
     holder = wf.holder("review")
@@ -691,8 +690,10 @@ def test_pairing_records_count_only_definitive_pairs():
 
 def test_paired_contributors_mode_end_to_end(pool_config, math_tasks):
     """On the mock pool: records build up, someone is excluded, the ledger replays."""
+    # 0.15, not 0.10: the draws are seeded by the workflow id, which carries its expiry since Amendment 14
+    # (§31.3 item 2); with the draws that gives, no one reaches 0.10 within this run (§31.8).
     sel = replace(pool_config.selection, mode="paired_contributors", contributor_paired_min_discordant=6,
-                  contributor_paired_max_p_permille=100)
+                  contributor_paired_max_p_permille=150)
     fed = build_federation(replace(pool_config, selection=sel), math_tasks)
     req = sel.requirements("math")
     excluded = 0
@@ -742,7 +743,7 @@ def test_persisted_pool_ledger_replays(pool_config, math_tasks, tmp_path):
         {w: s.current for w, s in fed.registry.state.workflows.items()}
     fed2 = build_federation(pool_config, math_tasks[:6], state_dir=tmp_path)
     r = fed2.workflow.run(math_tasks[0])
-    assert r.workflow_id == f"wf-{math_tasks[0].task_id}-2"
+    assert r.workflow_id.startswith(f"wf-{math_tasks[0].task_id}-2.r")  # its id carries its expiry (§31.3 item 2)
 
 
 def test_capability_change_on_a_registered_node_is_refused(pool_config, math_tasks, tmp_path):

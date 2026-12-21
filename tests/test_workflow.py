@@ -149,7 +149,7 @@ def test_persisted_state_resumes(mock_config, tasks, task_map, tmp_path):
     fed1.workflow.run(task_map["math-001"])
     fed2 = build_federation(mock_config, tasks, state_dir=tmp_path)
     r = fed2.workflow.run(task_map["math-001"])
-    assert r.workflow_id == "wf-math-001-2"
+    assert r.workflow_id.startswith("wf-math-001-2.r")  # its id carries its expiry (ADR 0007 §31.3 item 2)
     fed2.registry.verify_log()
 
 

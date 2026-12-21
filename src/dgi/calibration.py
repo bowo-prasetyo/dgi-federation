@@ -165,10 +165,15 @@ def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str
     disagreements: list[dict[str, Any]] = []
     expected: dict[str, Any] = {}
 
+    # Retired workflows and their checkpoints are read from the archive (ADR 0007 Amendment 14).
+    machine = registry.machine
+    archived = {cp_id: cp for a in machine.archive.values() for cp_id, cp in a["checkpoints"].items()}
+
     def holders_of(wf: Any) -> dict[str, str]:
         inputs = wf.syntheses[0]["inputs"]
-        return {r: registry.state.checkpoints[inputs[r]["checkpoint_id"]]["participants"][0]["node_id"]
-                for r in ("hypothesis", "derivation", "review")}
+        cps = registry.state.checkpoints
+        return {r: (cps.get(inputs[r]["checkpoint_id"]) or archived[inputs[r]["checkpoint_id"]])
+                ["participants"][0]["node_id"] for r in ("hypothesis", "derivation", "review")}
 
     def bump(table: str, keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:
         node = expected.setdefault(table, {})
@@ -182,14 +187,14 @@ def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str
             counters[u] = counters.get(u, 0) + 1
 
     # In ledger order: what every synthesis counted (the established Phase 1 rule).
-    for wf in sorted(registry.state.workflows.values(), key=lambda w: w.height):
+    for wf in registry.all_workflows():
         if wf.syntheses:
             rec_mod.apply_synthesis(expected, task_kind=wf.requirements["task_kind"], holders=holders_of(wf),
                                     record=wf.syntheses[0]["record"])
 
     # Then what the sealed scores add, recounted here from the rule in ADR 0001 §18.
     for wid in sorted(in_set):
-        wf = registry.workflow(wid)
+        wf = registry.any_workflow(wid)
         totals["workflows"] += 1
         if not wf.syntheses:
             totals["no_synthesis"] += 1

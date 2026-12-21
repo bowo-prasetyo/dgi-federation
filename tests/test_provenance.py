@@ -169,7 +169,7 @@ def test_changed_node_is_refused_then_recorded_as_new_version(tmp_path, monkeypa
     assert rec.provenance_version == 2 and len(rec.provenance_history) == 2
     assert "model.system_prompt_hash" in rec.provenance_history[-1]["changed_fields"]
     result = fed2.workflow.run(tasks[0])  # new checkpoints carry the new provenance
-    assert result.workflow_id.endswith("-2")
+    assert result.workflow_id.rsplit(".r", 1)[0].endswith("-2")  # the id carries its expiry (§31.3 item 2)
 
     replayed = LocalRegistry(cfg.network_id, tmp_path / "registry.jsonl")  # old and new checkpoints both replay
     replayed.verify_log()

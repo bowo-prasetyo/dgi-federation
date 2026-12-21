@@ -56,11 +56,11 @@ def _pass_deadline(fed, wid, role, node_id):
 
 def test_an_operator_withdrawal_is_a_liveness_event_not_a_lost_pair(cfg, tasks):
     fed = build_federation(cfg, tasks[:1])
-    _assigned(fed, tasks[0], "wf-1")
-    node = _withdraw(fed, cfg, "wf-1", "derivation")
+    _assigned(fed, tasks[0], "wf-1.r1000")
+    node = _withdraw(fed, cfg, "wf-1.r1000", "derivation")
     rec = fed.registry.state.records
     assert rec["liveness"][node]["withdrawn"] == 1 and "pairing" not in rec
-    entry = next(e for e in _assigned(fed, tasks[0], "wf-2").pool if e["node_id"] == node)
+    entry = next(e for e in _assigned(fed, tasks[0], "wf-2.r1000").pool if e["node_id"] == node)
     assert entry["liveness_records"]["withdrawn"] == 1
     assert selection.paired_record(entry, "math") == (0, 0)  # ADR 0001 §15's lost pair is gone
     fed.registry.verify_log()
@@ -69,8 +69,8 @@ def test_an_operator_withdrawal_is_a_liveness_event_not_a_lost_pair(cfg, tasks):
 def test_no_answer_is_signed_by_the_node_itself(cfg, tasks):
     fed = build_federation(cfg, tasks[:1])
     reg = fed.registry
-    holder = _assigned(fed, tasks[0], "wf-1").holder("hypothesis")
-    base = {"workflow_id": "wf-1", "role": "hypothesis", "node_id": holder["node_id"], "reason": "no_answer"}
+    holder = _assigned(fed, tasks[0], "wf-1.r1000").holder("hypothesis")
+    base = {"workflow_id": "wf-1.r1000", "role": "hypothesis", "node_id": holder["node_id"], "reason": "no_answer"}
     by_operator = build_withdrawal_request(reg.network_id, **base, signer_kind="operator",
                                            signer_id=holder["operator_id"],
                                            key=_key(cfg, None, f"operator-{holder['operator_id']}"))
@@ -89,14 +89,14 @@ def test_no_answer_is_signed_by_the_node_itself(cfg, tasks):
 def test_a_missed_deadline_is_checked_against_the_ledger_not_anyone_s_word(cfg, tasks):
     fed = build_federation(cfg, tasks[:1])
     reg = fed.registry
-    wf = _assigned(fed, tasks[0], "wf-1")
+    wf = _assigned(fed, tasks[0], "wf-1.r1000")
     holder = wf.holder("review")
     grant = wf.grants[reg.active_grant(wf, "review", holder["node_id"])]
     assert reg.role_deadline(wf, "review", holder["node_id"]) == grant["constraints"]["valid_from"] + 6
-    missed = build_missed_deadline(reg.network_id, workflow_id="wf-1", role="review", node_id=holder["node_id"])
+    missed = build_missed_deadline(reg.network_id, workflow_id="wf-1.r1000", role="review", node_id=holder["node_id"])
     with pytest.raises(RegistryError, match="the deadline has not passed"):
         reg.record_withdrawal(reg.prepare_withdrawal(missed))
-    _pass_deadline(fed, "wf-1", "review", holder["node_id"])
+    _pass_deadline(fed, "wf-1.r1000", "review", holder["node_id"])
     signed = {**missed, "signature": "x"}
     with pytest.raises(RegistryError, match="carries no signature"):
         reg.record_withdrawal(reg.prepare_withdrawal(signed))
@@ -109,12 +109,12 @@ def test_a_missed_deadline_is_checked_against_the_ledger_not_anyone_s_word(cfg, 
 def test_a_late_contribution_is_refused(cfg, tasks):
     """The deadline is the grant's lifetime: after it, nothing the holder sends is recorded."""
     fed = build_federation(cfg, tasks[:1])
-    wf = _assigned(fed, tasks[0], "wf-1")
+    wf = _assigned(fed, tasks[0], "wf-1.r1000")
     holder = wf.holder("hypothesis")
     node = fed.nodes[holder["node_id"]]
     grant = fed.registry.active_grant(wf, "hypothesis", holder["node_id"])
-    late = node.solve(tasks[0], "wf-1", 1, "hypothesis", role="hypothesis", grant_id=grant)
-    _pass_deadline(fed, "wf-1", "hypothesis", holder["node_id"])
+    late = node.solve(tasks[0], "wf-1.r1000", 1, "hypothesis", role="hypothesis", grant_id=grant)
+    _pass_deadline(fed, "wf-1.r1000", "hypothesis", holder["node_id"])
     with pytest.raises(RegistryError, match="too late"):
         fed.registry.record_checkpoint(late.checkpoint)
 
@@ -122,8 +122,8 @@ def test_a_late_contribution_is_refused(cfg, tasks):
 def test_the_requester_cannot_move_a_role_by_claiming_unavailability(cfg, tasks):
     fed = build_federation(cfg, tasks[:1])
     reg = fed.registry
-    holder = _assigned(fed, tasks[0], "wf-1").holder("derivation")
-    claim = build_withdrawal_request(reg.network_id, workflow_id="wf-1", role="derivation",
+    holder = _assigned(fed, tasks[0], "wf-1.r1000").holder("derivation")
+    claim = build_withdrawal_request(reg.network_id, workflow_id="wf-1.r1000", role="derivation",
                                      node_id=holder["node_id"], reason="unavailable", signer_kind="requester",
                                      signer_id=fed.requester.requester_id, key=fed.requester.key)
     with pytest.raises(RegistryError, match="reason must be one of"):
@@ -193,7 +193,7 @@ def test_pools_and_registrations_without_liveness_events_are_unchanged(cfg, task
     fed = build_federation(replace(cfg, selection=replace(cfg.selection, deadline=None)), tasks[:2])
     for t in tasks[:2]:
         fed.workflow.run(t)
-    wf = _assigned(fed, tasks[0], "wf-x")
+    wf = _assigned(fed, tasks[0], "wf-x.r1000")
     assert not any("liveness_records" in e for e in wf.pool)
     assert "deadline" not in wf.requirements and "liveness" not in wf.requirements
     assert "liveness_excluded" not in wf.assignment

@@ -308,6 +308,7 @@ def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, 
     for r in rows:
         for role, node_id in r.get("roles", {}).items():
             held.setdefault(node_id, Counter())[role] += 1
+    workflows = {wf.workflow_id: wf for wf in fed.registry.all_workflows()}  # retired ones too (Amendment 14)
     return {
         "mode": sel.mode,
         "independence": sel.independence,
@@ -322,8 +323,8 @@ def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, 
         "records": fed.registry.state.records,
         "withdrawals_by_operator": dict(sorted(fed.registry.state.withdrawals_by_operator.items())),
         "roles_moved_on": dict(sorted(Counter(w["reason"] for wid in {r.get("workflow_id") for r in rows}
-                                              if wid in fed.registry.state.workflows
-                                              for w in fed.registry.workflow(wid).withdrawals).items())),
+                                              if wid in workflows
+                                              for w in workflows[wid].withdrawals).items())),
     }
 
 
@@ -367,7 +368,8 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
     per_node: Counter = Counter()
     for r in counted:
         per_node.update(r["actual_calls"])
-    workflows = fed.registry.state.workflows
+    # Retired workflows count too (ADR 0007 Amendment 14).
+    workflows = {wf.workflow_id: wf for wf in fed.registry.all_workflows()}
     in_ledger = sum(1 for r in rows if r["workflow_id"] in workflows and workflows[r["workflow_id"]].syntheses)
     # The registry recomputes every record from the signed contents but takes the check outcomes as
     # recorded (ADR 0006); the evaluation has the tasks, so it runs the checks again.
@@ -453,7 +455,7 @@ def build_report(fed: Federation, rows: list[dict[str, Any]], *, skipped: list[s
                    "workflows_recorded": in_ledger, "checks_reproduced": checks,
                    # How each checked workflow's outcomes settled (ADR 0007 §9 item 7, §11.5.2 item 5).
                    # The checker operators the genesis lists, none in the open mode (Amendment 10).
-                   "settlement": {**settlement_report(fed.registry.state),
+                   "settlement": {**settlement_report(fed.registry),
                                   "checker_operators": sorted(fed.registry.machine.checker_operators)}},
         "tasks": rows,
     }

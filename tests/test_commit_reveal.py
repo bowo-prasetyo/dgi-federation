@@ -57,7 +57,7 @@ class Run:
         self.req = {**self.fed.workflow.selection.requirements(self.task.kind),
                     "answer_deadline": answer_deadline, "reveal_deadline": reveal_deadline}
         self.arts: dict[str, tuple] = {}
-        self.wid = "wf-cr-1"
+        self.wid = "wf-cr-1.r1000"
         if register:
             self.register()
 
@@ -211,13 +211,13 @@ def test_a_registration_for_a_task_with_a_real_check_carries_a_commitment_and_on
     with pytest.raises(RegistryError, match="checks_commitment"):
         run.reg.register_workflow(run.registration(commit=False))
     general = next(t for t in tasks if t.verifier["type"] == "none")
-    payload = run.registration("wf-cr-none", task=general, commit=False)
+    payload = run.registration("wf-cr-none.r1000", task=general, commit=False)
     payload["body"]["checks_commitment"] = "sha256:" + "0" * 64
     payload["requester_signature"] = run.fed.requester.key.sign(run.net, "registerWorkflow", payload["body"])
     with pytest.raises(RegistryError, match="commits to no checks"):
         run.reg.register_workflow(payload)
-    run.reg.register_workflow(run.registration("wf-cr-none", task=general, commit=False))
-    assert run.reg.workflow("wf-cr-none").checks is None
+    run.reg.register_workflow(run.registration("wf-cr-none.r1000", task=general, commit=False))
+    assert run.reg.workflow("wf-cr-none.r1000").checks is None
 
 
 # -- §11.7 item 6: requesters and missed reveals ---------------------------------------------
@@ -231,7 +231,7 @@ def test_a_requester_no_operator_registered_may_register_only_work_without_a_che
     with pytest.raises(RegistryError, match="not registered by an operator"):
         run.reg.register_workflow(run.registration(requester=stranger))
     general = next(t for t in tasks if t.verifier["type"] == "none")
-    run.reg.register_workflow(run.registration("wf-cr-none", task=general, requester=stranger, commit=False))
+    run.reg.register_workflow(run.registration("wf-cr-none.r1000", task=general, requester=stranger, commit=False))
     operator = cfg.nodes[1].spec.operator_id
     op_key = KeyPair.from_seed(b"wrong".ljust(32, b"\0"))
     with pytest.raises(RegistryError, match="invalid operator signature"):
@@ -285,11 +285,11 @@ def test_an_operator_over_the_missed_reveal_gate_may_not_register_checked_work(c
     with pytest.raises(RegistryError, match="missed 3 of 20 reveals"):
         run.reg.register_workflow(run.registration())
     general = next(t for t in tasks if t.verifier["type"] == "none")
-    run.reg.register_workflow(run.registration("wf-cr-none", task=general, commit=False))  # unchecked: allowed
+    run.reg.register_workflow(run.registration("wf-cr-none.r1000", task=general, commit=False))  # unchecked: allowed
     records_[operator] = {"due": 20, "missed": 2}  # 10%: at the gate, not over it
     run.reg.register_workflow(run.registration())
     records_[operator] = {"due": 19, "missed": 19}  # below 20 workflows past their deadline: no gate
-    run.reg.register_workflow(run.registration("wf-cr-2"))
+    run.reg.register_workflow(run.registration("wf-cr-2.r1000"))
 
 
 # -- §11.7 item 7: answer publication ---------------------------------------------------------
@@ -329,7 +329,7 @@ def test_a_reveal_after_the_deadline_cannot_carry_an_answer_and_one_before_it_pu
     late.contribute_all()
     late.publish("hypothesis")
     late.until(late.cr["answer_deadline"])
-    with pytest.raises(RegistryError, match="answer deadline of workflow wf-cr-1 was"):
+    with pytest.raises(RegistryError, match="answer deadline of workflow wf-cr-1.r1000 was"):
         late.reveal(["derivation"])  # for the block at the deadline: refused by CheckTx
     late.reg.advance(1)
     with pytest.raises(RegistryError, match="recorded missed"):

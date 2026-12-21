@@ -34,6 +34,8 @@ from dgi.registry import (
     check_result_dict,
     checks_commitment,
     checks_of,
+    expiring_workflow_id,
+    latest_register_by,
     settlement_report,
 )
 from dgi.tasks import Task
@@ -109,7 +111,7 @@ class Flow:
         if policy is not None:
             req["acceptance"] = acceptance.named(policy)
         self.req = {**req, **requirements}
-        self.wid = f"wf-{task.task_id}"
+        self.wid = expiring_workflow_id(f"wf-{task.task_id}", latest_register_by(self.reg))
         self.reg.register_workflow(build_workflow_registration(
             self.net, workflow_id=self.wid, workflow_type="x", task_id=task.task_id,
             task_hash="sha256:" + "0" * 64, requirements=self.req,

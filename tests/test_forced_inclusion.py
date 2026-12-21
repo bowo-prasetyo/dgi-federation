@@ -316,7 +316,7 @@ def test_a_deadline_below_three_blocks_is_refused_at_registration(cfg, tasks):
     t = tasks[0]
     for deadline, ok in ((2, False), (3, True)):
         req = {**fed.workflow.selection.requirements(t.kind), "deadline": deadline}
-        payload = build(fed.registry.network_id, workflow_id=f"wf-min-{deadline}", workflow_type="x",
+        payload = build(fed.registry.network_id, workflow_id=f"wf-min-{deadline}.r1000", workflow_type="x",
                         task_id=t.task_id, task_hash="sha256:" + "0" * 64, requirements=req, comparison=None,
                         seed_delay=1, requester_id=fed.requester.requester_id, requester_key=fed.requester.key)
         if ok:
@@ -896,10 +896,8 @@ def _grants(s, wid):
 def _no_replacement_left(s, wid, role):
     """Withdraw ``role`` until one more withdrawal would find no replacement."""
     for _ in range(10):
-        wf = s.fed.registry.workflow(wid)
-        pool = {e["operator_id"] for e in wf.pool}
-        taken = {a["operator_id"] for a in wf.current} | wf.withdrawn_operators
-        if len(pool - taken) == 0:
+        request = json.loads(s.no_answer(wid, role))["payload"]
+        if s.fed.registry.prepare_withdrawal(request)["result"]["outcome"] == "insufficient":
             return
         _withdraw(s, wid, role)
     raise AssertionError("the pool did not run out")
@@ -927,8 +925,9 @@ def test_a_workflow_that_ends_insufficient_closes_its_other_roles(cfg, tasks):
     assert m.open_role_count() == before["open"] - 3
     records.apply_liveness(before["records"], node_id=last, reason="no_answer")
     assert m.state.records == before["records"]  # only the withdrawn node's liveness event
+    last_operator = next(e["operator_id"] for e in wf.pool if e["node_id"] == last)
     assert all(m.state.withdrawals_by_operator.get(o, 0) == before["withdrawals"].get(o, 0)
-               for o in operators.values())
+               for o in operators.values() if o != last_operator)  # the withdrawn node's operator counts it
     result = s.net.validators[1].app.check_tx(cp)
     assert result.code == CODE_REJECTED and "closed" in result.log
     assert all(v.app.machine.state.workflows[wid].outcome == "insufficient" for v in s.net.validators)
@@ -957,16 +956,42 @@ def test_a_closed_role_is_not_forced(cfg, tasks):
     assert accepted_by(s.net, rebuild(s.net, h, 0, 1, [honest.txs[0]])) == [0, 1, 2, 3]
 
 
+def _outcome(s, wid, role):
+    """What a withdrawal of ``role`` would give now, without applying it."""
+    request = json.loads(s.no_answer(wid, role))["payload"]
+    return s.fed.registry.prepare_withdrawal(request)["result"]["outcome"]
+
+
+def _derivation_takes_the_last_replacement(cfg, tasks):
+    """A workflow whose derivation was just replaced by the last replacement its pool had, so that a
+    withdrawal of the hypothesis now ends it, and whose hypothesis's deadline comes first. The two
+    roles draw on the same spare operators, so how many hypothesis withdrawals that takes depends on
+    the draw, which the workflow id seeds."""
+    for task in tasks[:5]:
+        for k in range(6):
+            s = Scenario(cfg, [task])
+            wid = s.wids[0]
+            for _ in range(k):
+                if _outcome(s, wid, "hypothesis") == "insufficient":
+                    break
+                _withdraw(s, wid, "hypothesis")
+            else:
+                for _ in range(3):  # so that the derivation's deadline comes after the hypothesis's
+                    s.net.step()
+                if _outcome(s, wid, "derivation") != "insufficient":
+                    _withdraw(s, wid, "derivation")
+                    if _outcome(s, wid, "hypothesis") == "insufficient":
+                        return s, wid
+                continue
+            break
+    raise AssertionError("no draw left the derivation the last replacement")
+
+
 def test_two_forced_withdrawals_are_both_applied_when_the_first_ends_the_workflow(cfg, tasks):
     """§15.2 item 4 (§10.6.3 item 14): the end of a workflow takes effect at the end of the
     block, so it cannot invalidate a forced operation after it. Before Amendment 4 the second
     withdrawal was refused: its workflow had already ended."""
-    s = Scenario(cfg, tasks)
-    wid = s.wids[0]
-    _no_replacement_left(s, wid, "hypothesis")
-    for _ in range(3):  # so that the derivation's deadline comes after the hypothesis's
-        s.net.step()
-    _withdraw(s, wid, "derivation")
+    s, wid = _derivation_takes_the_last_replacement(cfg, tasks)
     assert s.deadline(wid, "hypothesis") < s.deadline(wid, "derivation")
     a, b = s.no_answer(wid, "hypothesis"), s.no_answer(wid, "derivation")
     s.net.submit(a)

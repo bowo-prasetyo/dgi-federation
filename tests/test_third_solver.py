@@ -199,9 +199,9 @@ def test_the_registry_draws_a_third_solver_only_when_the_policy_asks_and_the_rol
     with pytest.raises(RegistryError, match="does not ask for a third"):
         fed.registry.assign_corroboration(fed.registry.prepare_corroboration(r.workflow_id, {}))
     fed = _fed("high_stakes", nocheck[:1])
-    fed.workflow._assign(nocheck[0], "wf-early")
+    fed.workflow._assign(nocheck[0], "wf-early.r1000")
     with pytest.raises(RegistryError, match="only after"):
-        fed.registry.assign_corroboration(fed.registry.prepare_corroboration("wf-early", {}))
+        fed.registry.assign_corroboration(fed.registry.prepare_corroboration("wf-early.r1000", {}))
 
 
 def test_third_agrees_is_for_agreed_answers_only():
