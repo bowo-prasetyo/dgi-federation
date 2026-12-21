@@ -17,7 +17,7 @@ from dgi import records, selection
 from dgi.config import build_federation, load_config
 from dgi.keys import KeyPair
 from dgi.registry import (
-    CODE_DUPLICATE,
+    CODE_REJECTED,
     RegistryError,
     build_missed_reveal,
     build_publish_answer,
@@ -383,7 +383,10 @@ def test_a_publication_that_does_not_match_its_checkpoint_is_refused_and_a_copy_
         run.publish("hypothesis", text=json.dumps({"answer": "something else"}))
     payload = build_publish_answer(run.net, workflow_id=run.wid, role="hypothesis", text=run.text("hypothesis"))
     assert run.reg.submit("publishAnswer", payload).applied
-    assert run.reg.submit("publishAnswer", payload).code == CODE_DUPLICATE
+    # A copy in a later block is refused by the pending answer it used up (Amendment 13); a copy in
+    # the same block is a duplicate (tests/test_replay_protection.py).
+    again = run.reg.submit("publishAnswer", payload)
+    assert again.code == CODE_REJECTED and "no answer pending" in again.log
 
 
 def test_answers_owed_count_toward_the_cap_from_their_contribution_and_the_count_never_rises(cfg, tasks):

@@ -264,8 +264,8 @@ def test_an_attested_check_settles_with_two_operators_and_not_one_or_one_operato
         flow.attest("checker-unknown", KeyPair.generate())
     flow.attest(c1, k1)
     assert flow.cr["outcomes_settled_at"] is None
-    with pytest.raises(RegistryError, match="duplicate"):
-        flow.attest(c1, k1)  # the same attestation again is the same operation (§3.4)
+    with pytest.raises(RegistryError, match="already attested"):
+        flow.attest(c1, k1)  # the same attestation in a later block: its key is used up (Amendment 13)
     with pytest.raises(RegistryError, match="already attested"):
         flow.attest(c1, k1, {role: {**o, "detail": "changed"} for role, o in expected.items()})
     # A second checker of the same operator: still one operator.
