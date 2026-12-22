@@ -2722,7 +2722,7 @@ The owner took the recommended answer to each, on 2026-12-22.
 
 ### 34.9 Build record
 
-- **Status:** Proposed (2026-12-22), with the build. Only the owner accepts it.
+- **Status:** **Accepted** (2026-12-22), by the owner, as written, with the additions and departures of items 13 to 21 and item 22 left open. Proposed 2026-12-22, with the build.
 
 **What is built**
 
