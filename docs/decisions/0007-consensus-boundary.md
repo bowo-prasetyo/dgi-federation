@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. Amendment 15 (§32), beacon rounds, task hashes and checkpoints without a grant, was proposed as a design and is accepted; its build is recorded in §32.8 and is accepted. Amendment 16 (§33), what holds a finished workflow, was proposed as a design and is accepted; its build is recorded in §33.8 and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. Amendment 15 (§32), beacon rounds, task hashes and checkpoints without a grant, was proposed as a design and is accepted; its build is recorded in §32.8 and is accepted. Amendment 16 (§33), what holds a finished workflow, was proposed as a design and is accepted; its build is recorded in §33.8 and is accepted. Amendment 17 (§34), the validator set, was proposed as a design and is accepted; nothing of it is built yet. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; not yet built). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
   - §33, Amendment 16: what holds a finished workflow (accepted 2026-12-22, as a design; its build, §33.8, accepted). It adds `registerSupplier`, limits a calibration set's tasks and hold to its own operator's requesters, caps open sets per operator, and lets no schedule entry hold a workflow; it changes §31.3 item 3 and §31.8 item 13;
   - §32, Amendment 15: beacon rounds, task hashes and checkpoints without a grant (accepted 2026-12-21, as a design; its build, §32.8, accepted 2026-12-22). It adds a role assignment deadline, prunes beacon rounds, keys first registrations by a prefix, and refuses checkpoints without a grant except when re-reading old ledgers; it changes §31.8 item 10;
   - §31, Amendment 14: finished workflows leave the state (accepted 2026-12-21, as a design; its build, §31.8, accepted 2026-12-21). It answers §28.5 item 1 for workflows, changes the workflow registration and `registerWorkflow`'s one-time key (§30.2), and adds a reveal deadline to calibration commitments;
@@ -2608,3 +2609,113 @@ Amendment 14 retires a finished workflow once nothing holds it (§31.3 item 3). 
 - **The missed-reveal gate counts the same.**
 
 The default stands; the build proposes no other value.
+
+## 34. Amendment 17: the validator set
+
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the three decisions of §34.8 and the defaults of §34.3 item 10. Proposed 2026-12-22. Nothing is built yet. It answers two of the owner's findings of 2026-12-22: the validator set needs an explicit design (B), and the independence of validators needs more than distinct keys (C). The third, state sync for new validators (A, §31.7 item 2), is left for Amendment 18, which needs the state this amendment defines (§34.7 item 1). The owner's three decisions are set out in §34.8.
+
+### 34.1 Context
+
+The intelligence work and consensus are separate roles (§3). A node registers, is activated, and is assigned roles; validators order operations and agree on the state. Until now, only the first half has been in the ledger. The validators are fixed by CometBFT's genesis file, and nothing records who runs them.
+
+### 34.2 What was found
+
+1. **The validator set never changes.** The validators come only from CometBFT's `genesis.json`. `InitChain` checks that CometBFT's validators are the file's (`src/dgi/cometbft/app.py`), and `FinalizeBlock` never returns a validator update. Adding, removing or re-weighting a validator takes a coordinated restart outside the protocol.
+2. **Node registration does not make a validator, but nothing says so.** The registry has no notion of a validator. That separation is right, and this amendment keeps it, but the ledger does not record it.
+3. **A validator is not tied to an operator.** A validator is a key and a power (`Validator`, `src/dgi/consensus.py`). Solvers have operator rules (`contributor_min_operators`, the `strict` independence setting), and so do checkers (Amendment 10); validators have none. In the local testnet and in CI, one process makes all four validator keys. Four keys can be one operator on one machine, and nothing on the ledger would show it.
+4. **Forcing and recovery read the genesis's validators.** The inclusion reports of a block are checked against the genesis's validators and its total power (`verify_reports`, `candidates`), and so is a recovery certificate (`verify_certificate`, §16.2 item 3). With a set that changes, these must read the set that signed the votes, at the height they signed.
+5. **The block-size rule depends on the number of validators.** The space kept for inclusion reports grows with the number of validators (`reports_bound`), and `check_params` refuses a genesis whose deadline-sensitive operations and reports cannot fit in a block (§10.6.3 item 6). A validator added later must meet the same rule.
+
+### 34.3 Decision
+
+1. **Validators are in the state.** A new map, `validators`, keyed by consensus public key, records for each validator its operator, its power, its status (`active`, `suspended` or `exited`) and the height of its last change. The validators of the genesis name their operators: CometBFT's `genesis.json` keeps the keys and powers, and the application's genesis state adds `validator_operators`, a list of `{public_key, operator_id, operator_public_key}` that must name every genesis validator once. `InitChain` checks both. Each operator's key is bound to it as a node registration binds one: an operator that registers a node later must use the same key.
+
+2. **A consensus key is a key of its own.** It is never a node, operator, checker, requester or supplier key, and a key once used by a validator is never used again, by any validator. Every operation that brings in a consensus key carries a proof of possession, signed by it.
+
+3. **Five operations change the set.** Each is signed by the operator it concerns, and each but the last two is applied only once approved (item 4):
+
+   | Operation | Signed by | Approval | What it does |
+   |---|---|---|---|
+   | `proposeValidator` | the operator, and the new key (proof of possession) | yes | admits a validator with a power |
+   | `proposeValidatorPower` | any active validator's operator | yes | changes a validator's power |
+   | `proposeValidatorRemoval` | any active validator's operator | yes | removes a validator (`exited`), or brings a suspended one back (`active`) |
+   | `rotateValidatorKey` | the validator's operator, and the new key | no | replaces the key; the power moves to the new key in one update |
+   | `exitValidator` | the validator's operator | no | the validator leaves (`exited`) |
+
+   A registered AI node, activated or not, is never a validator by that fact, and a validator needs no node. One operator may run both (owner's decision 3, §34.8).
+
+4. **Approval: more than two thirds of the current power** (owner's decision 1). An approval is an operation, `approveValidatorChange`, signed by an active validator's consensus key over the proposal's id, as recovery votes are (§16.2 item 3). A proposal is applied at the end of the block in which its approvals pass two thirds of the total power of the active validators at that height. It expires, unapplied, `validator_proposal_window` heights after it was made. A validator approves at most once per proposal. Only one proposal per validator key is open at a time.
+
+5. **The rules checked on every change.** A change that would break one is refused at its proposal, and again when it would be applied (the set may have changed in between):
+   - **No operator holds more than `max_operator_power_permille` of the total power** (250, a quarter; owner's decision 2), nor does any declared affiliation group (item 6).
+   - **At least `min_validator_operators` distinct operators** (4) have active validators.
+   - **A block changes at most a third of the total power,** so a light client that skips heights stays sound. A larger change takes several proposals over several blocks.
+   - **The block-size rule of §10.6.3 item 6 holds** for the new number of validators (§34.2 item 5).
+
+   An exit is always accepted, since no one can be made to validate. If it leaves an operator above the cap, nothing is reduced by itself, but no change that raises that operator's share is accepted, and the report of item 9 flags it. If it leaves fewer than `min_validator_operators` operators, the report flags it too.
+
+6. **Affiliations are declared.** An operator may declare, with a signed operation, `declareAffiliation`, the group it belongs to: operators under common control, ownership or infrastructure. Any active validator's operator may also propose that two operators be in one group, and the proposal is applied with the approval of item 4. The cap of item 5 applies to each group. A declaration is a claim, not a proof (§34.4).
+
+7. **When a change takes effect.** CometBFT applies a validator update returned at height H from height H + 2. The state records each change with the height it takes effect, and keeps the sets of the last heights that forcing and recovery may still read: the set that signed a block's precommits, which the next block's inclusion reports carry (§34.2 item 4), and, for a recovery, the set at the stop point. `verify_reports`, `candidates` and `verify_certificate` read the set at the height the votes were cast, not the genesis's.
+
+8. **Misbehaviour suspends a validator.** CometBFT passes evidence of double signing to `FinalizeBlock`. A validator with evidence against it is suspended in that block: its power goes to 0 (an update), and it stays in `validators` as `suspended`. Only an approved `proposeValidatorRemoval` brings it back, or removes it. Missed blocks are counted per validator from `decided_last_commit` (`validator_missed`), but they suspend no one in this amendment: the counts are measured first (§34.7 item 3).
+
+9. **A diversity report, off the ledger.** `dgi validators` reports, for the current set:
+   - each operator's and each affiliation group's share of the power, against the cap;
+   - what the operators declared about where they run (`declareAffiliation` also carries an optional region and hosting provider);
+   - what a node sees of its peers: from CometBFT's peer list, the network prefix of each validator's address.
+
+   It flags any operator, group, declared provider or observed network prefix holding more than the cap. It is evidence, not proof, and is not consensus (§34.4).
+
+10. **Parameters, in the genesis** (as §18, §31.3 item 8, §32.3 item 5 and §33.3 item 6):
+
+   | Parameter | Default | Why |
+   |---|---|---|
+   | `max_operator_power_permille` | 250 | Owner's decision 2. Below a third, so no one operator, or declared group, can stop the chain or keep an operation out; with four equal operators, each is at the cap. |
+   | `min_validator_operators` | 4 | The smallest set in which one operator at the cap is under a third. |
+   | `validator_proposal_window` | 10,000 | About as long as a role grant (`GRANT_TTL`): long enough for operators to approve by hand. |
+
+### 34.4 What it proves, and what it does not
+
+- **Proved by the ledger:** who admitted each validator, with what power, and when; that every validator key is held by the operator that brought it; that no change was applied without more than two thirds of the power; that no declared operator or group was let past the cap by a change.
+- **Not proved:** that two operators are independent. A person can register two operators, with two keys, and declare no affiliation. The cap then counts them as two. Distinct keys show distinct keys, nothing more.
+- **Evidence, not proof:** the declared region and provider, and the observed network prefixes, of item 9. Both can be wrong, by mistake or on purpose, and a validator behind a proxy hides its prefix.
+- **Trusted hardware does not help here.** Remote attestation shows what code runs, not who runs it.
+- **What would prove more** is accountability outside the protocol: operators who are known legal entities under an agreement, or who stand to lose a stake. That is the owner's governance decision, not a protocol rule (§34.7 item 2). Until then, admission by more than two thirds of the power is the check: the validators admitting a new operator are the ones who answer for having done so.
+
+### 34.5 Checks, fixed before the build
+
+1. **The genesis:** a genesis whose `validator_operators` misses a validator, names one twice, or gives one operator two keys is refused at `InitChain`; a node registration whose operator key differs from the genesis's is refused.
+2. **Admission:** a proposal with a bad proof of possession, a key used before, or a key that is a node, operator, checker, requester or supplier key is refused. One approved by two thirds of the power or less is not applied, and expires after the window; one approved by more is applied in that block, and CometBFT's validator set includes it from two heights later. A node registered and activated is not a validator.
+3. **The rules of item 5:** an admission or power change that puts an operator, or a declared group, above the cap is refused; so is one that leaves fewer than the minimum of operators, one that changes more than a third of the power in a block, and one that breaks the block-size rule. An exit that leaves an operator above the cap is accepted and flagged.
+4. **Power and removal:** both applied only when approved, from two heights after.
+5. **Rotation:** the new key validates from two heights after; the old key's precommits are refused from then on; the old key can never be used again.
+6. **Forcing and recovery across a change:** inclusion reports of a block signed by the set before a change, and forced in the block where the new set takes effect, are checked against the set that signed them; a recovery certificate is checked against the set at its stop point.
+7. **Misbehaviour:** a double sign, from CometBFT's test tool or a validator patched to sign twice (as the round attack's patched binary does, §20), suspends the validator in the block that carries the evidence.
+8. **Four validators on four operators** run the CometBFT tests as before, a fifth is admitted, then one exits, with the workflows running throughout.
+9. **The report** flags an operator above the cap, and a declared provider or a network prefix holding more than the cap.
+10. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes. Tests that start CometBFT name an operator for each validator.
+
+### 34.6 Considered and not chosen
+
+- **Approvers listed in the genesis** (owner's decision 1, option 1). Simplest, but it puts the set in a few hands for good, and changing the approvers would need another rule.
+- **Staking** (option 3). Open entry with a cost to misbehave, but it needs a token, slashing and its economics: a much larger project, and a governance decision first (§34.7 item 2).
+- **Validators from activated nodes.** It ties consensus to the intelligence work, which §3 separates, and lets anyone who registers an AI node into consensus.
+- **Approval by operators' keys, not consensus keys.** It counts operators, not power, while every other check of the chain counts power; and an operator may hold several validators.
+- **Suspension for missed blocks now.** Without measured rates, a threshold could suspend honest validators on a slow network and stop the chain.
+
+### 34.7 What it does not settle
+
+1. **State sync for new validators** (the owner's finding A; §31.7 item 2): Amendment 18. Its snapshot must carry this amendment's state, and a validator admitted here will need it to join without replaying the chain.
+2. **Accountability outside the protocol:** legal entities, agreements, or a stake. It is the owner's governance decision; the protocol records operators and their claims.
+3. **Liveness penalties:** once `validator_missed` is measured on a real network, a rule for suspending a validator that does not sign.
+4. **Changes of the consensus parameters** themselves, which still only the genesis sets.
+
+### 34.8 The owner's decisions
+
+The owner took the recommended answer to each, on 2026-12-22.
+
+
+1. **Who approves a change of the set.** Recommended: **more than two thirds of the current power** (item 4). The alternatives are approvers listed in the genesis, and staking (§34.6).
+2. **The cap on one operator's power.** Recommended: **a quarter** (`max_operator_power_permille` 250). Any value below a third keeps one operator from stopping the chain; a lower one needs more operators to start (`min_validator_operators`).
+3. **Whether one operator may run both validators and AI nodes.** Recommended: **yes**. Forced inclusion (§10.6) already keeps validators holding less than a third of the power from keeping a role's deadline-sensitive operation out of the ledger, and the cap keeps every operator below a third, so running both does not let one operator censor the intelligence work that way. Forbidding it would also need the independence §34.4 says the ledger cannot prove.
