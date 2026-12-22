@@ -481,12 +481,13 @@ def test_a_settled_outcome_is_in_the_app_hash(cfg):
     """§11.5.2 item 2, §11.7 item 8: a settled outcome is state, in the app hash whether or not a
     synthesis is ever submitted. Two copies that differ only in it hash differently."""
     from dgi.orderer import StateHasher
+    from dgi.registry import GENESIS_HASH
 
     flow = Flow(cfg, number_task()).contribute().reveal()
     machine = flow.reg.machine
-    before = StateHasher.full(machine)
+    before = StateHasher.full(machine, GENESIS_HASH)
     flow.cr["outcomes"]["hypothesis"]["result"]["outcome"] = "failed"
-    assert StateHasher.full(machine) != before
+    assert StateHasher.full(machine, GENESIS_HASH) != before
 
 
 # ---------------------------------------------------------------------------
@@ -579,15 +580,16 @@ def test_an_attestation_is_refused_until_the_comparison_has_run(cfg):
 def test_the_settlement_queue_is_in_the_app_hash(cfg):
     """Amendment 9: the queue is state, so the app hash covers it and a backlog is public."""
     from dgi.orderer import StateHasher
+    from dgi.registry import GENESIS_HASH
     a, b = flows(cfg, [number_task("num-a"), number_task("num-b")])
     cap(a, 1)
     reveal_in_one_block([a, b])
     machine = a.reg.machine
     assert machine.state.queued() == [a.wid, b.wid]
-    before = StateHasher.full(machine)
+    before = StateHasher.full(machine, GENESIS_HASH)
     q, front = machine.state.settlement_queue, machine.state.settlement_head
     q[front], q[front + 1] = q[front + 1], q[front]
-    assert StateHasher.full(machine) != before
+    assert StateHasher.full(machine, GENESIS_HASH) != before
 
 
 # The worst time per comparison measured in §24.3, in milliseconds.
