@@ -276,8 +276,8 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
             return 2
         secret_path = Path(args.secret or ".")
         if args.action == "commit":
-            if not (args.tasks and args.set_id and args.supplier_id):
-                print("error: commit needs --tasks, --set-id and --supplier-id", file=sys.stderr)
+            if not (args.tasks and args.set_id and args.supplier_id and args.config):
+                print("error: commit needs --config, --tasks, --set-id and --supplier-id", file=sys.stderr)
                 return 2
             if secret_path.exists():
                 print(f"error: {secret_path} exists; a secret is never reused", file=sys.stderr)
@@ -285,6 +285,16 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
             tasks = load_tasks(Path(args.tasks))
             secret = calibration.seal(tasks, set_id=args.set_id, supplier_id=args.supplier_id, sealed=args.sealed)
             key = KeyPair.generate()
+            # A supplier is registered by an operator (ADR 0007 §33.3 item 1): the operator of the
+            # federation's requester, whose workflows will run the set. Building the federation, as
+            # the run will, registers its nodes and requester first.
+            cfg = load_config(Path(args.config))
+            if cfg.network_id != args.network_id:
+                print(f"error: {args.config} is for network {cfg.network_id}, not {args.network_id}", file=sys.stderr)
+                return 2
+            fed = build_federation(cfg, [], state_dir=Path(args.state_dir), providers=_replay(cfg, args))
+            reg = fed.registry
+            fed.register_supplier(args.supplier_id, key)
             reg.commit_calibration(calibration.build_commit(
                 reg.network_id, set_id=secret["set_id"], supplier_id=secret["supplier_id"], key=key,
                 salt=secret["salt"], task_hashes=secret["task_hashes"], sealed_tasks=secret.get("sealed_tasks")))
@@ -548,7 +558,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tasks", help="commit: the calibration tasks, as a task file; audit: the same file")
     p.add_argument("--set-id", help="commit: an identifier for the set; audit: the set to check")
     p.add_argument("--out", help="audit: write sealed.json and sealed.md here")
-    p.add_argument("--supplier-id", help="commit: an identifier for the supplier")
+    p.add_argument("--supplier-id", help="commit: an identifier for the supplier, registered by the operator of "
+                                         "the federation's requester (ADR 0007 §33.3 item 1)")
+    p.add_argument("--config", help="commit: the federation config the set will run under")
+    p.add_argument("--replay", help="commit: the recording the run will replay, so the nodes register as they will")
     p.set_defaults(func=_cmd_calibration)
 
     p = sub.add_parser("pair-ceiling", help="how much choosing the derivation partner could gain, from a recording "

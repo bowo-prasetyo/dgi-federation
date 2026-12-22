@@ -115,8 +115,9 @@ if [ "$SEALED" = true ]; then
   # run through the workflow (one ledger, every task once), revealed, scored, then checked (ADR 0001 §18).
   network=$(python -c 'import sys, pathlib; from dgi.config import load_config; print(load_config(pathlib.Path(sys.argv[1])).network_id)' "$run_config")
   state="$OUT/sealed/state" secret="$(mktemp -d)/calibration.json"  # the secret and its key stay off the uploaded reports
+  # The supplier is registered first, by the operator of the run's requester (ADR 0007 §33.3 item 1).
   dgi calibration commit --state-dir "$state" --network-id "$network" --secret "$secret" --tasks "$tasks" \
-    --set-id "$SET" --supplier-id supplier-1 --sealed
+    --set-id "$SET" --supplier-id supplier-1 --sealed --config "$run_config" --replay "$rec"
   dgi run --config "$run_config" --tasks "$tasks" --replay "$rec" --state-dir "$state" --acceptance "$ACCEPTANCE" \
     > "$OUT/sealed/run.jsonl"
   dgi calibration score --state-dir "$state" --network-id "$network"  # before the reveal: nothing to score

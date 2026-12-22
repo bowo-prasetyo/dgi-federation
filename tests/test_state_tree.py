@@ -79,7 +79,8 @@ def populated() -> RegistryState:
     s.workflows_by_task["sha256:t1"] = ["wf-1"]
     s.task_first_registered["0123456789abcdef"] = 1  # Amendment 14
     s.enqueue_retirement("wf-1")
-    s.calibration_open["set-1"] = 3
+    s.supplier_operators["supplier-1"] = "op-1"  # Amendment 16
+    s.calibration_open["op-1"] = {"set-1": 3}
     return s
 
 

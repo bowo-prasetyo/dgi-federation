@@ -108,6 +108,9 @@ class ConsensusParams:
     # Checkpoints with no grant are accepted only when re-reading a ledger written before ADR 0001
     # (Amendment 15, §32.3 item 4); no network sets it:
     checkpoints_without_grant: bool = False
+    # An operator has at most this many calibration sets committed and neither revealed nor missed
+    # (Amendment 16, §33.3 item 4):
+    max_open_calibration_sets: int = 1
 
     @property
     def max_extension_bytes(self) -> int:
@@ -137,7 +140,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
     parameters, that breaks one is refused (no operation changes them yet)."""
     for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block",
                  "registration_window", "workflow_retention", "max_retirements_per_block",
-                 "calibration_reveal_window", "calibration_score_window", "assignment_window"):
+                 "calibration_reveal_window", "calibration_score_window", "assignment_window",
+                 "max_open_calibration_sets"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")

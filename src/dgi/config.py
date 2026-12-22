@@ -37,6 +37,7 @@ from .registry import (
     build_provenance_update,
     build_registration,
     build_requester_registration,
+    build_supplier_registration,
 )
 from .selection import FIXED_ROLE_ALIASES, ROLES, TASK_KINDS, SelectionConfig
 from .tasks import Task
@@ -228,6 +229,15 @@ class Federation:
     providers: dict[str, ModelProvider]
     workflow: Workflow
     requester: Requester
+    operator_keys: dict[str, KeyPair] = field(default_factory=dict, repr=False)
+
+    def register_supplier(self, supplier_id: str, supplier_key: KeyPair) -> None:
+        """Register a calibration supplier under the operator of the federation's requester, so the
+        sets it commits are run, and held, by that operator's workflows (ADR 0007 §33.3 items 1 and 2)."""
+        operator_id = self.registry.state.requester_operators[REQUESTER_ID]
+        self.registry.register_supplier(build_supplier_registration(
+            self.config.network_id, supplier_id=supplier_id, supplier_key=supplier_key, operator_id=operator_id,
+            operator_key=self.operator_keys[operator_id]))
 
     def by_role(self, role: str) -> FederationNode:
         """The node *configured* with a role (fixed-role configs only)."""
@@ -373,4 +383,5 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
     workflow = Workflow(registry, store, nodes, requester, cfg.selection,
                         allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
                         run_label=run_label, checkers=checkers)
-    return Federation(cfg, registry, store, bus, nodes, built, workflow, requester)
+    operator_keys = {name.removeprefix("operator-"): k for name, k in keys.items() if name.startswith("operator-")}
+    return Federation(cfg, registry, store, bus, nodes, built, workflow, requester, operator_keys)

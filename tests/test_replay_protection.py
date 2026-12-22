@@ -89,6 +89,7 @@ def test_a_third_solver_and_a_sealed_score_replayed_are_refused_by_state():
     tasks = load_tasks(ROOT / "benchmarks" / "nocheck-confirm.jsonl")[:4]
     fed = build_federation(load_config(ROOT / "configs" / "pool-mock.toml"), tasks)
     reg, key = fed.registry, KeyPair.generate()
+    fed.register_supplier("supplier-1", key)
     secret = calibration.seal(tasks, set_id="cal-1", supplier_id="supplier-1", sealed=True)
     reg.commit_calibration(calibration.build_commit(
         reg.network_id, set_id="cal-1", supplier_id="supplier-1", key=key, salt=secret["salt"],
