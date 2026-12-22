@@ -2782,7 +2782,7 @@ The replays of `.github/scripts/replay.sh` were not run again: this build change
 
 ## 35. Amendment 18: state sync
 
-- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (proposed). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (accepted). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
 
 ### 35.1 Context
 
@@ -2863,7 +2863,7 @@ The owner took the recommended answer to each, on 2026-12-22.
 
 ### 35.9 Build record
 
-- **Status:** Proposed (2026-12-22), with the build.
+- **Status:** **Accepted** (2026-12-22), by the owner, as written, with the additions and departures of items 7 to 16. Proposed 2026-12-22, with the build.
 
 **What is built**
 
