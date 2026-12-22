@@ -2779,3 +2779,82 @@ The owner took the recommended answer to each, on 2026-12-22.
 The replays of `.github/scripts/replay.sh` were not run again: this build changes no operation they use, and CI's mock runs pass.
 
 **What the first suite run found.** The CometBFT client's follower diverged from the validators at height 2: it did not pass the last commit's signers, so its missed-block counts differed (item 11 fixes it). A genesis error in `load_genesis` is raised as `GenesisError`, as before; the build had briefly wrapped it.
+
+## 35. Amendment 18: state sync
+
+- **Status:** Proposed (2026-12-22), as a design. Nothing is built yet. It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+
+### 35.1 Context
+
+CometBFT can bring a new node to a recent height without replaying the chain: it finds snapshots that other nodes offer, verifies a recent header with its light client, and hands the snapshot to the application in chunks through four ABCI calls (`ListSnapshots`, `OfferSnapshot`, `LoadSnapshotChunk`, `ApplySnapshotChunk`). The application must make the snapshots, and must refuse any snapshot that does not restore the state the header commits to. Amendments 14 to 16 bounded the state; Amendment 11's tree commits to all of it. Both make snapshots practical now.
+
+### 35.2 What was found
+
+1. **The four snapshot calls answer nothing.** `ListSnapshots` returns no snapshot, and the other three return empty responses (`src/dgi/cometbft/app.py`). A node started with state sync on would find no snapshot to restore.
+2. **A node rebuilds its state only from the genesis.** `Application.load` replays every committed block of the application's store, and `BlockStore` holds blocks from height 1 with no gaps (`src/dgi/orderer.py`). Nothing can start from a state at a later height.
+3. **The app hash does not cover the last block's hash.** The app hash seals the chain head, the tree's root and the scalar fields (`StateHasher`). The application also keeps the hash of the last block it committed: the next block's parent check uses it, and so does the check of the next block's inclusion reports, whose extensions name the block they were cast for (`verify_reports`). A node restored from a snapshot would have to take that hash from whoever sent the snapshot, unchecked. A wrong one makes it refuse the reports of honest proposals, so it computes a different state and stops.
+4. **Two things a node holds are not state.** The archive of retired workflows (`StateMachine.archive`, Amendment 14) and the Phase 1 log (`StateMachine.entries`, and the view file derived from it, §3.5) are rebuilt only by replaying blocks. The app hash does not commit to them, so a snapshot cannot carry them verifiably.
+5. **The state is small.** On a pool-mock run of 40 tasks of `math-120` (measured for this design), the state tree held 532 leaves and 1.07 MB while the 40 workflows were in the state, almost all of it the workflows (about 21 KB each) and their checkpoints. The largest of the tree's 256 level-one subtrees held 44 KB, and serializing every leaf took 16 ms. Once the workflows had retired, the state was 143 KB. So the size of a snapshot follows the number of workflows in the state, not the length of the chain.
+6. **Amendment 17's state is enough for the first blocks after a snapshot.** The validators' power history keeps the set at every height a block may still check votes against. A node restored at height H can check the reports of block H + 1 against the set at H.
+
+### 35.3 Decision
+
+1. **A snapshot is the state tree at a height.** Every `snapshot_interval` heights (a local setting, default 1,000), each node that offers snapshots writes one from its committed state at `Commit`, in its application's directory, and keeps the last `snapshot_keep_recent` (default 2). These are local settings, not consensus parameters: a node may offer none. The format is numbered; this amendment defines format 1.
+
+2. **What a snapshot holds** (owner's decision 1). Its metadata holds the format, the chain id, the genesis hash, the height, the chain head, the scalar fields, the 256 level-one digests of the tree, and the number of chunks each level-one subtree takes. Chunk i holds the leaves of level-one subtree i (`[path, key, value]`, the value as canonical JSON), sorted by leaf id. A subtree larger than 8 MB is split into several chunks at bucket boundaries; a subtree with no leaves still takes one empty chunk. The snapshot's hash, which CometBFT compares between peers, is the hash of the metadata.
+
+3. **Refused before anything is restored.** `OfferSnapshot` rejects a snapshot whose format is not 1, whose chain id or genesis hash is not this chain's, whose metadata exceeds a fixed size, or whose metadata does not seal to the app hash CometBFT's light client verified: the chain head, the root of the 256 level-one digests and the scalars must hash to that app hash.
+
+4. **Each chunk is checked as it arrives.** `ApplySnapshotChunk` rejects a chunk whose leaves are malformed, unsorted, repeated, or outside its subtree's buckets. When the last chunk of a subtree arrives, the application recomputes that subtree's level-one digest from its leaves; if it differs from the metadata's, it asks CometBFT to fetch that subtree's chunks again and to reject the peer that sent them. A wrong leaf is therefore found at its own subtree, not only at the end.
+
+5. **The last block's hash enters the app hash** (owner's decision 2). The app hash after a block also seals the hash of that block, as the engine gives it (CometBFT's header hash; in process, the block's own hash). A snapshot then carries a last block hash that the light client's header vouches for, and §35.2 item 3 is closed. Every app hash changes once.
+
+6. **Restoring.** Once every chunk is checked, the application builds the registry state from the leaves, the inverse of how the tree lists them, and recomputes the full app hash, which must equal the trusted one. `check_indexes` must pass. The state machine takes its parameters and checker operators from the genesis, and its validators from the restored state, not from the genesis. If any of this fails, the whole snapshot is rejected, and CometBFT tries another.
+
+7. **A restored node keeps the snapshot as its base.** Its application store starts at H + 1 and records H as its base height. On a restart, the node loads the base snapshot and replays the blocks after it, as it now replays from the genesis. CometBFT then block-syncs from H + 1, extended commits included, so a validator restored at H can propose with inclusion reports once it is caught up.
+
+8. **What a restored node does not hold** (owner's decision 3). It holds no workflow retired before H and no Phase 1 log entry before H. A query for one says it is before the node's base height. Its view file starts at H, its first entry linked to the chain head at H, and `dgi verify-ledger` checks from the base. A node that must serve the whole history replays from the genesis, which remains the default.
+
+9. **Off by default.** State sync is turned on in a node's CometBFT configuration, with the light client's trust height and hash and its RPC servers. The test harness can start a node that way, trusting a header from a running node.
+
+### 35.4 What it proves, and what it does not
+
+- **Proved:** the restored state is exactly the state the validators committed at H. Its metadata seals to the app hash in header H + 1, which validators with more than two thirds of the power at H + 1 signed, and every leaf is checked against that hash before the node runs a block.
+- **Assumed:** the light client's root. A node that state-syncs trusts the header hash it was given and the validators of the trust period, as every light client does; a node that replays from the genesis trusts only the genesis. Amendment 17's rule of at most a third of the power changed per block keeps the light client's skipping verification sound.
+- **Not proved:** anything before H. A restored node cannot show, by itself, that the history before H was valid; it relies on the validators that committed H.
+- **Not guaranteed:** that a snapshot is available. Nodes offer them by local choice.
+
+### 35.5 Checks, fixed before the build
+
+1. **Round trip:** for states taken at many heights of the suite's runs, a state restored from a snapshot has the same app hash. Then, fed the same blocks, the restored node and a node that replayed from the genesis give the same results and app hashes for every block.
+2. **Refusals:** a snapshot whose metadata does not seal to the trusted app hash, or names another chain, genesis or format, is rejected at `OfferSnapshot`. A chunk with one leaf changed, added, removed, out of order or in the wrong subtree is rejected, its subtree fetched again, and the peer rejected. Oversized metadata or chunks are refused before they are parsed.
+3. **The last block's hash:** a snapshot that is right but for the block hash is rejected. A restored node checks block H + 1's inclusion reports against the right hash.
+4. **On CometBFT:** a fifth node joins by state sync while four validators run a workflow. It holds no block before H, catches up by block sync, and agrees on the app hash. It is then admitted as a validator (Amendment 17), proposes with inclusion reports, and forces an operation the others leave out.
+5. **Restarts:** a restored node, stopped at each crash point of §10.8 item 3, restarts from its base snapshot and its blocks with the same state.
+6. **Recovery:** a recovery (Amendments 5 and 7) on a network with a restored validator succeeds.
+7. **What it does not hold:** a query for a workflow retired before H, and `dgi verify-ledger`, say what is before the base height. The view file starts at H.
+8. **Measured:** snapshot size and the time to write one at `Commit` on a pool-mock run, against the default interval.
+9. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the app hashes (item 5).
+
+### 35.6 Considered and not chosen
+
+- **Fixed-size chunks with a hash list in the metadata** (owner's decision 1, option 2). Simpler to cut, but it adds a commitment beside the app hash that the application would have to trust until the last chunk.
+- **Trusting the last block's hash from the snapshot's sender** (decision 2, option 2). A wrong one stops the node (§35.2 item 3), and nothing on the node could tell why.
+- **Carrying the archive in the snapshot.** The app hash does not commit to it, so a node could not check it. Committing to it would put retired workflows back into the state, against Amendment 14.
+- **A snapshot at every height.** Its cost is the size of the state at every block, for no gain: CometBFT block-syncs from any recent snapshot.
+- **Writing the snapshot in the background.** The state lives in memory and changes at the next block; a background copy would need copy-on-write that the measured cost (§35.2 item 5) does not justify yet.
+
+### 35.7 What it does not settle
+
+1. **Pruning.** A node restored from a snapshot needs no block before its base. Pruning the stores of a node that replayed, and how long blocks must be kept for others to block-sync, is a separate decision.
+2. **Serving history.** How nodes that hold the archive and the Phase 1 log from the genesis offer them to others, off the ledger.
+3. **A state larger than memory.** Snapshots are written from the state in memory, as the state machine runs.
+4. **Operating the light client:** where operators get a trusted header, and the trust period.
+5. **Amendment 17's open case** (§34.9 item 22), a recovery whose stop point changed the set, is unchanged.
+
+### 35.8 The owner's decisions
+
+1. **How a snapshot is cut.** Recommended: **by the tree's level-one subtrees** (item 2), so each chunk is checked against the app hash as it arrives. The alternative is fixed-size chunks with a hash list in the metadata (§35.6).
+2. **The last block's hash.** Recommended: **seal it into the app hash** (item 5). It changes every app hash once. The alternative is to trust the snapshot's sender for it (§35.6).
+3. **History before the snapshot.** Recommended: **a restored node does not hold it** (item 8), and says so; nodes that need it replay from the genesis. The alternatives are serving the archive off the ledger, which the app hash cannot vouch for, or requiring validators to replay.
+4. **When snapshots are taken.** Recommended: **every 1,000 heights, keeping 2**, as local settings, not consensus parameters (item 1).
