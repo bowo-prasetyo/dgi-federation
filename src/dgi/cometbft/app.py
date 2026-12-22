@@ -54,7 +54,7 @@ import sys
 import threading
 import tomllib
 import traceback
-from dataclasses import fields
+from dataclasses import fields, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -79,7 +79,9 @@ from ..orderer import (
     recheck,
     submit_to,
 )
+from ..validators import validator_report
 from .proto.tendermint.abci import types_pb2 as abci
+from .proto.tendermint.crypto import keys_pb2 as crypto
 
 BLOCK_ID_FLAG_COMMIT = 2
 CHECK_TX_RECHECK = 1
@@ -90,11 +92,16 @@ CRASH_POINTS = ("finalize", "before_commit", "commit_write", "committed")
 LOG = "abci.log"
 
 
+def _update(public_key: bytes, power: int) -> Any:
+    return abci.ValidatorUpdate(pub_key=crypto.PublicKey(ed25519=public_key), power=power)
+
+
 class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
-GENESIS_FIELDS = {"checker_operators", "environment", "params", "recoveries"}
+GENESIS_FIELDS = {"checker_operators", "environment", "params", "recoveries", "validator_operators"}
+DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
 
 def check_environment(path: Path) -> None:
@@ -134,8 +141,14 @@ def load_genesis(path: Path) -> Genesis:
     if not isinstance(listed, list) or any(not isinstance(c, dict) or set(c) != {"operator_id", "public_key"}
                                            for c in listed):
         raise GenesisMismatch("checker_operators is a list of {operator_id, public_key} (Amendment 10)")
+    ops = dgi.get("validator_operators", [])
+    if not isinstance(ops, list) or any(
+            not isinstance(c, dict) or set(c) != {"public_key", "operator_id", "operator_public_key"} for c in ops):
+        raise GenesisMismatch("validator_operators is a list of {public_key, operator_id, operator_public_key} "
+                              "(Amendment 17)")
     genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries,
-                      tuple((c["operator_id"], c["public_key"]) for c in listed))
+                      tuple((c["operator_id"], c["public_key"]) for c in listed),
+                      tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops))
     # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery
@@ -322,7 +335,13 @@ class AbciApplication:
             rec = self.genesis.recovery
             if r.initial_height != rec.height + 1:
                 raise GenesisMismatch(f"InitChain at height {r.initial_height}, not the restart's {rec.height + 1}")
-            return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1])))
+            # CometBFT starts from the genesis file's validators unless the application names others:
+            # it names the set at H + 1 from its state, if a change made it differ (Amendment 17).
+            at = self.app.validator_set(rec.height + 1).validators
+            named = [] if sorted((v.public_key, v.power) for v in at) == given else [_update(v.public_key, v.power)
+                                                                                    for v in at]
+            return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1]),
+                                                                   validators=named))
         self.app.init_chain(r.chain_id)
         return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1])))
 
@@ -403,11 +422,23 @@ class AbciApplication:
         if None in txs:
             raise RuntimeError(f"decided block {r.height} holds an operation that is not UTF-8")
         block = self._block(r.height, r.hash, r.decided_last_commit.round, txs)  # type: ignore[arg-type]
+        # Double signs and the last commit's signers, for the validator set (Amendment 17, §34.3 item 8).
+        bad = tuple(sorted({m.validator.address.hex().upper() for m in r.misbehavior if m.type == DUPLICATE_VOTE}))
+        signed = tuple(sorted(v.validator.address.hex().upper() for v in r.decided_last_commit.votes
+                              if v.block_id_flag == BLOCK_ID_FLAG_COMMIT))
+        block = replace(block, misbehaviour=bad, signers=signed if len(r.decided_last_commit.votes) else None)
+        if bad:
+            self.log("misbehaviour", height=r.height, validators=list(bad))
         self._arm(r.height)
         results, app_hash = self.app.finalize_block(block)
         self._finalized = block
+        updates = self.app.validator_updates()
+        if updates:
+            self.log("validator_updates", height=r.height,
+                     updates=[{"public_key": k.hex(), "power": p} for k, p in updates])
         return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
             tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
+            validator_updates=[_update(k, p) for k, p in updates],
             app_hash=hash_bytes(app_hash)))
 
     def commit(self, req: Any) -> Any:
@@ -426,6 +457,8 @@ class AbciApplication:
         if req.query.path == "/state":
             head = self.app.query(lambda m: m.state.head_hash)
             value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
+        elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
+            value = self.app.query(lambda m: validator_report(m.state, m.params, m.state.height))
         elif req.query.path == "/workflow":
             value = self.app.query(lambda m: _workflow_view(m, req.query.data.decode("utf-8")))
             if value is None:

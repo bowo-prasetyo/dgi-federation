@@ -458,6 +458,52 @@ def test_system_read_only():
 _SANDBOX_PROBE_TESTS = f"CHECKER_FILES = {str(Path(__file__).resolve().parent)!r}\n" + _SANDBOX_PROBE_TESTS
 
 
+def _cmd_validators(args: argparse.Namespace) -> int:
+    """The validator report: the application's view of the set (``/validators``), with the network
+    prefix each validator's declared CometBFT node is seen from (``net_info``). Off the ledger: a
+    node's view of the network, which no two nodes need share."""
+    import base64
+    import urllib.parse
+    import urllib.request
+
+    from .consensus import ConsensusParams
+    from .validators import network_prefix
+
+    def get(method: str, **params: str) -> dict:
+        url = f"{args.rpc.rstrip('/')}/{method}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.loads(r.read())["result"]
+
+    report = json.loads(base64.b64decode(get("abci_query", path='"/validators"')["response"]["value"]))
+    peers = {p["node_info"]["id"]: p["remote_ip"] for p in get("net_info")["peers"]}
+    cap = report["cap_permille"]
+    total = report["total_power"]
+    seen: dict[str, int] = {}
+    for v in report["validators"]:
+        ip = peers.get(v["p2p_id"]) if v["p2p_id"] else None
+        v["network_prefix"] = network_prefix(ip) if ip else ""
+        if v["power"] and v["network_prefix"]:
+            seen[v["network_prefix"]] = seen.get(v["network_prefix"], 0) + v["power"]
+    for prefix, p in sorted(seen.items()):
+        if total and 1000 * p > cap * total:
+            report["flags"].append(f"network_prefix {prefix} holds {p} of {total} power, above the cap of {cap} "
+                                   "per thousand")
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    print(f"height {report['height']}: {len(report['validators'])} validators, total power {total}, "
+          f"cap {cap} per thousand (default {ConsensusParams().max_operator_power_permille})")
+    for v in report["validators"]:
+        print(f"  {v['address'][:12]} {v['operator_id']:<24} {v['status']:<9} power {v['power']:>6} "
+              f"missed {v['missed']:>5} group {v['group'] or '-':<12} provider {v['provider'] or '-':<12} "
+              f"prefix {v['network_prefix'] or '-'}")
+    for kind, table in report["shares"].items():
+        print(f"by {kind}: " + ", ".join(f"{n} {s['permille']}" for n, s in table.items()))
+    for flag in report["flags"]:
+        print(f"FLAG: {flag}")
+    return 1 if report["flags"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -589,6 +635,12 @@ def main(argv: list[str] | None = None) -> int:
                                    "(ADR 0006); the registry takes their outcomes as recorded")
     p.add_argument("--code-execution", action="store_true", help="with --tasks: run model-written code checks")
     p.set_defaults(func=_cmd_verify)
+
+    p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
+                                          "(ADR 0007 §34.3 item 9)")
+    p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the node's CometBFT RPC address")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.set_defaults(func=_cmd_validators)
 
     args = parser.parse_args(argv)
     return args.func(args)

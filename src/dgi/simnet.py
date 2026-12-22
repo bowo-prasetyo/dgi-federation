@@ -47,6 +47,7 @@ CometBFT, not from the proposer (§10.6.6 item 2).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -60,6 +61,7 @@ from .consensus import (
     Recovery,
     ReportsError,
     Validator,
+    ValidatorSet,
     certificate,
     genesis_hash,
     make_recovery_vote,
@@ -69,6 +71,7 @@ from .consensus import (
     verify_certificate,
     verify_extended_commit,
 )
+from .keys import KeyPair
 from .orderer import (
     MAX_MEMPOOL_BYTES,
     MAX_MEMPOOL_TXS,
@@ -297,19 +300,42 @@ class SimulatedNetwork:
     max_mempool_txs: int = MAX_MEMPOOL_TXS
     max_mempool_bytes: int = MAX_MEMPOOL_BYTES
     directory: Path | None = None
+    # Name an operator for each validator, so the set is in the state and changes by operations
+    # (Amendment 17): validator i is operator ``validator-operator-<i>``'s.
+    operators: bool = False
 
     def __post_init__(self) -> None:
         powers = self.powers or [1] * self.n
         self._seeds = [f"{self.chain_id}/validator/{i}".encode() for i in range(self.n)]
         keys = [private_key(seed) for seed in self._seeds]
+        named = tuple((public_bytes(k).hex(), self.validator_operator(i), self.operator_key(i).public)
+                      for i, k in enumerate(keys)) if self.operators else ()
         self.genesis = Genesis(self.chain_id, tuple(Validator(public_bytes(k), p) for k, p in zip(keys, powers)),
-                               self.params)
+                               self.params, validator_operators=named)
         self.validators = [self._open(i) for i in range(self.n)]
         self.rounds: list[Round] = []
         # Who proposes each round: rotation by height and round, unless a test fixes it.
         self.proposer_for: Callable[[int, int], int] = lambda height, round_: (height + round_) % self.n
         # Called with (validator index, point) while a validator commits a block; raise Crash to stop it.
         self.fault: Callable[[int, str], None] = lambda index, point: None
+
+    def validator_operator(self, i: int) -> str:
+        return f"validator-operator-{i}"
+
+    def operator_key(self, i: int) -> KeyPair:
+        return KeyPair.from_seed(hashlib.sha256(f"{self.chain_id}/{self.validator_operator(i)}".encode()).digest())
+
+    def consensus_key(self, i: int) -> KeyPair:
+        """Validator ``i``'s consensus key as a registry key pair (approvals, proofs of possession)."""
+        return KeyPair(private_key(self._seeds[i]))
+
+    def power_at(self, v: SimValidator, height: int) -> int:
+        """Validator ``v``'s power at ``height``, from the state (Amendment 17)."""
+        found = self.set_at(height).validator(v.address)
+        return 0 if found is None else found.power
+
+    def set_at(self, height: int) -> ValidatorSet:
+        return max(self.running, key=lambda v: v.app.info()[0]).app.validator_set(height)
 
     def _open(self, i: int) -> SimValidator:
         return SimValidator(i, self.chain_id, self._seeds[i], self.genesis, max_mempool_txs=self.max_mempool_txs,
@@ -439,12 +465,13 @@ class SimulatedNetwork:
             self.rounds.append(record)
             if block is None:
                 continue
+            total = self.set_at(height).total_power
             accepting = [v for v in self.running if v.app.process_proposal(block)]
-            record.accepted_power = sum(v.power for v in accepting)
-            if 3 * record.accepted_power <= 2 * self.total_power:
+            record.accepted_power = sum(self.power_at(v, height) for v in accepting)
+            if 3 * record.accepted_power <= 2 * total:
                 continue
             votes, record.valid_power = self._precommits(block, round_, accepting)
-            if 3 * record.valid_power <= 2 * self.total_power:
+            if 3 * record.valid_power <= 2 * total:
                 continue  # too few valid precommits: the round times out
             record.committed = True
             self._commit(block, round_, votes)
@@ -460,10 +487,12 @@ class SimulatedNetwork:
         is not in the extended commit."""
         votes, power = [], 0
         for v in voters:
+            if self.power_at(v, block.height) == 0:
+                continue  # not in the set at this height: it does not vote (Amendment 17)
             ext = v.extension(block)
             if all(other.app.verify_vote_extension(ext, block.hash) for other in self.running if other is not v):
                 votes.append(make_vote(v.key, ext, block.height, round_, self.chain_id))
-                power += v.power
+                power += self.power_at(v, block.height)
         return votes, power
 
     def _commit(self, block: Block, round_: int, votes: list[dict[str, str]]) -> None:

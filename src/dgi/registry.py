@@ -72,6 +72,7 @@ from .statetree import (
     collection_leaves,
 )
 from .tasks import Task
+from .validators import ValidatorRules
 from .verification import (
     COMPARISON_KEYS,
     CheckResult,
@@ -277,6 +278,14 @@ class RegistryState:
     # Calibration sets committed and neither revealed nor missed, by their supplier's operator:
     # operator_id -> {set_id -> commit height} (§31.3 item 5, Amendment 16 §33.3 item 3).
     calibration_open: dict[str, dict[str, int]] = field(default_factory=dict)
+    # The validator set (Amendment 17, §34.3 item 1): consensus key -> {"operator_id", "status",
+    # "powers": [[from_height, power], ...], "last_change", "address", "missed"}. Empty when the genesis
+    # names no validator operators: the set is then the genesis's, fixed.
+    validators: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
+    validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # operator_id -> its declared affiliation {"group", "version", "region", "provider", "p2p_id"} (§34.3 item 6).
+    validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
     # Every collection field is held in a tracked container that logs (path, key) of each entry it
@@ -332,7 +341,8 @@ COLLECTIONS = (
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
     "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
-    "task_first_registered", "retire_queue", "calibration_open",
+    "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
+    "validator_affiliations",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -637,6 +647,14 @@ ONE_TIME_KEYS: dict[str, str] = {
     "registerChecker": "the checker id, never removed",
     "attestChecks": "the (checker, workflow) pair, attested once",
     "missedSynthesis": "the workflow's missed synthesis, recorded once",
+    "proposeValidator": "the validator key, never used again once proposed or admitted; and valid_until",
+    "proposeValidatorPower": "the validator's last change, and valid_until",
+    "proposeValidatorRemoval": "the validator's last change, and valid_until",
+    "proposeAffiliation": "the operator's affiliation version, which must be the next; and valid_until",
+    "approveValidatorChange": "the (proposal, validator) pair, approved once",
+    "rotateValidatorKey": "the validator's last change; the new key, never used again",
+    "exitValidator": "the validator's status, active or suspended to exited, one way",
+    "declareAffiliation": "the operator's affiliation version, which must be the next",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # Operations that may carry only their request (§11.2), and the fields of the request.
@@ -658,6 +676,10 @@ class BlockContext:
     network_id: str
     block_hash: str
     last_commit_round: int
+    # From consensus (Amendment 17, §34.3 item 8): the addresses of validators with evidence of double
+    # signing in the block, and those that signed the last commit (None: not known).
+    misbehaviour: tuple[str, ...] = ()
+    signers: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -714,7 +736,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine:
+class StateMachine(ValidatorRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -727,7 +749,8 @@ class StateMachine:
     """
 
     def __init__(self, network_id: str, params: ConsensusParams | None = None,
-                 checker_operators: tuple[tuple[str, str], ...] = ()) -> None:
+                 checker_operators: tuple[tuple[str, str], ...] = (),
+                 validators: tuple[tuple[bytes, int, str, str], ...] = ()) -> None:
         self.network_id = network_id
         self.params = params or ConsensusParams()
         # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
@@ -760,6 +783,13 @@ class StateMachine:
         # the block if they can (§11.5.2 item 2). Revealed workflows wait in the state's
         # settlement queue instead (Amendment 9).
         self._attested: set[str] = set()
+        # The validator set (Amendment 17): the updates the open block returns to consensus, as (key, power);
+        # the power changed so far in the block, and the set's power when it opened. Not state.
+        self.validator_updates: list[tuple[bytes, int]] = []
+        self._admitting: dict[str, str] = {}
+        self._block_power_changed: dict[str, int] = {}
+        self._init_validators(validators)
+        self._block_start_total = self._latest_total()
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
     def begin_block(self, block: BlockContext, reports: str | None = None) -> None:
@@ -776,11 +806,14 @@ class StateMachine:
         self._ending = {}
         self._attested = set()
         self._block_ids = set()
+        self.validator_updates = []
+        self._block_power_changed, self._block_start_total = {}, self._latest_total()
         self._run_schedule(block.height)
 
     def end_block(self) -> None:
         if self._block is None:
             raise RuntimeError("no block is open")
+        self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
         self._settle(self._block.height)
         self._end_workflows()
         self._close_workflows(self._block.height)
@@ -791,6 +824,7 @@ class StateMachine:
         self._block = None
         self._block_ids = set()
         self._checked.clear()
+        self._block_power_changed, self._block_start_total = {}, self._latest_total()
 
     def _end_workflows(self) -> None:
         """The end of the workflows the block ended (Amendment 4, §15.2 items 1 to 3). Until now
@@ -947,6 +981,9 @@ class StateMachine:
             if kind == "reveal":  # counted for the operator it names, read when scheduled (Amendment 16)
                 rec = self.state.reveal_records.setdefault(extra[0], {"due": 0, "missed": 0})
                 rec["due"] += 1
+                continue
+            if kind == "validatorProposal":  # an open proposal to change the set expires (Amendment 17)
+                self._expire_proposal(wid, height)
                 continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)
@@ -1298,6 +1335,7 @@ class StateMachine:
             "registerChecker": self._validate_checker,
             "attestChecks": self._validate_attestation,
             "missedSynthesis": self._validate_missed_synthesis,
+            **self._validator_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -1488,6 +1526,7 @@ class StateMachine:
             for kind, wid, *extra in entries:
                 if kind == "reveal" and (len(extra) != 1 or extra[0] not in state.operators):
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
+        self.check_validators()  # Amendment 17
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
         if sorted(state.beacons) != list(range(state.beacon_head, state.beacon_next)):
@@ -1601,6 +1640,7 @@ class StateMachine:
             raise RegistryError("invalid operator signature")
         if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
             raise RegistryError("invalid node proof of possession")
+        self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
         if hash_value(body["model"]) != body["model_provenance_id"]:
             raise RegistryError("model_provenance_id does not match model record")
         if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
@@ -1979,6 +2019,7 @@ class StateMachine:
         if not isinstance(rkey, str) or not verify(rkey, self.network_id, "registerRequester/proof-of-possession",
                                                    body, payload["requester_signature"]):
             raise RegistryError("invalid requester signature")
+        self._not_a_validator_key(rkey)
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
@@ -2125,6 +2166,7 @@ class StateMachine:
                 body["checker_public_key"], self.network_id, "registerChecker/proof-of-possession", body,
                 payload["checker_signature"]):
             raise RegistryError("invalid checker signature")
+        self._not_a_validator_key(body["checker_public_key"], okey)
 
         def commit() -> None:
             self.state.operators.setdefault(op, okey)
@@ -2258,6 +2300,7 @@ class StateMachine:
         if not isinstance(skey, str) or not verify(skey, self.network_id, "registerSupplier/proof-of-possession",
                                                    body, payload["supplier_signature"]):
             raise RegistryError("invalid supplier signature")
+        self._not_a_validator_key(skey)
 
         def commit() -> None:
             self.state.suppliers.setdefault(sid, skey)

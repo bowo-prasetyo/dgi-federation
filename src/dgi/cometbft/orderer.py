@@ -241,7 +241,9 @@ class NetworkOrderer:
                 _, app_hash = self.app.info()
                 block = Block(chain_id=self.network_id, height=height, last_block_hash=self.app.last_block_hash,
                               last_app_hash=app_hash, last_commit_round=int(raw["last_commit_round"]),
-                              txs=tuple(raw["txs"]), engine_hash=hash_text(bytes.fromhex(raw["hash"])))
+                              txs=tuple(raw["txs"]), engine_hash=hash_text(bytes.fromhex(raw["hash"])),
+                              misbehaviour=tuple(raw["misbehaviour"]),
+                              signers=None if raw["signers"] is None else tuple(raw["signers"]))
                 with self.app.lock:
                     results, app_hash = self.app.finalize_block(block)
                     self.app.commit()
