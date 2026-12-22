@@ -2782,7 +2782,7 @@ The replays of `.github/scripts/replay.sh` were not run again: this build change
 
 ## 35. Amendment 18: state sync
 
-- **Status:** Proposed (2026-12-22), as a design. Nothing is built yet. It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Nothing is built yet. It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
 
 ### 35.1 Context
 
@@ -2853,6 +2853,8 @@ CometBFT can bring a new node to a recent height without replaying the chain: it
 5. **Amendment 17's open case** (§34.9 item 22), a recovery whose stop point changed the set, is unchanged.
 
 ### 35.8 The owner's decisions
+
+The owner took the recommended answer to each, on 2026-12-22.
 
 1. **How a snapshot is cut.** Recommended: **by the tree's level-one subtrees** (item 2), so each chunk is checked against the app hash as it arrives. The alternative is fixed-size chunks with a hash list in the metadata (§35.6).
 2. **The last block's hash.** Recommended: **seal it into the app hash** (item 5). It changes every app hash once. The alternative is to trust the snapshot's sender for it (§35.6).
