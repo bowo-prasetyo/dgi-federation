@@ -464,8 +464,9 @@ def test_pre_emption_by_a_later_signed_operation_does_not_make_a_forced_checkpoi
     """§10.8 item 6.13. A node signs a checkpoint for its role (sequence n) and then another
     signed operation (n + 1). The Byzantine proposer includes the second and leaves out the
     checkpoint; at the next height it is forced and applied. Under the rule before Revision 5
-    the checkpoint would be rejected as stale."""
-    s = Scenario(cfg, tasks)
+    the checkpoint would be rejected as stale. The later operation is a checkpoint with no grant,
+    which only the path for ledgers written before ADR 0001 accepts (Amendment 15, §32.3 item 4)."""
+    s = Scenario(cfg, tasks, params=ConsensusParams(vote_extensions=True, checkpoints_without_grant=True))
     wid = s.wids[0]
     cp = s.checkpoint(wid, "hypothesis")
     node = s.fed.nodes[s.holder(wid, "hypothesis")]

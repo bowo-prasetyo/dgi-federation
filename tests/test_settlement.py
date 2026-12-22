@@ -611,6 +611,7 @@ def test_the_worst_block_under_the_cap_stays_within_its_budget(cfg):
     queued = []
     for i in range(k // 2 + 10):
         wf = copy.deepcopy(flow.wf)
+        wf.checkpoint_ids = []  # a copy owns none of the original's checkpoints (ADR 0007 §32.3 item 4)
         wf.workflow_id = f"{flow.wid}-q{i}"
         cr = wf.checks
         cr.update(outcomes={}, attest_roles=[], outcomes_settled_at=None, synthesis_deadline=None)
@@ -703,6 +704,7 @@ def test_k_workflows_with_nothing_to_compare_settle_within_the_budget(cfg):
     queued = []
     for i in range(k + 10):
         wf = copy.deepcopy(flow.wf)
+        wf.checkpoint_ids = []  # a copy owns none of the original's checkpoints (ADR 0007 §32.3 item 4)
         wf.workflow_id = f"{flow.wid}-z{i}"
         wf.checks.update(outcomes_settled_at=None, synthesis_deadline=None)
         machine.state.workflows[wf.workflow_id] = wf

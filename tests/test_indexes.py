@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import statistics
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -35,7 +36,9 @@ def scan_role_checkpoint(machine, wf, role):
 
 
 def scan_seed(machine, target):
-    return next((b for b in machine.state.beacons if b["height"] >= target), None)
+    s = machine.state
+    return next((s.beacons[r] for r in range(s.beacon_head, s.beacon_next) if s.beacons[r]["height"] >= target),
+                None)
 
 
 @pytest.fixture
@@ -70,8 +73,10 @@ def test_the_indexes_follow_the_ledger(ran):
 
 def test_a_workflow_id_named_by_a_checkpoint_cannot_be_registered(ran, tasks):
     """The check registerWorkflow made by scanning every checkpoint: a checkpoint of a workflow that
-    is not registered (a Phase 1 checkpoint) takes its id."""
+    is not registered (a Phase 1 checkpoint) takes its id. Only a ledger written before ADR 0001 holds
+    one, so the old path is on (Amendment 15, §32.3 item 4)."""
     reg = ran.registry
+    reg.machine.params = replace(reg.machine.params, checkpoints_without_grant=True)
     state = reg.machine.state
     cp = dict(next(iter(state.checkpoints.values())), checkpoint_id="cp-standalone",
               workflow={"workflow_id": "wf-standalone.r1000", "workflow_type": "t", "sequence": 1})
@@ -94,7 +99,8 @@ def test_a_workflow_id_named_by_a_checkpoint_cannot_be_registered(ran, tasks):
 def test_the_seed_is_the_first_round_at_or_after_the_target():
     machine = StateMachine("net")
     for r, h in enumerate([3, 5, 5, 8, 13], start=1):
-        machine.state.beacons.append({"round": r, "height": h, "value": f"v{r}"})
+        machine.state.beacons[r] = {"round": r, "height": h, "value": f"v{r}"}
+        machine.state.beacon_next = r + 1
     machine.state.workflows["wf"] = WorkflowState(workflow_id="wf", height=0, body={"seed_delay": 0}, pool=[],
                                                   pool_hash="h")
     for target in range(16):
@@ -113,7 +119,8 @@ def test_the_check_catches_an_index_that_differs(ran, broken):
         h = next(iter(state.workflows_by_task))
         state.workflows_by_task[h] = list(reversed(state.workflows_by_task[h])) + ["wf-none"]
     else:
-        state.beacons.append({"round": 0, "height": -1, "value": "v"})
+        state.beacons[state.beacon_next] = {"round": state.beacon_next, "height": -1, "value": "v"}
+        state.beacon_next += 1
     with pytest.raises(RuntimeError):
         machine.check_indexes()
 
@@ -132,7 +139,8 @@ def sized_machine(n: int) -> StateMachine:
         s.checkpoints[f"cp-{i}"] = {"workflow": {"workflow_id": wid},
                                     "participants": [{"role": "hypothesis", "node_id": f"node-{i}"}]}
         s.checkpoints_by_workflow[wid] = {f"hypothesis/node-{i}": f"cp-{i}"}
-        s.beacons.append({"round": i + 1, "height": 2 * i, "value": "v"})
+        s.beacons[i + 1] = {"round": i + 1, "height": 2 * i, "value": "v"}
+        s.beacon_next = i + 2
         s.workflows_by_task[f"sha256:{i}"] = [wid]
     last = f"wf-{n - 1}"
     s.workflows[last] = WorkflowState(workflow_id=last, height=2 * n - 3, body={"seed_delay": 1}, pool=[],

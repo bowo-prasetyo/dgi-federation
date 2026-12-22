@@ -57,8 +57,9 @@ def populated() -> RegistryState:
     s.requesters["req-1"] = "rkey"
     s.workflows["wf-1"] = WorkflowState(workflow_id="wf-1", height=1, body={"requirements": {"task_kind": "math"}},
                                         pool=[], pool_hash="h")
-    s.beacons.append({"round": 1, "height": 5, "value": "v1"})
-    s.beacons.append({"round": 2, "height": 9, "value": "v2"})
+    s.beacons[1] = {"round": 1, "height": 5, "value": "v1"}
+    s.beacons[2] = {"round": 2, "height": 9, "value": "v2"}
+    s.beacon_next = 3
     s.records.setdefault("liveness", {})["node-1"] = {"assigned": 1, "withdrawn": 0, "no_answer": 0}
     s.records.setdefault("contribution", {})["node-2"] = {"derivation": {"math": {"settled": 2, "agreed": 1}}}
     s.withdrawals_by_operator["op-1"] = 2
@@ -76,7 +77,7 @@ def populated() -> RegistryState:
         s.enqueue(wid)
     s.checkpoints_by_workflow["wf-1"] = {"hypothesis/node-1": "cp-1"}
     s.workflows_by_task["sha256:t1"] = ["wf-1"]
-    s.task_first_registered["sha256:t1"] = 1  # Amendment 14
+    s.task_first_registered["0123456789abcdef"] = 1  # Amendment 14
     s.enqueue_retirement("wf-1")
     s.calibration_open["set-1"] = 3
     return s
@@ -123,7 +124,8 @@ def test_the_incremental_root_equals_the_full_root_after_random_changes():
                 del s.settlement_queue[s.settlement_head]
                 s.settlement_head += 1
             elif r == 9:
-                s.beacons.append({"round": len(s.beacons) + 1, "height": batch, "value": k})
+                s.beacons[s.beacon_next] = {"round": s.beacon_next, "height": batch, "value": k}
+                s.beacon_next += 1
             elif r == 10:
                 s.workflows["wf-1"].current.append({"role": k})
                 m.touched["workflows"].add("wf-1")
@@ -166,7 +168,7 @@ def entry_changes():
     return {
         "queued workflow": queued,
         "supplier": lambda s: s.suppliers.update({"sup-2": "k2"}),
-        "beacon": lambda s: s.beacons[0].update(value="other"),
+        "beacon": lambda s: s.beacons[1].update(value="other"),
         "nested record": nested,
         "record kind": lambda s: s.records.setdefault("pairing", {}),
         "operator": lambda s: s.operators.update({"op-0": "other"}),

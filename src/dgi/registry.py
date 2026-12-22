@@ -159,7 +159,7 @@ class WorkflowState:
     pool: list[dict[str, Any]]
     pool_hash: str
     assignment: dict[str, Any] | None = None  # the roleAssignment payload
-    outcome: str | None = None  # assigned | assigned_weaker | insufficient
+    outcome: str | None = None  # assigned | assigned_weaker | insufficient | unassigned (Amendment 15)
     current: list[dict[str, str]] = field(default_factory=list)  # role holders now, after replacements
     weakened: list[str] = field(default_factory=list)
     withdrawn_operators: set[str] = field(default_factory=set)
@@ -220,7 +220,12 @@ class RegistryState:
     signer_sequences: dict[str, int] = field(default_factory=dict)
     requesters: dict[str, str] = field(default_factory=dict)  # requester_id -> public key
     workflows: dict[str, WorkflowState] = field(default_factory=dict)
-    beacons: list[dict[str, Any]] = field(default_factory=list)  # {"round", "height", "value"}
+    # Beacon rounds kept, by round: {"round", "height", "value"}. Rounds no workflow can read again are
+    # pruned from the oldest (Amendment 15, §32.3 item 2): the kept ones are beacon_head..beacon_next - 1.
+    beacons: dict[int, dict[str, Any]] = field(default_factory=dict)
+    beacon_head: int = 1  # the lowest round kept
+    beacon_next: int = 1  # the next round's number
+    beacon_pruned_height: int = 0  # the height of the last round pruned, 0 if none
     beacon_seed: str | None = None  # fixed by the first beacon round
     issuer_sequence: int = 0  # grants issued by the selection protocol
     records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
@@ -410,6 +415,13 @@ _EXPIRY_SUFFIX = re.compile(r"\.r(0|[1-9][0-9]*)$")
 def expiring_workflow_id(name: str, register_by: int) -> str:
     """A workflow id that carries its registration's expiry (Amendment 14, §31.3 item 2)."""
     return f"{name}.r{register_by}"
+
+
+def task_key(task_hash: str) -> str:
+    """A task's key in ``task_first_registered``: the first 16 hexadecimal digits (64 bits) of its hash.
+    A collision can only refuse an honest calibration task, never admit an early one (ADR 0007
+    §32.3 item 3)."""
+    return task_hash.removeprefix("sha256:")[:16]
 
 
 def register_by_of(workflow_id: str) -> int | None:
@@ -762,6 +774,7 @@ class StateMachine:
         self._close_workflows(self._block.height)
         self._drop_expired(self._block.height)
         self._retire(self._block.height)
+        self._prune_beacons(self._block.height)
         self.state.height = self._block.height
         self._block = None
         self._block_ids = set()
@@ -855,6 +868,29 @@ class StateMachine:
         self.touched["workflows"].discard(wid)
         self.archive[wid] = {"retired_at": height, "workflow": wf, "checkpoints": checkpoints}
 
+    # -- role assignment deadline and beacon rounds (ADR 0007 Amendment 15, §32.3 items 1 and 2) ----
+    def assignment_deadline(self, wf: WorkflowState) -> int:
+        """The height before which a workflow must be assigned: its registration height, plus its
+        ``seed_delay``, plus ``assignment_window`` (§32.3 item 1)."""
+        return wf.height + wf.body["seed_delay"] + self.params.assignment_window
+
+    def _prune_beacons(self, height: int) -> None:
+        """At the end of block ``height``: remove the beacon rounds below ``height - assignment_window -
+        MAX_SEED_DELAY``, from the oldest, at most ``max_retirements_per_block``. A workflow still
+        waiting for its assignment has a target at or above ``height - assignment_window``, so it can
+        read none of them (§32.3 item 2)."""
+        state = self.state
+        floor = height - self.params.assignment_window - MAX_SEED_DELAY
+        budget = self.params.max_retirements_per_block
+        while budget > 0 and state.beacon_head < state.beacon_next:
+            beacon = state.beacons[state.beacon_head]
+            if beacon["height"] >= floor:
+                break
+            state.beacon_pruned_height = beacon["height"]
+            del state.beacons[state.beacon_head]
+            state.beacon_head += 1
+            budget -= 1
+
     def all_workflows(self) -> list[WorkflowState]:
         """Every workflow registered so far: those in the state, then those retired (from the archive),
         in registration order. For reports, outside consensus (§31.3 item 7)."""
@@ -879,7 +915,7 @@ class StateMachine:
 
     def _schedule(self, height: int, kind: str, wid: str) -> None:
         self.state.schedule.setdefault(str(height), []).append([kind, wid])
-        if kind != "calibration":
+        if kind not in ("calibration", "assignment"):  # neither holds a workflow's retirement
             wf = self.state.workflows[wid]
             wf.scheduled_until = max(wf.scheduled_until, height)
             self.touched["workflows"].add(wid)
@@ -895,6 +931,13 @@ class StateMachine:
                     cset["missed"] = True
                     self.state.calibration_open.pop(wid, None)
                     self.touched["calibration_sets"].add(wid)
+                continue
+            if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
+                wf = self.state.workflows.get(wid)
+                if wf is not None and wf.assignment is None and wf.outcome is None:
+                    wf.outcome = "unassigned"
+                    self._ending.setdefault(wid, False)
+                    self.touched["workflows"].add(wid)
                 continue
             wf = self.state.workflows[wid]
             cr = wf.checks
@@ -1405,7 +1448,7 @@ class StateMachine:
         live = state.workflows
         named = list(state.unclosed) + list(state.answer_pending) + list(state.open_grants.values()) \
             + state.queued() + [wid for entries in state.schedule.values() for kind, wid in entries
-                                if kind != "calibration"]
+                                if kind not in ("calibration", "assignment")]
         missing = sorted({wid for wid in named if wid not in live})
         if missing:
             raise RuntimeError(f"an index names a workflow not in the state: {missing[0]}")
@@ -1415,12 +1458,24 @@ class StateMachine:
         for wf in live.values():
             if any(cp_id not in state.checkpoints for cp_id in wf.checkpoint_ids):
                 raise RuntimeError(f"a checkpoint of workflow {wf.workflow_id} is not in the state")
+        if not self.params.checkpoints_without_grant:  # Amendment 15, §32.3 item 4
+            stray = sorted(set(state.checkpoints_by_workflow) - set(live))
+            if stray:
+                raise RuntimeError(f"checkpoints_by_workflow names a workflow not in the state: {stray[0]}")
+            if sum(len(wf.checkpoint_ids) for wf in live.values()) != len(state.checkpoints):
+                raise RuntimeError("a checkpoint in the state belongs to no workflow in the state")
         open_sets = {sid: c["commit_height"] for sid, c in state.calibration_sets.items()
                      if c["revealed"] is None and not c.get("missed")}
         if open_sets != dict(state.calibration_open):
             raise RuntimeError("calibration_open differs from the calibration sets neither revealed nor missed")
-        heights = [b["height"] for b in list.__iter__(self.state.beacons)]
-        if heights != sorted(heights):
+        # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
+        # and above the last one pruned.
+        if sorted(state.beacons) != list(range(state.beacon_head, state.beacon_next)):
+            raise RuntimeError("the kept beacon rounds are not beacon_head..beacon_next - 1")
+        heights = [state.beacons[r]["height"] for r in range(state.beacon_head, state.beacon_next)]
+        if any(state.beacons[r]["round"] != r for r in state.beacons):
+            raise RuntimeError("a beacon round is kept under another round's number")
+        if heights != sorted(heights) or (heights and heights[0] < state.beacon_pruned_height):
             raise RuntimeError("beacon rounds are not in height order")
 
     def seed_for(self, workflow_id: str) -> dict[str, Any] | None:
@@ -1428,13 +1483,17 @@ class StateMachine:
         wf = self.workflow(workflow_id)
         target = wf.height + wf.body["seed_delay"]
         # Rounds are recorded in height order, so a binary search finds the first (Amendment 12).
-        beacons = self.state.beacons
-        i = bisect.bisect_left(range(len(beacons)), target, key=lambda j: list.__getitem__(beacons, j)["height"])
-        return beacons[i] if i < len(beacons) else None
+        state = self.state
+        if state.beacon_head > 1 and target <= state.beacon_pruned_height:  # cannot happen for a workflow still waiting (§32.3 item 2)
+            raise RuntimeError(f"the seed of {workflow_id} (height {target}) may be a pruned beacon round")
+        beacons = state.beacons
+        i = bisect.bisect_left(range(state.beacon_head, state.beacon_next), target,
+                               key=lambda r: dict.__getitem__(beacons, r)["height"])
+        return beacons[state.beacon_head + i] if state.beacon_head + i < state.beacon_next else None
 
     def beacon_round(self, beacon_seed: str) -> dict[str, Any]:
         """The payload of the next stand-in beacon round."""
-        round_ = len(self.state.beacons) + 1
+        round_ = self.state.beacon_next
         return {"beacon_seed": beacon_seed, "network_id": self.network_id, "round": round_,
                 "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, beacon_seed, round_)}
 
@@ -1656,6 +1715,8 @@ class StateMachine:
             self._check_grant(wf_state, grant_id, cp["participants"])
         elif grant_id is not None:
             raise RegistryError("checkpoint references a grant, but its workflow is not registered")
+        elif not self.params.checkpoints_without_grant:  # only to re-read ledgers before ADR 0001 (§32.3 item 4)
+            raise RegistryError("a checkpoint needs a registered workflow and a grant (ADR 0007 §32.3 item 4)")
 
         signers = [s["signer"] for s in cp["signatures"]]
         if sorted(signers) != sorted(participant_ids):
@@ -1847,7 +1908,8 @@ class StateMachine:
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
             self.state.workflows_by_task.setdefault(body["task_hash"], []).append(wid)
-            self.state.task_first_registered.setdefault(body["task_hash"], self._exec_height())
+            self.state.task_first_registered.setdefault(task_key(body["task_hash"]), self._exec_height())
+            self._schedule(self.assignment_deadline(self.state.workflows[wid]), "assignment", wid)
             if checked:
                 self.state.workflows[wid].checks = {
                     "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
@@ -2224,7 +2286,7 @@ class StateMachine:
         for h in hashes:
             wfs = by_hash.get(h, [])
             # Read from the first registration, kept after its workflow retires (Amendment 14, §31.8).
-            first = self.state.task_first_registered.get(h)
+            first = self.state.task_first_registered.get(task_key(h))  # by its prefix (Amendment 15, §32.3 item 3)
             if first is not None and first <= cset["commit_height"]:
                 early = next((wf.workflow_id for wf in wfs if wf.height <= cset["commit_height"]), None)
                 raise RegistryError(f"task {h} was registered before the commitment "
@@ -2299,7 +2361,7 @@ class StateMachine:
         return commit
 
     def _validate_beacon(self, payload: dict[str, Any]):
-        round_ = len(self.state.beacons) + 1
+        round_ = self.state.beacon_next
         seed = payload.get("beacon_seed")
         if not isinstance(seed, str) or not seed:
             raise RegistryError("beacon round needs a beacon_seed")
@@ -2312,7 +2374,8 @@ class StateMachine:
 
         def commit() -> None:
             self.state.beacon_seed = seed
-            self.state.beacons.append({"round": round_, "height": self._exec_height(), "value": expected["value"]})
+            self.state.beacons[round_] = {"round": round_, "height": self._exec_height(), "value": expected["value"]}
+            self.state.beacon_next = round_ + 1
 
         return commit
 
@@ -2325,6 +2388,9 @@ class StateMachine:
         wf = self.workflow(str(payload.get("workflow_id", "")))
         if wf.assignment is not None:
             raise RegistryError(f"workflow {wf.workflow_id} already has a role assignment")
+        if wf.outcome == "unassigned" or self._exec_height() >= self.assignment_deadline(wf):
+            raise RegistryError(f"workflow {wf.workflow_id}: its assignment window has passed at height "
+                                f"{self.assignment_deadline(wf)} (ADR 0007 §32.3 item 1)")
         full = self.prepare_role_assignment(wf.workflow_id)
         if not request and payload != full:
             raise RegistryError("role assignment does not match the draw recomputed from the ledger")

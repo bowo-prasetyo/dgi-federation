@@ -183,9 +183,9 @@ def test_a_missed_deadline_is_refused_before_the_blocks_pass(cfg, tasks):
     missed = build_missed_deadline(reg.network_id, workflow_id="wf-1.r1000", role="review", node_id=holder)
     with pytest.raises(RegistryError, match="the deadline has not passed"):
         reg.record_withdrawal(reg.prepare_withdrawal(missed))
-    beacons = len(reg.state.beacons)
+    beacons = reg.state.beacon_next
     reg.wait_past(reg.role_deadline(wf, "review", holder), "unused")
-    assert len(reg.state.beacons) == beacons
+    assert reg.state.beacon_next == beacons
     reg.record_withdrawal(reg.prepare_withdrawal(missed))
     assert reg.state.records["liveness"][holder]["missed_deadline"] == 1
 

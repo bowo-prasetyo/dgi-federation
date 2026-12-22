@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from dgi.consensus import ConsensusParams, Genesis
 from dgi.keys import KeyPair
 from dgi.provenance import ModelProvenance, NodeSpec, RuntimeProvenance
 from dgi.registry import (
@@ -18,6 +19,13 @@ from dgi.registry import (
 NET = "test-net"
 
 
+def phase1(net=NET, path=None):
+    """A registry that reads ledgers written before ADR 0001: checkpoints of unregistered workflows,
+    with no grant, protected by signer sequences (spec §8.14). Only this path accepts them
+    (ADR 0007 Amendment 15, §32.3 item 4)."""
+    return LocalRegistry(net, path, genesis=Genesis(net, params=ConsensusParams(checkpoints_without_grant=True)))
+
+
 def spec(node_id, operator="op-1"):
     return NodeSpec(node_id=node_id, operator_id=operator, role="hypothesis",
                     model=ModelProvenance("m-1", "fam", "mock"), runtime=RuntimeProvenance("rt", "1"))
@@ -25,7 +33,7 @@ def spec(node_id, operator="op-1"):
 
 @pytest.fixture
 def setup():
-    reg = LocalRegistry(NET)
+    reg = phase1()
     op = KeyPair.generate()
     keys = {}
     for nid in ("node-a", "node-b"):
@@ -161,13 +169,13 @@ def test_rejection_leaves_state_unchanged(setup):
 
 def test_persisted_log_replays_and_detects_tampering(tmp_path):
     path = tmp_path / "registry.jsonl"
-    reg = LocalRegistry(NET, path)
+    reg = phase1(path=path)
     op, ka = KeyPair.generate(), KeyPair.generate()
     reg.register_node(build_registration(NET, spec("node-a"), op, ka))
     reg.activate_node(build_activation(NET, "node-a", op))
     reg.record_checkpoint(make_cp(reg, {"node-a": ka}, "cp-1"))
 
-    reloaded = LocalRegistry(NET, path)
+    reloaded = phase1(path=path)
     assert reloaded.state.head_hash == reg.state.head_hash and "cp-1" in reloaded.state.checkpoints
 
     lines = path.read_text().splitlines()
@@ -175,7 +183,7 @@ def test_persisted_log_replays_and_detects_tampering(tmp_path):
     entry["entry"]["payload"]["artifact"]["content_hash"] = "sha256:" + "b" * 64
     path.write_text("\n".join(lines[:2] + [json.dumps(entry)]) + "\n")
     with pytest.raises(RegistryError, match="hash mismatch"):
-        LocalRegistry(NET, path)
+        phase1(path=path)
 
     with pytest.raises(RegistryError, match="different network"):
         LocalRegistry("other-net", tmp_path / "x.jsonl").register_node(
