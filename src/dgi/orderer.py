@@ -64,6 +64,7 @@ from .consensus import (
     candidates,
     decode_extension,
     encode_extension,
+    genesis_hash,
     genesis_validators,
     is_certificate,
     verify_certificate,
@@ -84,6 +85,17 @@ from .registry import (
     StateMachine,
     deadline_sensitive,
     operation_id,
+)
+from .snapshot import (
+    ChunkError,
+    Restorer,
+    SnapshotError,
+    SnapshotStore,
+    encode_metadata,
+    make_snapshot,
+    parse_metadata,
+    restore_state,
+    tree_root,
 )
 from .statetree import StateTree, canonical, full_root
 
@@ -220,19 +232,63 @@ class BlockStore:
     def __init__(self, path: Path | None, network_id: str, kind: str) -> None:
         self.path, self.network_id, self.kind = path, network_id, kind
         self._memory: list[dict[str, Any]] = []
+        self._memory_base: tuple[bytes, list[bytes]] | None = None
+        self._base_height = 0
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS blocks (height INTEGER PRIMARY KEY, record TEXT NOT NULL)")
+            # A node restored from a snapshot (Amendment 18, §35.3 item 7): row 0 its metadata, row i
+            # its chunk i - 1. Its blocks start at the snapshot's height + 1.
+            db.execute("CREATE TABLE IF NOT EXISTS base (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)")
             meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
             want = {"app_version": str(APP_VERSION), "kind": kind, "network_id": network_id}
             if not meta:
                 db.executemany("INSERT INTO meta VALUES (?, ?)", sorted(want.items()))
             elif meta != want:
                 raise RecoveryError(f"{path.name} was written for {meta}, not {want}")
+            row = db.execute("SELECT data FROM base WHERE idx = 0").fetchone()
         db.close()
+        if row is not None:
+            self._base_height = json.loads(row[0])["height"]
+
+    # -- the base snapshot (Amendment 18) -------------------------------------------------
+    @property
+    def base_height(self) -> int:
+        """The height of the snapshot the store starts from, 0 if it starts from the genesis."""
+        return self._base_height
+
+    def base(self) -> tuple[bytes, list[bytes]] | None:
+        """The snapshot's metadata and chunks, if the store starts from one."""
+        if self.path is None:
+            return self._memory_base
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT idx, data FROM base ORDER BY idx").fetchall()
+        finally:
+            db.close()
+        if not rows:
+            return None
+        return bytes(rows[0][1]), [bytes(r[1]) for r in rows[1:]]
+
+    def set_base(self, metadata: bytes, chunks: list[bytes]) -> None:
+        """Start an empty store from a snapshot, in one transaction."""
+        if self.last_height() or self.base() is not None:
+            raise RecoveryError(f"{self.kind} store: a snapshot is the base only of an empty store")
+        height = json.loads(metadata)["height"]
+        if self.path is None:
+            self._memory_base = (metadata, list(chunks))
+        else:
+            db = self._connect()
+            try:
+                with db:
+                    db.executemany("INSERT INTO base VALUES (?, ?)",
+                                   [(0, metadata), *((i + 1, c) for i, c in enumerate(chunks))])
+            finally:
+                db.close()
+        self._base_height = height
 
     def _connect(self) -> sqlite3.Connection:
         assert self.path is not None
@@ -240,16 +296,17 @@ class BlockStore:
 
     def last_height(self) -> int:
         if self.path is None:
-            return len(self._memory)
+            return self._base_height + len(self._memory)
         db = self._connect()
         try:
-            return db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+            return db.execute("SELECT COALESCE(MAX(height), ?) FROM blocks", (self._base_height,)).fetchone()[0]
         finally:
             db.close()
 
     def get(self, height: int) -> dict[str, Any] | None:
         if self.path is None:
-            return self._memory[height - 1] if 1 <= height <= len(self._memory) else None
+            i = height - self._base_height
+            return self._memory[i - 1] if 1 <= i <= len(self._memory) else None
         db = self._connect()
         try:
             row = db.execute("SELECT record FROM blocks WHERE height = ?", (height,)).fetchone()
@@ -263,7 +320,7 @@ class BlockStore:
             return
         db = self._connect()
         try:
-            expected = 1
+            expected = self._base_height + 1
             for height, record in db.execute("SELECT height, record FROM blocks ORDER BY height"):
                 if height != expected:
                     raise RecoveryError(f"{self.path.name} has a gap at height {expected}")
@@ -315,7 +372,9 @@ class StateHasher:
     rehashes only the entries it changed, their buckets and their buckets' level-one parents. The
     changes are those the state's tracked containers logged, and those ``StateMachine.touched``
     logged for the keyed maps changed in place. The app hash is the hash of the chain head, the
-    tree's root and the scalar fields. It is the same function of the state as :meth:`full`, which
+    tree's root, the scalar fields and the hash of the block just applied (Amendment 18, §35.3
+    item 5: a snapshot then carries a block hash the header vouches for). It is the same function
+    of the state as :meth:`full`, which
     builds the tree from nothing; with ``DGI_CHECK_APP_HASH`` set, every block checks that they agree.
     """
 
@@ -323,7 +382,7 @@ class StateHasher:
         self._tree = StateTree()
         self._loaded = False
 
-    def app_hash(self, machine: StateMachine) -> str:
+    def app_hash(self, machine: StateMachine, block_hash: str) -> str:
         state = machine.state
         # A copy, then clear: a query between blocks may log a read (it changes nothing) while this
         # runs, and must not change the set being read.
@@ -337,28 +396,40 @@ class StateHasher:
         else:
             self._tree.load(state.leaves())
             self._loaded = True
-        return self._seal(machine, self._tree.root())
+        return self.seal(machine.state.head_hash, self._tree.root(), machine.state.scalars(), block_hash)
 
     @staticmethod
-    def _seal(machine: StateMachine, root: str) -> str:
-        state = machine.state
-        return _digest({"chain_head": state.head_hash, "root": root, "scalars": state.scalars()})
+    def seal(chain_head: str, root: str, scalars: dict[str, Any], block_hash: str) -> str:
+        """The app hash of these parts (a snapshot's metadata is checked with it, §35.3 item 3)."""
+        return _digest({"block_hash": block_hash, "chain_head": chain_head, "root": root, "scalars": scalars})
 
     @classmethod
-    def full(cls, machine: StateMachine) -> str:
+    def full(cls, machine: StateMachine, block_hash: str) -> str:
         """The same hash, computed from nothing (for checks)."""
-        return cls._seal(machine, full_root(machine.state.leaves()))
+        return cls.seal(machine.state.head_hash, full_root(machine.state.leaves()), machine.state.scalars(), block_hash)
 
 
 # ---------------------------------------------------------------------------
 # The application (the ABCI side)
 # ---------------------------------------------------------------------------
 
+@dataclass
+class _Restoring:
+    """A snapshot being restored: its metadata as sent and parsed, its checker, the chunks
+    accepted so far and who sent each."""
+    raw: bytes
+    meta: dict[str, Any]
+    restorer: Restorer
+    chunks: list[bytes]
+    senders: dict[int, str]
+
+
 class Application:
     """The registry as an ABCI++ application (§10.3), called in process."""
 
     def __init__(self, network_id: str, store: BlockStore, view_path: Path | None,
-                 fault: Callable[[str], None] | None = None, genesis: Genesis | None = None) -> None:
+                 fault: Callable[[str], None] | None = None, genesis: Genesis | None = None,
+                 snapshots: SnapshotStore | None = None) -> None:
         self.network_id = network_id
         self.genesis = genesis or Genesis(network_id)
         if self.genesis.chain_id != network_id:
@@ -371,8 +442,11 @@ class Application:
         self.lock = threading.RLock()
         self.stopped = False
         self._check_hash = bool(os.environ.get(CHECK_APP_HASH_ENV))
-        self._committed = (0, self.hasher.app_hash(self.machine), GENESIS_HASH)  # height, app hash, block hash
+        self._committed = (0, self.hasher.app_hash(self.machine, GENESIS_HASH), GENESIS_HASH)  # height, app hash, block hash
         self._pending: tuple[Block, list[Result], str, int] | None = None
+        # State sync (Amendment 18): the snapshots this node offers, and the one being restored.
+        self.snapshots = snapshots
+        self._restoring: _Restoring | None = None
 
     # -- Info, Query, InitChain, CheckTx -------------------------------------------
     def info(self) -> tuple[int, str]:
@@ -628,8 +702,8 @@ class Application:
                     results.append(self.machine.apply(op["operation"], op["payload"], Context(ctx, position)))
                     self._fault("finalize")
                 self.machine.end_block()
-                app_hash = self.hasher.app_hash(self.machine)
-                if self._check_hash and app_hash != StateHasher.full(self.machine):
+                app_hash = self.hasher.app_hash(self.machine, block.hash)
+                if self._check_hash and app_hash != StateHasher.full(self.machine, block.hash):
                     raise RuntimeError(f"incremental app hash differs from the full hash at height {block.height}")
                 if self._check_hash:
                     self.machine.check_indexes()
@@ -656,11 +730,124 @@ class Application:
                 self._append_view(self.machine.entries[first_entry:])
 
             self._stop_on_error(run)
+            if self.snapshots is not None and self.snapshots.due(block.height):
+                self.take_snapshot()
+
+    # -- state sync (Amendment 18, §35.3) -------------------------------------------------
+    @property
+    def chain_genesis_hash(self) -> str:
+        """The hash of the chain's own genesis, without recoveries: a snapshot names it."""
+        return genesis_hash(self.genesis.restart(0))
+
+    def take_snapshot(self) -> tuple[dict[str, Any], list[bytes]] | None:
+        """Write a snapshot of the committed state (§35.3 item 1). A state that does not fit the
+        format's limits is not offered; the node goes on."""
+        with self.lock:
+            height, _, block_hash = self._committed
+            try:
+                meta, chunks = make_snapshot(self.machine.state, chain_id=self.network_id,
+                                             genesis_hash=self.chain_genesis_hash, height=height,
+                                             block_hash=block_hash)
+            except SnapshotError:
+                return None
+            if self.snapshots is not None:
+                self.snapshots.save(height, encode_metadata(meta), chunks)
+            return meta, chunks
+
+    def offer_snapshot(self, metadata: bytes, height: int, app_hash: str) -> str | None:
+        """Accept a snapshot to restore, or say why not (§35.3 item 3): only into an empty node,
+        and only one whose metadata seals to ``app_hash``, the app hash the light client verified."""
+        with self.lock:
+            self._running()
+            self._restoring = None
+            if self._committed[0] != 0 or self.store.last_height() or self.store.base() is not None:
+                return "the node already holds state"
+            if height < 1:
+                return "a snapshot is of a height of 1 or more"
+            try:
+                meta = parse_metadata(metadata, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
+                                      height=height)
+            except SnapshotError as e:
+                return str(e)
+            sealed = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
+            if sealed != app_hash:
+                return "the snapshot does not seal to the trusted app hash"
+            self._restoring = _Restoring(metadata, meta, Restorer(meta), [], {})
+            return None
+
+    def apply_snapshot_chunk(self, index: int, chunk: bytes, sender: str = "") -> tuple[str, list[int], list[str]]:
+        """Check one chunk (§35.3 item 4). Returns ``("accept", [], [])``; ``("retry", chunks to
+        fetch again, senders to reject)`` when a subtree is wrong; or ``("reject", [], [])`` when
+        the whole snapshot must be dropped. The last chunk restores the state (item 6)."""
+        with self.lock:
+            self._running()
+            r = self._restoring
+            if r is None:
+                return "reject", [], []
+            r.senders[index] = sender
+            try:
+                r.restorer.apply(index, chunk)
+            except ChunkError as e:
+                again = r.restorer.subtree_chunks(e.subtree)
+                del r.chunks[again[0]:]
+                bad = sorted({r.senders.get(i, "") for i in again} - {""})
+                return "retry", again, bad
+            except SnapshotError:
+                self._restoring = None
+                return "reject", [], []
+            r.chunks.append(chunk)
+            if not r.restorer.done:
+                return "accept", [], []
+            self._restoring = None
+            try:
+                self._install(r.meta, r.restorer.leaves)
+            except SnapshotError:
+                return "reject", [], []
+            self.store.set_base(r.raw, r.chunks)
+            return "accept", [], []
+
+    def _install(self, meta: dict[str, Any], leaves: list[tuple[str, Any, Any]]) -> None:
+        """Build the state machine on a restored state, and check it whole: its full app hash must
+        be the one its metadata seals to, and its indexes must hold."""
+        state = restore_state(leaves, meta["scalars"])
+        machine = StateMachine(self.network_id, self.params, self.genesis.checker_operators,
+                               genesis_validators(self.genesis))
+        machine.restore(state)
+        hasher = StateHasher()
+        app_hash = hasher.app_hash(machine, meta["block_hash"])
+        want = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
+        if app_hash != want or StateHasher.full(machine, meta["block_hash"]) != want:
+            raise SnapshotError("the restored state does not have the snapshot's app hash")
+        try:
+            machine.check_indexes()
+        except Exception as e:  # noqa: BLE001 (any failed check refuses the snapshot)
+            raise SnapshotError(f"the restored state fails its checks: {e}") from None
+        self.machine, self.hasher = machine, hasher
+        self._committed = (meta["height"], app_hash, meta["block_hash"])
+
+    def _load_base(self) -> None:
+        base = self.store.base()
+        if base is None:
+            return
+        raw, chunks = base
+        try:
+            meta = parse_metadata(raw, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
+                                  height=self.store.base_height)
+            restorer = Restorer(meta)
+            for i, c in enumerate(chunks):
+                restorer.apply(i, c)
+            if not restorer.done:
+                raise SnapshotError("chunks are missing")
+            self._install(meta, restorer.leaves)
+        except SnapshotError as e:
+            raise RecoveryError(f"the store's base snapshot does not restore: {e}") from None
 
     # -- restart ------------------------------------------------------------------------
     def load(self) -> None:
         """Rebuild state from genesis by replaying the committed blocks (§10.4 item 6), checking each
-        block's results and app hash."""
+        block's results and app hash. A store that starts from a snapshot (Amendment 18) restores
+        it first, and replays the blocks after it."""
+        self._load_base()
         for record in self.store.records():
             block = Block.from_dict(record)
             if block.last_block_hash != self.last_block_hash or block.last_app_hash != self.info()[1]:

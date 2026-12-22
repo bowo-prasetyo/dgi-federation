@@ -791,6 +791,19 @@ class StateMachine(ValidatorRules):
         self._init_validators(validators)
         self._block_start_total = self._latest_total()
 
+    def restore(self, state: RegistryState) -> None:
+        """Start from a state restored from a snapshot (Amendment 18, §35.3 item 6): the state after
+        a committed height, with no block open. The archive and the Phase 1 log before that height
+        are not state, so a restored machine holds neither (§35.3 item 8)."""
+        if self._block is not None or self.entries:
+            raise RuntimeError("a snapshot is restored only into a machine that has applied nothing")
+        self.state = state
+        for keys in self.touched.values():
+            keys.clear()
+        self._checked.clear()
+        self.archive = {}
+        self._block_start_total = self._latest_total()
+
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
     def begin_block(self, block: BlockContext, reports: str | None = None) -> None:
         """Open a block. ``reports`` is the application's verdict on the block's inclusion

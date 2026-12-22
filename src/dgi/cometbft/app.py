@@ -79,6 +79,13 @@ from ..orderer import (
     recheck,
     submit_to,
 )
+from ..snapshot import (
+    FORMAT,
+    SNAPSHOT_INTERVAL,
+    SNAPSHOT_KEEP,
+    SnapshotStore,
+    snapshot_hash,
+)
 from ..validators import validator_report
 from .proto.tendermint.abci import types_pb2 as abci
 from .proto.tendermint.crypto import keys_pb2 as crypto
@@ -244,11 +251,15 @@ def _text(tx: bytes) -> str | None:
 class AbciApplication:
     """The handlers. ``home`` holds the application's store; ``genesis`` is CometBFT's."""
 
-    def __init__(self, home: Path, genesis: Genesis) -> None:
+    def __init__(self, home: Path, genesis: Genesis, snapshot_interval: int = SNAPSHOT_INTERVAL,
+                 snapshot_keep: int = SNAPSHOT_KEEP) -> None:
         self.home, self.genesis = home, genesis
         home.mkdir(parents=True, exist_ok=True)
         self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")
-        self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis)
+        # The snapshots this node offers (Amendment 18, §35.3 item 1): local settings.
+        self.snapshots = SnapshotStore(home / "snapshots.sqlite", snapshot_interval, snapshot_keep)
+        self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis,
+                               snapshots=self.snapshots)
         self._crash: str | None = None
         self.app.load()
         self.certificate: dict[str, Any] | None = None
@@ -462,25 +473,69 @@ class AbciApplication:
         elif req.query.path == "/workflow":
             value = self.app.query(lambda m: _workflow_view(m, req.query.data.decode("utf-8")))
             if value is None:
-                return abci.Response(query=abci.ResponseQuery(code=1, log="no such workflow", height=height))
+                base = self.store.base_height
+                log = "no such workflow" if not base else (
+                    f"no such workflow in the state; this node was restored from a snapshot at height {base} "
+                    "and holds no workflow retired before it (ADR 0007 §35.3 item 8)")
+                return abci.Response(query=abci.ResponseQuery(code=1, log=log, height=height))
         else:
             return abci.Response(query=abci.ResponseQuery(code=1, log="unknown path", height=height))
         return abci.Response(query=abci.ResponseQuery(code=0, value=json.dumps(value).encode(), height=height))
+
+    # -- state sync (Amendment 18, §35.3) ---------------------------------------------
+    def list_snapshots(self, req: Any) -> Any:
+        snaps = [abci.Snapshot(height=h, format=FORMAT, chunks=n, hash=snapshot_hash(meta), metadata=meta)
+                 for h, n, meta in self.snapshots.list()]
+        return abci.Response(list_snapshots=abci.ResponseListSnapshots(snapshots=snaps))
+
+    def load_snapshot_chunk(self, req: Any) -> Any:
+        r = req.load_snapshot_chunk
+        chunk = self.snapshots.chunk(r.height, r.chunk) if r.format == FORMAT else None
+        return abci.Response(load_snapshot_chunk=abci.ResponseLoadSnapshotChunk(chunk=chunk or b""))
+
+    def offer_snapshot(self, req: Any) -> Any:
+        r = req.offer_snapshot
+        snap = r.snapshot
+        if snap.format != FORMAT:
+            result, why = abci.ResponseOfferSnapshot.REJECT_FORMAT, f"format {snap.format}"
+        elif len(snap.metadata) == 0 or snap_hash_mismatch(snap):
+            result, why = abci.ResponseOfferSnapshot.REJECT, "its hash is not its metadata's"
+        else:
+            why = self.app.offer_snapshot(snap.metadata, snap.height, hash_text(r.app_hash))
+            result = abci.ResponseOfferSnapshot.ACCEPT if why is None else abci.ResponseOfferSnapshot.REJECT
+        self.log("offer_snapshot", height=snap.height, accepted=why is None, reason=why)
+        return abci.Response(offer_snapshot=abci.ResponseOfferSnapshot(result=result))
+
+    def apply_snapshot_chunk(self, req: Any) -> Any:
+        r = req.apply_snapshot_chunk
+        status, again, senders = self.app.apply_snapshot_chunk(r.index, r.chunk, r.sender)
+        result = {"accept": abci.ResponseApplySnapshotChunk.ACCEPT, "retry": abci.ResponseApplySnapshotChunk.RETRY,
+                  "reject": abci.ResponseApplySnapshotChunk.REJECT_SNAPSHOT}[status]
+        if status != "accept":
+            self.log("snapshot_chunk", index=r.index, status=status, refetch=again, reject_senders=senders)
+        elif self.store.base_height:
+            height, app_hash = self.app.info()
+            self.log("restored", height=height, app_hash=app_hash)
+        return abci.Response(apply_snapshot_chunk=abci.ResponseApplySnapshotChunk(
+            result=result, refetch_chunks=again, reject_senders=senders))
 
     def handle(self, req: Any) -> Any:
         kind = req.WhichOneof("value")
         simple = {
             "echo": lambda q: abci.Response(echo=abci.ResponseEcho(message=q.echo.message)),
             "flush": lambda q: abci.Response(flush=abci.ResponseFlush()),
-            "list_snapshots": lambda q: abci.Response(list_snapshots=abci.ResponseListSnapshots()),
-            "offer_snapshot": lambda q: abci.Response(offer_snapshot=abci.ResponseOfferSnapshot()),
-            "load_snapshot_chunk": lambda q: abci.Response(load_snapshot_chunk=abci.ResponseLoadSnapshotChunk()),
-            "apply_snapshot_chunk": lambda q: abci.Response(apply_snapshot_chunk=abci.ResponseApplySnapshotChunk()),
+            # The snapshots this node offers are read from their own store, without the lock.
+            "list_snapshots": self.list_snapshots,
+            "load_snapshot_chunk": self.load_snapshot_chunk,
         }
         if kind in simple:
             return simple[kind](req)
         with self.lock:
             return getattr(self, kind)(req)
+
+
+def snap_hash_mismatch(snap: Any) -> bool:
+    return snapshot_hash(snap.metadata) != snap.hash
 
 
 def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:
@@ -525,11 +580,12 @@ def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
         conn.close()
 
 
-def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path) -> None:
+def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path, snapshot_interval: int = SNAPSHOT_INTERVAL,
+          snapshot_keep: int = SNAPSHOT_KEEP) -> None:
     genesis = load_genesis(cmt_genesis)
     check_environment(cmt_genesis)
     check_node_config(cmt_config, genesis.params)
-    app = AbciApplication(home, genesis)
+    app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", port))
@@ -547,8 +603,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, required=True, help="the ABCI port on 127.0.0.1")
     parser.add_argument("--config", type=Path, required=True, help="CometBFT's config.toml, checked against "
                         "the genesis block interval")
+    parser.add_argument("--snapshot-interval", type=int, default=SNAPSHOT_INTERVAL,
+                        help="offer a snapshot of the state every this many heights, 0 for none (ADR 0007 §35.3 "
+                             "item 1; a local setting)")
+    parser.add_argument("--snapshot-keep", type=int, default=SNAPSHOT_KEEP, help="how many snapshots to keep")
     args = parser.parse_args(argv)
-    serve(args.home, args.genesis, args.port, args.config)
+    serve(args.home, args.genesis, args.port, args.config, args.snapshot_interval, args.snapshot_keep)
 
 
 if __name__ == "__main__":
