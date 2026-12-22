@@ -1,9 +1,10 @@
 # ADR 0007: The consensus boundary: what is replicated, and what stays local
 
-- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. Amendment 15 (§32), beacon rounds, task hashes and checkpoints without a grant, was proposed as a design and is accepted; its build is recorded in §32.8 and is accepted. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
+- **Status:** **Accepted** (2026-12-17), by the owner, as a design, with Amendments 1 and 2 and every revision below. Proposed 2026-12-16. Nothing was built then. Its checks (§9, §10.8, §11.7) are fixed here, before any code is written, and run in the build. Build step 1, part 1, the single-validator orderer, is recorded in §13, and part 2, forced inclusion, in §14. Amendment 4 (§15), the end of a workflow and expired grants, was proposed with its build and is accepted. Amendment 5 (§16), recovery when no validator holds the last extended commit, was proposed with its build and is accepted; its Revision 1 (§16.7), no recovery while the extended commit can be produced, was proposed with its build and is accepted. Build step 2, part 1, the state machine behind four CometBFT validators, is recorded in §17 (accepted, built with it). Amendment 6 (§18), the block interval as a consensus parameter, was proposed with its build and is accepted. Build step 2, part 2, the workflows on four validators (§9 items 3 and 4), is recorded in §19 (accepted, built with it). The round attack with real votes is recorded in §20 (accepted, built with it). Amendment 7 (§21), the CometBFT side of recovery, was proposed with its build and is accepted. Build step 3, part 1, commit and reveal's requesters, answers and reveal, is recorded in §22 (accepted, built with it). Amendment 8 (§23), registering checkers, was proposed with build step 3, part 2, settlement, recorded in §24, and is accepted as written; so is §24. Part 3, §9 item 7, is recorded in §25 (accepted, built with it). Amendment 9 (§26), a settlement queue and a cap on comparisons per block, was proposed with its build and is accepted; its Revision 1 (§26.8), a workflow with no answer to compare counts as one comparison, was proposed with its build and is accepted. Amendment 10 (§27), checker operators named in the genesis, was proposed with its build and is accepted. Amendment 11 (§28), a state commitment whose cost per block is bounded, was proposed with its build and is accepted. Amendment 12 (§29), no scans of what grows with the ledger's history, was proposed with its build and is accepted. Amendment 13 (§30), replay protection by state and no set of used operation ids, was proposed as a design and is accepted; its build is recorded in §30.8 and is accepted. Amendment 14 (§31), finished workflows leave the state, was proposed as a design and is accepted; its build is recorded in §31.8 and is accepted. Amendment 15 (§32), beacon rounds, task hashes and checkpoints without a grant, was proposed as a design and is accepted; its build is recorded in §32.8 and is accepted. Amendment 16 (§33), what holds a finished workflow, is proposed as a design; nothing of it is built. What the CometBFT spike finds (§5.4) is recorded here, and a finding that changes a rule is proposed as an amendment, as every Phase 1 change was.
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
+  - §33, Amendment 16: what holds a finished workflow (proposed 2026-12-22, as a design). It adds `registerSupplier`, limits a calibration set's tasks and hold to its own operator's requesters, caps open sets per operator, and lets no schedule entry hold a workflow; it changes §31.3 item 3 and §31.8 item 13;
   - §32, Amendment 15: beacon rounds, task hashes and checkpoints without a grant (accepted 2026-12-21, as a design; its build, §32.8, accepted 2026-12-22). It adds a role assignment deadline, prunes beacon rounds, keys first registrations by a prefix, and refuses checkpoints without a grant except when re-reading old ledgers; it changes §31.8 item 10;
   - §31, Amendment 14: finished workflows leave the state (accepted 2026-12-21, as a design; its build, §31.8, accepted 2026-12-21). It answers §28.5 item 1 for workflows, changes the workflow registration and `registerWorkflow`'s one-time key (§30.2), and adds a reveal deadline to calibration commitments;
   - §30, Amendment 13: replay protection by state, and no set of used operation ids (accepted 2026-12-21, as a design). It changes §3.4, §11.2 items 3 and 4 and §24.2 item 5;
@@ -2468,3 +2469,92 @@ The first two together are under 1% of a live workflow (about 24 KB), but they a
 - **First registrations take about a third** of what they took, and still grow by one entry per distinct task (§32.7 item 2).
 
 The default stands; the build proposes no other value.
+
+## 33. Amendment 16: what holds a finished workflow
+
+- **Status:** **Proposed** (2026-12-22), as a design. Nothing is built. Only the owner accepts it. It answers §31.8 item 13, as the owner asked on 2026-12-22, and closes a gap in Amendment 14's calibration hold (§33.2 item 1). It adds `registerSupplier`, changes `commitCalibration` and `revealCalibration` (§33.3 items 1 to 4), and changes the reveal deadline's schedule entry (§33.3 item 5).
+
+### 33.1 Context
+
+Amendment 14 retires a finished workflow once nothing holds it (§31.3 item 3). Two of the holds are wider than they need to be:
+
+- **An unrevealed calibration set** holds every workflow registered after its commitment, for up to `calibration_reveal_window` (100,000 heights). The hold is needed because the commitment hides which tasks are in the set. A task's workflow must still be in the state when the set is revealed, and its sealed answer must be scorable.
+- **A scheduled deadline** holds a workflow until it is due (`scheduled_until`, §31.8 item 13). A checked workflow's answer and reveal deadlines stay scheduled after its answers settle, so it retires up to about 10,000 heights after it could.
+
+### 33.2 What was found
+
+1. **Anyone can stop every retirement, at no cost.** `commitCalibration` needs no operator. A `supplier_id` never seen before is accepted with any key, and bound to it at its first commitment. A test against `main` (c5fea3a), on pool-mock with `calibration_reveal_window` set to 60, showed that:
+   - a key that nobody registered committed a set of one task as supplier `nobody`, and the commitment was applied;
+   - a workflow registered afterwards, due to retire at height 28, was still in the state at height 33, held because "an unrevealed calibration set may hold its task";
+   - it retired only after the set's reveal window had passed.
+
+   With the default window, one commitment holds every later workflow for about 28 hours. A new commitment before each one is missed keeps every workflow held, so the state holds `calibration_reveal_window` heights of workflows (ten times `workflow_retention`), and each commitment also adds a supplier and a set that stay for good (§32.7 item 1).
+
+2. **Who runs a set's tasks is not checked.** The reveal accepts any finished workflow of a task registered after the commitment, whoever its requester is. That is why the hold must cover every workflow, and not only those the supplier's side runs.
+
+3. **The leftover deadlines need nothing from the workflow.**
+   - **The answer deadline** (`answers`) does nothing once the workflow's answers have settled: it acts only while the workflow is in `answer_pending`, which already holds its retirement.
+   - **The reveal deadline** (`reveal`) always adds one to the `due` count of the requester's operator, the missed-reveal gate's denominator (§11.4 item 3), whether the workflow revealed early or not. It reads the workflow only to find that operator.
+
+   A workflow that has not revealed has not ended, since it ends with its synthesis, which needs the reveal, or with a missed reveal. So a workflow that has ended is never one a later deadline could still act on.
+
+### 33.3 Decision
+
+1. **Suppliers are registered by an operator.** A new operation, `registerSupplier`, mirrors `registerRequester` (§22):
+   - its body is `{network_id, operator_id, supplier_id, supplier_public_key}`, signed by the operator and by the supplier's key (proof of possession);
+   - `supplier_operators` (supplier → operator) records it. A supplier is registered once, by one operator;
+   - `commitCalibration` is refused with code 1 unless its supplier is registered by an operator, with the key the commitment names.
+
+2. **A set's tasks are run by its own operator's requesters.** At the reveal, a task counts as run only by a finished workflow registered after the commitment by a requester of the supplier's operator (`requester_operators`). A task with no such workflow is refused, as a task that has not run is today. The rule that no task was registered before the commitment still reads every registration (`task_first_registered`), since any earlier run makes the task's outcome public.
+
+3. **An open set holds only its own operator's workflows.** A finished workflow is held by an unrevealed set only when its requester's operator is the set's operator and it was registered after the set's commitment. `calibration_open` becomes a map from operator to its open sets and their commitment heights, so the hold reads one operator's entry. A workflow whose requester has no operator is never held by a set.
+
+4. **Each operator has at most `max_open_calibration_sets` unrevealed sets** (default 1). A further `commitCalibration` from a supplier of that operator is refused with code 1 until one is revealed or missed.
+
+5. **No schedule entry holds a workflow.**
+   - The `reveal` entry carries the requester's operator, `[reveal, workflow_id, operator_id]`, read when the entry is scheduled (a checked workflow's requester always has one, §11.4 item 2). When it comes due it adds to that operator's `due` count without reading the workflow, so it acts the same whether the workflow is in the state or retired.
+   - When an `answers` entry comes due, it is skipped if its workflow is not in `answer_pending`, which includes a workflow that has retired.
+   - `scheduled_until` is removed from `WorkflowState`, with its hold (§31.8 item 13). `check_indexes` lets an `answers` or `reveal` entry name a retired workflow, as it lets `assignment` and `calibration` entries do (§32.8 item 9).
+
+6. **The parameter is a consensus parameter in the genesis,** as the others (§18, §31.3 item 8, §32.3 item 5):
+
+   | Parameter | Default | Why |
+   |---|---|---|
+   | `max_open_calibration_sets` | 1 | A set holds up to 10,000 tasks (`MAX_SET_SIZE`), which is enough for one operator at a time in Phase 2. A larger value lets an operator keep more of its own workflows held, and more sets in the state. |
+
+### 33.4 Why this is safe, and what it costs
+
+- **Calibration is unchanged for a supplier whose operator runs its tasks.** The reveal finds the same workflows, and they are held the same way until the set is revealed and scored.
+- **A stall now holds only the staller.** A set holds only its own operator's workflows, so a set left unrevealed, or a chain of them, keeps only that operator's workflows in the state, at most `max_open_calibration_sets` sets at a time. It cannot be done anonymously: every set names a supplier registered by an operator.
+- **Blindness is kept.** A node sees a workflow's requester, as before. Since an operator runs its ordinary work and its calibration tasks through the same requesters, the requester does not show which tasks are calibration.
+- **The missed-reveal gate counts as before.** Each reveal deadline adds one to the same operator's `due` count at the same height (§33.2 item 3), whether or not the workflow has retired.
+- **Checked workflows retire up to about 10,000 heights sooner:** `workflow_retention` after they end, as other workflows do.
+- **What it costs.**
+  - A calibration supplier needs an operator, and its tasks must be run by that operator's requesters. In the tests and the mock runs, the supplier and the requester belong to one federation, so its operator can register both.
+  - An operator can have only `max_open_calibration_sets` sets open at a time.
+  - `supplier_operators` adds one entry per supplier, as `requester_operators` does per requester.
+- **The app hash changes value,** as `calibration_open`'s shape, the `reveal` entries and `WorkflowState` change.
+
+### 33.5 Checks, fixed before the build
+
+1. **The gap:** the test of §33.2 item 1 is refused with code 1 at the commitment; so is a commitment by a supplier registered with a different key.
+2. **Registering a supplier:** `registerSupplier` with a bad operator signature, a bad proof of possession, an unregistered operator, or a supplier already registered is refused with code 1. A supplier id cannot be a node id.
+3. **The cap:** an operator's second commitment while its first is open is refused; after the first is revealed or missed, it is accepted.
+4. **Who runs the tasks:** a set whose task was run only by another operator's requester is refused at the reveal as not run; the same set, its task run by its own operator's requester, is revealed and scored as today.
+5. **The narrowed hold:** an open set holds its own operator's later workflows and no other operator's; another operator's workflow retires at exactly the height it would with no set open.
+6. **Deadlines:** a checked workflow whose answers settled early retires `workflow_retention` after it ended, not after its last deadline. A reveal entry that comes due after its workflow retired adds one to the operator's `due` count. The missed-reveal gate's counts over a whole run equal those on `main`.
+7. **Measured:** the height at which each checked workflow of a pool-mock run retires, against `main`.
+8. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes. Tests and runs that commit a calibration set register their supplier first; the build record lists them.
+
+### 33.6 Considered and not chosen
+
+- **Keeping anonymous suppliers and shortening `calibration_reveal_window`.** It shortens each hold but leaves it free and anonymous, and still covers every workflow.
+- **A gate on missed set reveals,** like the missed-reveal gate (§11.4 item 3), with suppliers left anonymous. A new supplier id evades it, so it needs the operator anyway; with item 33.3.3, a staller harms only its own workflows, so the cap is enough.
+- **Declaring a workflow's set at its registration,** so that only declared workflows are held. It tells the solvers which tasks are calibration, and a solver that knows a task is a test can treat it differently.
+- **Recording, for each retired workflow, what a reveal needs** (a per-task summary) instead of holding it. The reveal would pass, but a sealed answer is scored from the workflow, which would be gone.
+- **Removing an entry from the schedule when its workflow's answers settle** instead of letting it name a retired workflow. It changes the schedule from a map by height to one also searched by workflow, and the reveal entry must still count at its height.
+
+### 33.7 What it does not settle
+
+1. **Calibration sets and suppliers** still stay in the state for good (§32.7 item 1). With suppliers registered by operators and the cap of item 33.3.4, their number grows with participants and their sets, not freely. Retiring sets, with a set id carrying an expiry as workflow ids do (§31.3 item 2), is a later amendment.
+2. **State sync for new validators** (§31.7 item 2) is unchanged. It needs a design of the snapshot, its verification against the state tree (§28), and what a synced node lacks: the archive (§31.3 item 7), the stored blocks, and the last extended commit that recovery needs (§16, §21). It is left until validators join a running network.
