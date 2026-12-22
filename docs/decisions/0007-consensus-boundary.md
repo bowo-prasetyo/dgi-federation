@@ -2782,7 +2782,7 @@ The replays of `.github/scripts/replay.sh` were not run again: this build change
 
 ## 35. Amendment 18: state sync
 
-- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Nothing is built yet. It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (proposed). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
 
 ### 35.1 Context
 
@@ -2860,3 +2860,58 @@ The owner took the recommended answer to each, on 2026-12-22.
 2. **The last block's hash.** Recommended: **seal it into the app hash** (item 5). It changes every app hash once. The alternative is to trust the snapshot's sender for it (§35.6).
 3. **History before the snapshot.** Recommended: **a restored node does not hold it** (item 8), and says so; nodes that need it replay from the genesis. The alternatives are serving the archive off the ledger, which the app hash cannot vouch for, or requiring validators to replay.
 4. **When snapshots are taken.** Recommended: **every 1,000 heights, keeping 2**, as local settings, not consensus parameters (item 1).
+
+### 35.9 Build record
+
+- **Status:** Proposed (2026-12-22), with the build.
+
+**What is built**
+
+1. **The last block's hash is in the app hash** (§35.3 item 5). `StateHasher.seal` hashes the block hash, the chain head, the tree's root and the scalar fields; `app_hash` and `full` take the hash of the block just applied, CometBFT's header hash on CometBFT and the block's own hash in process. Every app hash changed once.
+2. **The snapshot format** (`src/dgi/snapshot.py`, format 1). `make_snapshot` lists the state's leaves by level-one subtree and bucket, sorted by leaf id, as canonical JSON; a subtree above 8 MB is cut at bucket boundaries. The metadata holds the format, chain id, genesis hash, height, block hash, chain head, scalar fields, the 256 level-one digests and each subtree's number of chunks; the snapshot's hash is the sha256 of the metadata. `parse_metadata` refuses metadata above 1 MB, metadata that is not canonical JSON, has other fields, names another format, chain, genesis or height, or gives a subtree 0 or more than 64 chunks. `Restorer` checks chunks in order: a chunk above 15 MB, or not canonical JSON, or a leaf that is malformed, outside its subtree, out of order or repeated, is wrong; at a subtree's last chunk its level-one digest is recomputed and compared. `restore_state` decodes each value to the type its field declares, dataclasses and sets included.
+3. **The application** (`src/dgi/orderer.py`). `take_snapshot` writes the committed state into a `SnapshotStore` at `Commit`, every `snapshot_interval` heights, keeping the last `snapshot_keep` (defaults 1,000 and 2; local settings, given to the CometBFT adapter as `--snapshot-interval` and `--snapshot-keep`). `offer_snapshot` accepts only into an application that holds nothing, and only metadata that seals to the trusted app hash. `apply_snapshot_chunk` answers accept, retry (the wrong subtree's chunks to fetch again, and their senders to reject) or reject (the whole snapshot). After the last chunk, `_install` builds a state machine on the restored state (`StateMachine.restore`), checks its incremental and full app hash against the metadata's, runs `check_indexes`, and only then makes it the application's state. The snapshot is written as the base of the application's store.
+4. **The base** (`BlockStore`). The store keeps a restored snapshot in a table `base`; its blocks then start at the snapshot's height + 1. `Application.load` restores the base, checked chunk by chunk as when it arrived, then replays the blocks after it. A damaged base stops the restart.
+5. **The CometBFT adapter** (`src/dgi/cometbft/app.py`) answers `ListSnapshots` and `LoadSnapshotChunk` from the snapshot store, outside the application's lock, and `OfferSnapshot` and `ApplySnapshotChunk` through the application, with `REJECT_FORMAT`, `REJECT`, `RETRY` with `refetch_chunks` and `reject_senders`, and `REJECT_SNAPSHOT`. It logs each offer and the restore. The `/workflow` query of a workflow the node does not hold names its base height when it has one.
+6. **The harnesses.** The CometBFT testnet passes the snapshot settings to every application and can configure a node to join by state sync (`state_sync`: two RPC servers, a trusted height and its header hash). The simulated network can replace a validator by one restored from another's snapshot (`state_sync`): its stores are emptied, its application restores through `offer_snapshot` and `apply_snapshot_chunk`, and its engine store starts at the snapshot's height, as CometBFT's does.
+
+**Additions and departures, for the owner to decide**
+
+7. **Limits.** At most 64 chunks per subtree, 15 MB per chunk and 1 MB of metadata. A state that does not fit is not offered, and the node goes on. 64 chunks of 8 MB per subtree allow a state of about 128 GB.
+8. **Every sender of a wrong subtree is rejected.** When a subtree spans several chunks, the application cannot tell which chunk was wrong, so it rejects the senders of all of them. Every state measured fits one chunk per subtree, where only the sender of the wrong chunk is rejected.
+9. **The genesis hash a snapshot names is the chain's own genesis, without recoveries** (`genesis.restart(0)`). A node under a restart configuration offers and accepts the chain's snapshots.
+10. **A restored state is checked whole.** Besides the app hash, `check_indexes` must pass; a snapshot whose leaves hash right but break an index is refused at its last chunk.
+11. **Snapshots are written at `Commit`, under the application's lock.** On the measured states this takes milliseconds (item 18), so writing in the background (§35.6) is not needed.
+12. **Catch-up after a restore on CometBFT v0.40.1 is slow at 300 ms blocks.** Block sync starts from the peer heights it heard before the restore, and has no extended commit for height H. It applies a few blocks and hands over to consensus catch-up early, while the chain is still well ahead. At the harness's 300 ms blocks, catch-up barely outpaced the chain: 193 s. At 1 s blocks it took 14 s. The CometBFT test runs at 1 s blocks. This is the node software's behaviour, for §35.7 item 4.
+13. **A snapshot must outlive its restore.** With 300 ms blocks, an interval of 10 and 2 kept, the validators dropped the snapshot while the new node was still fetching it, and the restore stalled. The test keeps 10. At the defaults, 1,000 heights and 2 kept, a snapshot lasts at least 1,000 blocks.
+
+**What §35.5 asked, and what was done instead**
+
+14. **Restarts (item 5).** §10.8 item 3's six crash points are those of the in-process orderer, whose engine store is its own. A restored application has three of its own: during the block, during the store write, and after it. Each is tested in process. A restart on CometBFT, a kill and a start, is tested once.
+15. **Recovery (item 6)** is tested on the simulated network, not on CometBFT. A validator restored there signs the recovery vote, and the chain resumes under the certificate.
+16. **What a restored node does not hold (item 7).** On CometBFT the application keeps no Phase 1 view file, and `dgi verify-ledger` reads a local registry's directory, which is never restored from a snapshot. Neither part applies. What is tested: a restored state machine holds no archive and no log, and the `/workflow` query names the base height.
+
+**Tests.**
+
+| Check (§35.5) | Test or run | Result |
+|---|---|---|
+| 1: round trip, same types | `tests/test_state_sync.py::test_a_snapshot_restores_the_same_state_with_the_same_types_at_every_height` (all 51 heights of a three-workflow run), `::test_every_collection_round_trips_with_its_types`, `::test_a_large_subtree_is_cut_at_bucket_boundaries` | passes |
+| 1: the same blocks give the same results and app hashes | `::test_a_restored_node_and_a_replaying_node_agree_on_every_later_block` (from every seventh height and the last) | passes |
+| 2: metadata | `::test_a_snapshot_whose_metadata_is_wrong_is_refused_before_any_chunk` (9 cases), `::test_metadata_that_is_too_large_or_not_canonical_is_refused_unparsed`, `::test_a_node_that_holds_state_refuses_a_snapshot` | passes |
+| 2: chunks | `::test_a_wrong_chunk_is_fetched_again_and_its_sender_rejected` (changed, added, removed, out of order, wrong subtree, repeated, not canonical, too large), `::test_a_wrong_subtree_cut_into_several_chunks_is_fetched_again_whole`, `::test_chunks_out_of_order_drop_the_snapshot`, `::test_a_restored_state_whose_indexes_fail_is_refused` | passes |
+| 3 | `::test_a_snapshot_right_but_for_the_block_hash_is_refused`, `::test_a_restored_validator_checks_the_next_reports_against_the_right_block_hash` | passes |
+| 4, 5 and 7 on CometBFT | `tests/test_cometbft_state_sync.py::test_a_node_joins_by_state_sync_is_admitted_and_forces_an_operation`: restored at height 20, it holds no earlier block, catches up in 14 s and agrees. It is admitted and signs, proposes with inclusion reports, and an operation every proposer leaves out unless forced enters by forcing. Killed and started, it loads its base and its blocks and agrees. | passes |
+| 5 in process | `tests/test_state_sync.py::test_a_restored_node_stopped_at_each_crash_point_restarts_from_its_base` (3 points), `::test_a_damaged_base_snapshot_stops_the_restart` | passes |
+| 6 | `::test_a_recovery_succeeds_on_a_network_with_a_restored_validator` | passes |
+| item 1 of §35.3 | `::test_a_node_offers_a_snapshot_every_interval_and_keeps_the_last_ones` | passes |
+| 8 | item 18 below; `::test_a_snapshot_of_a_pool_mock_run_is_small_and_quick_to_write` | passes |
+| 9 | the whole suite, CI's mock-run step, the mock comparison against `main` | item 19 |
+
+**Measured** (pool-mock, 40 tasks of `math-120`, the build machine)
+
+17. **Size.** With the 40 workflows in the state (height 495): 532 leaves, a snapshot of 1.07 MB in 256 chunks, the largest 44 KB, and metadata of 18 KB. With the workflows retired (short windows, height 1,495): 1,094 leaves and 146 KB, the largest chunk 2.5 KB. The metadata's size does not depend on the state: 256 digests and counts, and the scalar fields.
+18. **Time.** Writing the snapshot took 35 ms with the workflows in the state, and 22 ms with them retired (best of five). At the default interval, that is one write of tens of milliseconds every 1,000 blocks. A restore on CometBFT applied 256 chunks in about 4 s on the test network.
+
+**The whole suite**
+
+19. **The suite:** 1,243 tests, none skipped. The first full run had 2 failures, the two settlement tests fixed in item 20; it passed 1,241. CI's mock-run step passes: the mock runs on four CometBFT validators equal the single-validator orderer's. The mock comparison against `main` (0ff6fbd): the experiment is identical; the evaluation differs only in the runtime provenance id, as the software changed, and the ledger's head hash. Ruff: 53 findings, as on `main`.
+20. **Tests changed.** The callers of `StateHasher.app_hash` and `full` in `test_orderer`, `test_state_tree` and `test_settlement` pass a block hash.
