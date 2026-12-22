@@ -6,11 +6,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_calibration import supplier
 
 from dgi import calibration
 from dgi.config import build_federation, load_config
-from dgi.keys import KeyPair
-from dgi.registry import LocalRegistry, RegistryError
+from dgi.registry import RegistryError
 from dgi.tasks import load_tasks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,8 +28,8 @@ def fed(tasks):
     return build_federation(load_config(CONFIG), tasks)
 
 
-def _commit(reg, cal, *, sealed=True):
-    key = KeyPair.generate()
+def _commit(fed, cal, *, sealed=True):
+    reg, key = fed.registry, supplier(fed)
     secret = calibration.seal(cal, set_id="cal-1", supplier_id="supplier-1", sealed=sealed)
     reg.commit_calibration(calibration.build_commit(
         reg.network_id, set_id="cal-1", supplier_id="supplier-1", key=key, salt=secret["salt"],
@@ -59,7 +59,7 @@ def _answers(fed, wf):
 
 
 def test_sealed_answers_score_nodes_on_tasks_without_a_check(fed, tasks):
-    secret, key = _commit(fed.registry, tasks)
+    secret, key = _commit(fed, tasks)
     results = [fed.workflow.run(t) for t in tasks]
     before = json.loads(json.dumps(fed.registry.state.records))
     # A task without a check gives no calibrated review and no right or wrong answer.
@@ -93,7 +93,7 @@ def test_sealed_answers_score_nodes_on_tasks_without_a_check(fed, tasks):
 
 
 def test_a_score_must_carry_the_answers_the_nodes_signed(fed, tasks):
-    secret, key = _commit(fed.registry, tasks[:1])
+    secret, key = _commit(fed, tasks[:1])
     r = fed.workflow.run(tasks[0])
     wf = fed.registry.workflow(r.workflow_id)
     payload = calibration.build_score(fed.registry.network_id, wf.workflow_id, wf.syntheses[0]["inputs"], fed.store)
@@ -111,7 +111,7 @@ def test_a_score_must_carry_the_answers_the_nodes_signed(fed, tasks):
 
 
 def test_a_set_without_sealed_answers_cannot_be_scored(fed, tasks):
-    secret, key = _commit(fed.registry, tasks[:1], sealed=False)
+    secret, key = _commit(fed, tasks[:1], sealed=False)
     r = fed.workflow.run(tasks[0])
     _reveal(fed.registry, secret, key)
     wf = fed.registry.workflow(r.workflow_id)
@@ -121,7 +121,7 @@ def test_a_set_without_sealed_answers_cannot_be_scored(fed, tasks):
 
 
 def test_the_reveal_must_unseal_the_committed_answers(fed, tasks):
-    secret, key = _commit(fed.registry, tasks[:2])
+    secret, key = _commit(fed, tasks[:2])
     for t in tasks[:2]:
         fed.workflow.run(t)
     h = secret["task_hashes"][0]
@@ -139,7 +139,7 @@ def test_the_reveal_must_unseal_the_committed_answers(fed, tasks):
 def test_tasks_with_a_check_are_not_scored_twice(tasks):
     math = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:1]
     fed = build_federation(load_config(CONFIG), math)
-    secret, key = _commit(fed.registry, math)
+    secret, key = _commit(fed, math)
     r = fed.workflow.run(math[0])
     _reveal(fed.registry, secret, key)
     wf = fed.registry.workflow(r.workflow_id)
@@ -167,7 +167,7 @@ def test_the_cli_commits_sealed_runs_reveals_and_scores(tmp_path):
 
     secret = tmp_path / "private" / "cal.json"
     r = dgi("calibration", "commit", "--state-dir", str(state), "--network-id", network, "--secret", str(secret),
-            "--tasks", str(cal), "--set-id", "cal-1", "--supplier-id", "supplier-1", "--sealed")
+            "--tasks", str(cal), "--set-id", "cal-1", "--supplier-id", "supplier-1", "--config", str(CONFIG), "--sealed")
     assert r.returncode == 0, r.stderr
     r = dgi("run", "--config", str(CONFIG), "--tasks", str(cal), "--state-dir", str(state))
     assert r.returncode == 0, r.stderr
@@ -196,7 +196,7 @@ def test_a_node_without_an_answer_is_not_scored_and_its_roles_move_on():
         raise ProviderError("simulated outage")
     silent.solve = no_answer
 
-    secret, key = _commit(fed.registry, cal)
+    secret, key = _commit(fed, cal)
     results = [fed.workflow.run(t) for t in cal]
     _reveal(fed.registry, secret, key)
     _score_all(fed, results)

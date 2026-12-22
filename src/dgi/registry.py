@@ -195,11 +195,10 @@ class WorkflowState:
     #   missed_synthesis     once ``missedSynthesis`` is applied: {"height", "status", ...}
     checks: dict[str, Any] | None = None
     # Retirement (Amendment 14, §31): the ids of the workflow's checkpoints, which leave the state with
-    # it; the height at which it ended (None while it runs); and the last height at which the
-    # schedule names it, which it must pass first.
+    # it; and the height at which it ended (None while it runs). The schedule may still name it after
+    # it retires (Amendment 16, §33.3 item 5).
     checkpoint_ids: list[str] = field(default_factory=list)
     ended_at: int | None = None
-    scheduled_until: int = 0
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -238,6 +237,7 @@ class RegistryState:
     open_grants: dict[str, str] = field(default_factory=dict)
     # Commit and reveal (ADR 0007 §7, §11.4, §11.5.2).
     requester_operators: dict[str, str] = field(default_factory=dict)  # requester_id -> operator_id
+    supplier_operators: dict[str, str] = field(default_factory=dict)  # supplier_id -> operator_id (Amendment 16)
     # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals}
     reveal_records: dict[str, dict[str, int]] = field(default_factory=dict)
     # Workflows with a real check whose roles are not all closed yet, and those with answers pending.
@@ -274,8 +274,9 @@ class RegistryState:
     retire_queue: dict[int, str] = field(default_factory=dict)
     retire_head: int = 0
     retire_tail: int = 0
-    # Calibration sets committed and neither revealed nor missed: set_id -> commit height (§31.3 item 5).
-    calibration_open: dict[str, int] = field(default_factory=dict)
+    # Calibration sets committed and neither revealed nor missed, by their supplier's operator:
+    # operator_id -> {set_id -> commit height} (§31.3 item 5, Amendment 16 §33.3 item 3).
+    calibration_open: dict[str, dict[str, int]] = field(default_factory=dict)
 
     # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
     # Every collection field is held in a tracked container that logs (path, key) of each entry it
@@ -329,7 +330,7 @@ class RegistryState:
 COLLECTIONS = (
     "operators", "nodes", "checkpoints", "signer_sequences", "requesters", "workflows",
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
-    "requester_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
+    "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open",
 )
@@ -523,6 +524,16 @@ def build_requester_registration(network_id: str, *, requester_id: str, requeste
             "requester_signature": requester_key.sign(network_id, "registerRequester/proof-of-possession", body)}
 
 
+def build_supplier_registration(network_id: str, *, supplier_id: str, supplier_key: KeyPair, operator_id: str,
+                                operator_key: KeyPair) -> dict[str, Any]:
+    """``registerSupplier`` (Amendment 16, §33.3 item 1): a registered operator ties a calibration
+    supplier to itself. Only such a supplier may commit a calibration set."""
+    body = {"network_id": network_id, "operator_id": operator_id, "supplier_id": supplier_id,
+            "supplier_public_key": supplier_key.public}
+    return {"body": body, "operator_signature": operator_key.sign(network_id, "registerSupplier", body),
+            "supplier_signature": supplier_key.sign(network_id, "registerSupplier/proof-of-possession", body)}
+
+
 def build_publish_answer(network_id: str, *, workflow_id: str, role: str, text: str) -> dict[str, Any]:
     """``publishAnswer`` (§11.5.2 item 1): no new signature, anyone holding the text may submit it."""
     return {"network_id": network_id, "role": role, "text": text, "workflow_id": workflow_id}
@@ -619,6 +630,7 @@ ONE_TIME_KEYS: dict[str, str] = {
     "revealCalibration": "the set's reveal, made once",
     "scoreCalibration": "the workflow's score, made once",
     "registerRequester": "the requester id, never removed",
+    "registerSupplier": "the supplier id, never removed",
     "publishAnswer": "the role's pending answer, published once",
     "revealChecks": "the workflow's reveal, made once",
     "missedReveal": "the workflow's missed reveal, recorded once",
@@ -814,7 +826,7 @@ class StateMachine:
         item 3) goes to the back, so it holds up no other (§31.8)."""
         state, params = self.state, self.params
         budget = params.max_retirements_per_block
-        oldest_open = min(state.calibration_open.values(), default=None)
+        oldest_open = {op: min(sets.values()) for op, sets in state.calibration_open.items()}
         while budget > 0 and state.retire_head < state.retire_tail:
             wid = state.retire_queue[state.retire_head]
             wf = state.workflows[wid]
@@ -828,7 +840,8 @@ class StateMachine:
             else:
                 self._retire_one(wf, height)
 
-    def retirement_hold(self, wf: WorkflowState, height: int, oldest_open: int | None = None) -> str | None:
+    def retirement_hold(self, wf: WorkflowState, height: int,
+                        oldest_open: dict[str, int] | None = None) -> str | None:
         """Why a finished workflow cannot retire at the end of block ``height``, or None if it can
         (§31.3 item 3, apart from its retention, which the queue's order gives)."""
         state, wid = self.state, wf.workflow_id
@@ -838,14 +851,15 @@ class StateMachine:
             return "its registration has not expired"
         if wid in state.unclosed or wid in state.answer_pending or self.comparison_pending(wf):
             return "a role or an answer of it is still open"
-        if wf.scheduled_until > height:
-            return "a deadline of it is still scheduled"
         if any(state.open_grants.get(gid) == wid for gid in wf.grants):
             return "a grant of it is still open"
-        if oldest_open is None:
-            oldest_open = min(state.calibration_open.values(), default=None)
-        if oldest_open is not None and oldest_open < wf.height:
-            return "an unrevealed calibration set may hold its task"
+        # Only a set of the operator that registered its requester can count it (Amendment 16, §33.3 item 3).
+        operator = state.requester_operators.get(wf.body["requester_id"])
+        sets = state.calibration_open.get(operator) if operator is not None else None
+        if sets:
+            opened = oldest_open[operator] if oldest_open is not None else min(sets.values())
+            if opened < wf.height:
+                return "an unrevealed calibration set of its requester's operator may hold its task"
         cset = state.calibration_sets.get(wf.calibration_set or "")
         if cset and cset.get("sealed_tasks") and wf.sealed_score is None \
                 and height < cset["revealed"]["height"] + self.params.calibration_score_window:
@@ -913,24 +927,26 @@ class StateMachine:
         req = wf.requirements
         return req.get(name, req.get("deadline", GRANT_TTL))
 
-    def _schedule(self, height: int, kind: str, wid: str) -> None:
-        self.state.schedule.setdefault(str(height), []).append([kind, wid])
-        if kind not in ("calibration", "assignment"):  # neither holds a workflow's retirement
-            wf = self.state.workflows[wid]
-            wf.scheduled_until = max(wf.scheduled_until, height)
-            self.touched["workflows"].add(wid)
+    def _schedule(self, height: int, kind: str, wid: str, *extra: str) -> None:
+        """Add an entry ``[kind, id, *extra]`` at ``height``. No entry holds a workflow's retirement:
+        each acts on its own, or not at all, once its workflow has retired (Amendment 16, §33.3 item 5)."""
+        self.state.schedule.setdefault(str(height), []).append([kind, wid, *extra])
 
     def _run_schedule(self, height: int) -> None:
         """At ``height``, before any operation of its block: record the answers missed at their
         deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
         missed-reveal gate (§11.4 item 3). Neither needs an operation, and none can prevent it."""
-        for kind, wid in self.state.schedule.pop(str(height), []):
+        for kind, wid, *extra in self.state.schedule.pop(str(height), []):
             if kind == "calibration":  # its reveal window passed (Amendment 14, §31.3 item 5)
                 cset = self.state.calibration_sets[wid]
                 if cset["revealed"] is None:
                     cset["missed"] = True
-                    self.state.calibration_open.pop(wid, None)
+                    self._close_calibration(wid)
                     self.touched["calibration_sets"].add(wid)
+                continue
+            if kind == "reveal":  # counted for the operator it names, read when scheduled (Amendment 16)
+                rec = self.state.reveal_records.setdefault(extra[0], {"due": 0, "missed": 0})
+                rec["due"] += 1
                 continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)
@@ -939,18 +955,16 @@ class StateMachine:
                     self._ending.setdefault(wid, False)
                     self.touched["workflows"].add(wid)
                 continue
+            if kind != "answers" or wid not in self.state.answer_pending:
+                continue  # its answers have settled: nothing to do, and the workflow may have retired
             wf = self.state.workflows[wid]
             cr = wf.checks
-            if kind == "answers" and wid in self.state.answer_pending:
-                for role in sorted(cr["answer_roles"]):
-                    if role not in cr["answers"]:
-                        cr["missed"].append(role)
-                        records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
-                                               reason=records.WITHHELD_ANSWER)
-                self._settle_answers(wf, height)
-            elif kind == "reveal":
-                rec = self.state.reveal_records.setdefault(self._requester_operator(wf), {"due": 0, "missed": 0})
-                rec["due"] += 1
+            for role in sorted(cr["answer_roles"]):
+                if role not in cr["answers"]:
+                    cr["missed"].append(role)
+                    records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
+                                           reason=records.WITHHELD_ANSWER)
+            self._settle_answers(wf, height)
             self.touched["workflows"].add(wid)
 
     def _requester_operator(self, wf: WorkflowState) -> str:
@@ -962,7 +976,7 @@ class StateMachine:
         cr = wf.checks
         cr["settled_at"] = height
         cr["reveal_deadline"] = height + self._window(wf, "reveal_deadline")
-        self._schedule(cr["reveal_deadline"], "reveal", wf.workflow_id)
+        self._schedule(cr["reveal_deadline"], "reveal", wf.workflow_id, self._requester_operator(wf))
         self.state.answer_pending.pop(wf.workflow_id, None)
 
     def _close_workflows(self, height: int) -> None:
@@ -1277,6 +1291,7 @@ class StateMachine:
             "revealCalibration": self._validate_calibration_reveal,
             "scoreCalibration": self._validate_calibration_score,
             "registerRequester": self._validate_requester,
+            "registerSupplier": self._validate_supplier,
             "publishAnswer": self._validate_publish_answer,
             "revealChecks": self._validate_reveal,
             "missedReveal": self._validate_missed_reveal,
@@ -1437,7 +1452,7 @@ class StateMachine:
         if by_task != self.state.workflows_by_task:
             raise RuntimeError("workflows_by_task differs from the workflows it indexes")
         # Amendment 14: the retirement queue holds exactly the finished workflows, once each, and no
-        # index names a retired one.
+        # index names a retired one; the schedule may (Amendment 16, §33.3 item 5).
         state = self.state
         queued = state.retiring()
         ended = sorted(wid for wid, wf in state.workflows.items() if wf.ended_at is not None)
@@ -1447,8 +1462,7 @@ class StateMachine:
             raise RuntimeError("the retirement queue has a gap")
         live = state.workflows
         named = list(state.unclosed) + list(state.answer_pending) + list(state.open_grants.values()) \
-            + state.queued() + [wid for entries in state.schedule.values() for kind, wid in entries
-                                if kind not in ("calibration", "assignment")]
+            + state.queued()
         missing = sorted({wid for wid in named if wid not in live})
         if missing:
             raise RuntimeError(f"an index names a workflow not in the state: {missing[0]}")
@@ -1464,10 +1478,16 @@ class StateMachine:
                 raise RuntimeError(f"checkpoints_by_workflow names a workflow not in the state: {stray[0]}")
             if sum(len(wf.checkpoint_ids) for wf in live.values()) != len(state.checkpoints):
                 raise RuntimeError("a checkpoint in the state belongs to no workflow in the state")
-        open_sets = {sid: c["commit_height"] for sid, c in state.calibration_sets.items()
-                     if c["revealed"] is None and not c.get("missed")}
-        if open_sets != dict(state.calibration_open):
+        open_sets: dict[str, dict[str, int]] = {}
+        for sid, c in state.calibration_sets.items():
+            if c["revealed"] is None and not c.get("missed"):
+                open_sets.setdefault(state.supplier_operators[c["supplier_id"]], {})[sid] = c["commit_height"]
+        if open_sets != {op: dict(sets) for op, sets in state.calibration_open.items()}:
             raise RuntimeError("calibration_open differs from the calibration sets neither revealed nor missed")
+        for entries in state.schedule.values():  # Amendment 16: a reveal entry names its operator
+            for kind, wid, *extra in entries:
+                if kind == "reveal" and (len(extra) != 1 or extra[0] not in state.operators):
+                    raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
         if sorted(state.beacons) != list(range(state.beacon_head, state.beacon_next)):
@@ -2207,6 +2227,44 @@ class StateMachine:
         return {"status": record["status"], "accepted_answer": record["accepted_answer"],
                 "accepted_from": record["accepted_from"], "route": acc["route"], "reason": acc["reason"]}
 
+    def _close_calibration(self, sid: str) -> None:
+        """A set is revealed or missed: it no longer holds its operator's workflows (§33.3 item 3)."""
+        operator = self.state.supplier_operators[self.state.calibration_sets[sid]["supplier_id"]]
+        sets = self.state.calibration_open[operator]
+        del sets[sid]
+        if not sets:
+            del self.state.calibration_open[operator]
+
+    def _validate_supplier(self, payload: dict[str, Any]):
+        """``registerSupplier`` (Amendment 16, §33.3 item 1): a registered operator ties a calibration
+        supplier to itself, as ``registerRequester`` does a requester."""
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, dict) or set(payload) != {"body", "operator_signature", "supplier_signature"} \
+                or set(body) != {"network_id", "operator_id", "supplier_id", "supplier_public_key"}:
+            raise RegistryError("malformed supplier registration")
+        if body["network_id"] != self.network_id:
+            raise RegistryError("supplier registration for a different network")
+        sid, skey, op = body["supplier_id"], body["supplier_public_key"], body["operator_id"]
+        if not isinstance(sid, str) or not _IDENTIFIER.match(sid) or sid in self.state.nodes:
+            raise RegistryError("supplier_id must be an identifier that is not a node id")
+        if sid in self.state.supplier_operators:
+            raise RegistryError(f"supplier {sid} is already registered by operator {self.state.supplier_operators[sid]}")
+        if self.state.suppliers.get(sid, skey) != skey:
+            raise RegistryError(f"supplier {sid} is bound to a different key")
+        if op not in self.state.operators:
+            raise RegistryError(f"operator {op} is not registered")
+        if not verify(self.state.operators[op], self.network_id, "registerSupplier", body, payload["operator_signature"]):
+            raise RegistryError("invalid operator signature")
+        if not isinstance(skey, str) or not verify(skey, self.network_id, "registerSupplier/proof-of-possession",
+                                                   body, payload["supplier_signature"]):
+            raise RegistryError("invalid supplier signature")
+
+        def commit() -> None:
+            self.state.suppliers.setdefault(sid, skey)
+            self.state.supplier_operators[sid] = op
+
+        return commit
+
     def _validate_calibration_commit(self, payload: dict[str, Any]):
         body = payload.get("body")
         keys = {"network_id", "set_id", "supplier_id", "supplier_public_key", "commitment", "count"}
@@ -2222,8 +2280,17 @@ class StateMachine:
             raise RegistryError(f"calibration set {sid} already exists")
         if sup in self.state.nodes:
             raise RegistryError("supplier_id must not be a node id")
-        if self.state.suppliers.get(sup, skey) != skey:
+        operator = self.state.supplier_operators.get(sup)
+        if operator is None:
+            raise RegistryError(f"supplier {sup} is not registered by an operator: only such a supplier may commit a "
+                                "calibration set (ADR 0007 §33.3 item 1)")
+        if self.state.suppliers[sup] != skey:
             raise RegistryError(f"supplier {sup} is bound to a different key")
+        open_sets = len(self.state.calibration_open.get(operator) or ())
+        if open_sets >= self.params.max_open_calibration_sets:
+            raise RegistryError(f"operator {operator} has {open_sets} calibration sets neither revealed nor missed, "
+                                f"at most max_open_calibration_sets ({self.params.max_open_calibration_sets}): "
+                                "reveal one first (ADR 0007 §33.3 item 4)")
         n = body["count"]
         if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= calibration.MAX_SET_SIZE:
             raise RegistryError(f"count must be an integer in 1..{calibration.MAX_SET_SIZE}")
@@ -2233,13 +2300,12 @@ class StateMachine:
             raise RegistryError("invalid calibration commitment signature")
 
         def commit() -> None:
-            self.state.suppliers.setdefault(sup, skey)
             height = self._exec_height()
             deadline = height + self.params.calibration_reveal_window
             self.state.calibration_sets[sid] = {"supplier_id": sup, "commitment": body["commitment"], "count": n,
                                                 "commit_height": height, "revealed": None,
                                                 "reveal_deadline": deadline, "missed": False}
-            self.state.calibration_open[sid] = height
+            self.state.calibration_open.setdefault(operator, {})[sid] = height
             self._schedule(deadline, "calibration", sid)
         return commit
 
@@ -2281,19 +2347,26 @@ class StateMachine:
         if len(hashes) != cset["count"] or \
                 calibration.commitment(body["set_id"], body["salt"], hashes, sealed) != cset["commitment"]:
             raise RegistryError("the revealed set does not match its commitment")
-        by_hash = {h: [self.state.workflows[wid] for wid in self.state.workflows_by_task.get(h, ())]
+        # Only workflows registered after the commitment by a requester of the supplier's operator run the
+        # set's tasks (Amendment 16, §33.3 item 2); the check of earlier registrations below reads them all.
+        operator = self.state.supplier_operators[cset["supplier_id"]]
+        by_hash = {h: [wf for wf in (self.state.workflows[wid] for wid in self.state.workflows_by_task.get(h, ()))
+                       if wf.height > cset["commit_height"]
+                       and self.state.requester_operators.get(wf.body["requester_id"]) == operator]
                    for h in hashes}
         for h in hashes:
             wfs = by_hash.get(h, [])
             # Read from the first registration, kept after its workflow retires (Amendment 14, §31.8).
             first = self.state.task_first_registered.get(task_key(h))  # by its prefix (Amendment 15, §32.3 item 3)
             if first is not None and first <= cset["commit_height"]:
-                early = next((wf.workflow_id for wf in wfs if wf.height <= cset["commit_height"]), None)
+                early = next((wid for wid in self.state.workflows_by_task.get(h, ())
+                              if self.state.workflows[wid].height <= cset["commit_height"]), None)
                 raise RegistryError(f"task {h} was registered before the commitment "
                                     f"({f'workflow {early}' if early else f'at height {first}'}): "
                                     "the ledger cannot show it was unseen")
             if not wfs:
-                raise RegistryError(f"task {h} of the set has not run: a set is revealed only after all its tasks")
+                raise RegistryError(f"task {h} of the set has not run for operator {operator}: a set is revealed only "
+                                    "after all its tasks, run by its own operator's requesters (ADR 0007 §33.3 item 2)")
             pending = [wf.workflow_id for wf in wfs if not wf.syntheses and wf.outcome != "insufficient"]
             if pending:
                 raise RegistryError(f"workflow {pending[0]} of the set has not finished")
@@ -2301,7 +2374,7 @@ class StateMachine:
 
         def commit() -> None:
             cset["revealed"] = {"height": self._exec_height(), "workflows": workflows}
-            self.state.calibration_open.pop(body["set_id"], None)
+            self._close_calibration(body["set_id"])
             if sealed is not None:
                 cset["sealed_tasks"] = sealed
             for wfs in by_hash.values():
@@ -3024,6 +3097,9 @@ class LocalRegistry:
 
     def register_requester(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("registerRequester", payload)
+
+    def register_supplier(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._append("registerSupplier", payload)
 
     def publish_answer(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("publishAnswer", payload)

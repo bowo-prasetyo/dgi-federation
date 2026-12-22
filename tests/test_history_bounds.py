@@ -191,7 +191,7 @@ def test_a_retired_workflows_checkpoint_id_cannot_be_used_again_without_a_grant(
     machine, reg = small(fed, assignment_window=WINDOW), fed.registry
     wid = fed.workflow.run(tasks[0]).workflow_id
     wf = reg.workflow(wid)
-    pass_to(fed, max(wf.ended_at + RETENTION, wf.body["register_by"], wf.scheduled_until))
+    pass_to(fed, max(wf.ended_at + RETENTION, wf.body["register_by"]))
     assert wid in machine.archive
     cp = _grantless(fed, wid, tasks[0])
     assert cp["checkpoint_id"] in machine.archive[wid]["checkpoints"]  # the same id as an archived one

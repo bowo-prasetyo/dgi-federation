@@ -15,12 +15,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
+from test_calibration import supplier
 from test_replay_protection import replayed_after
 
 from dgi import calibration
 from dgi.config import build_federation, load_config
 from dgi.consensus import ConsensusParams, Genesis
-from dgi.keys import KeyPair
 from dgi.registry import (
     CODE_REJECTED,
     LocalRegistry,
@@ -55,8 +55,9 @@ def seed_of(fed) -> str:
 
 
 def due(wf) -> int:
-    """The first block at whose end a finished workflow with nothing holding it retires."""
-    return max(wf.ended_at + RETENTION, wf.body["register_by"], wf.scheduled_until)
+    """The first block at whose end a finished workflow with nothing holding it retires. No deadline
+    the schedule still names holds it (Amendment 16, §33.3 item 5)."""
+    return max(wf.ended_at + RETENTION, wf.body["register_by"])
 
 
 def pass_to(fed, height: int) -> None:
@@ -126,9 +127,9 @@ def test_a_finished_workflow_retires_exactly_when_it_may_with_its_checkpoints_an
 
 def test_a_workflow_waits_for_its_registration_to_expire(mock_config, tasks):
     fed = build_federation(mock_config, tasks[:1])
-    machine = small(fed, registration_window=80)  # register_by past the retention and the schedule
+    machine = small(fed, registration_window=80)  # register_by past the retention
     wf = fed.registry.workflow(fed.workflow.run(tasks[0]).workflow_id)
-    assert wf.body["register_by"] > max(wf.ended_at + RETENTION, wf.scheduled_until)
+    assert wf.body["register_by"] > wf.ended_at + RETENTION
     pass_to(fed, wf.body["register_by"] - 1)
     assert wf.workflow_id in machine.state.workflows
     assert machine.retirement_hold(wf, fed.registry.height) == "its registration has not expired"
@@ -180,7 +181,7 @@ def test_a_block_retires_at_most_the_cap(mock_config, tasks):
 
 
 def _commit(fed, tasks, set_id="cal-1"):
-    reg, key = fed.registry, KeyPair.generate()
+    reg, key = fed.registry, supplier(fed)
     secret = calibration.seal(tasks, set_id=set_id, supplier_id="supplier-1", sealed=True)
     reg.commit_calibration(calibration.build_commit(
         reg.network_id, set_id=set_id, supplier_id="supplier-1", key=key, salt=secret["salt"],
@@ -209,7 +210,8 @@ def test_an_unrevealed_calibration_set_holds_later_workflows_until_its_reveal_wi
     assert wf.height > cset["commit_height"]
     pass_to(fed, max(due(wf), cset["reveal_deadline"] - 1))
     assert wf.workflow_id in machine.state.workflows  # held: the set may name its task
-    assert machine.retirement_hold(wf, reg.height) == "an unrevealed calibration set may hold its task"
+    assert machine.retirement_hold(wf, reg.height) == (
+        "an unrevealed calibration set of its requester's operator may hold its task")
     pass_to(fed, cset["reveal_deadline"])
     assert cset["missed"] and "cal-1" not in machine.state.calibration_open
     with pytest.raises(RegistryError, match="missed its reveal deadline"):
