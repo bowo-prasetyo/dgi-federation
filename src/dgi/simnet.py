@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -84,6 +85,7 @@ from .orderer import (
     submit_to,
 )
 from .registry import Result
+from .snapshot import encode_metadata
 
 Propose = Callable[["SimValidator", int, int, list[str]], list[str]]
 Extend = Callable[["SimValidator", str, bytes], bytes]
@@ -417,6 +419,30 @@ class SimulatedNetwork:
             raise RuntimeError("a restart from disk needs the network's directory")
         self.validators[i] = self._open(i)
         return self.validators[i]
+
+    def state_sync(self, i: int, source: int) -> SimValidator:
+        """Replace validator ``i`` by a node restored from a snapshot of validator ``source``'s
+        committed state (Amendment 18, §35.3). Its stores are emptied; its application restores the
+        snapshot through ``offer_snapshot`` and ``apply_snapshot_chunk``, checked against the app
+        hash ``source`` committed, as a light client would give it; its engine store starts at the
+        same height, as CometBFT's does after state sync. It holds no extended commit of that
+        height, so it cannot propose the next one."""
+        src = self.validators[source].app
+        meta, chunks = src.take_snapshot()  # type: ignore[misc]
+        height, app_hash = src.info()
+        if self.directory is not None:
+            shutil.rmtree(self.directory / f"validator-{i}", ignore_errors=True)
+        v = self._open(i)
+        refused = v.app.offer_snapshot(encode_metadata(meta), height, app_hash)
+        if refused is not None:
+            raise RecoveryError(f"the snapshot was refused: {refused}")
+        for index, chunk in enumerate(chunks):
+            status, _, _ = v.app.apply_snapshot_chunk(index, chunk, f"validator-{source}")
+            if status != "accept":
+                raise RecoveryError(f"chunk {index} was refused")
+        v.engine.set_base(encode_metadata(meta), [])
+        self.validators[i] = v
+        return v
 
     @property
     def running(self) -> list[SimValidator]:

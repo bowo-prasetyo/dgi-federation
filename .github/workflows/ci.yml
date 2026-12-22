@@ -107,7 +107,7 @@ jobs:
           python -m pytest tests/test_cometbft.py tests/test_cometbft_workflow.py tests/test_round_attack.py \
             tests/test_cometbft_recovery.py tests/test_restart_genesis.py \
             tests/test_extension_vectors.py tests/test_block_interval.py tests/test_submit_fanout.py \
-            tests/test_cometbft_validators.py -v -s \
+            tests/test_cometbft_validators.py tests/test_cometbft_state_sync.py -v -s \
             --basetemp=.cmt-tmp
       - name: The mock runs on four validators equal the single-validator orderer's (ADR 0007 §19)
         run: |

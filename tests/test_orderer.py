@@ -34,6 +34,7 @@ from dgi.registry import (
     CODE_APPLIED,
     CODE_DUPLICATE,
     CODE_REJECTED,
+    GENESIS_HASH,
     LocalRegistry,
     RegistryError,
     build_activation,
@@ -117,7 +118,7 @@ def test_four_copies_fed_the_same_blocks_reach_the_same_state_hash(run, txs, per
             assert app.process_proposal(block)
             results, app_hash = app.finalize_block(block)
             app.commit()
-            outcomes.append(([r.code for r in results], app_hash, StateHasher.full(app.machine)))
+            outcomes.append(([r.code for r in results], app_hash, StateHasher.full(app.machine, block.hash)))
         assert all(o == outcomes[0] for o in outcomes), f"copies differ at height {block.height}"
         assert outcomes[0][1] == outcomes[0][2]  # the incremental hash is the full hash
         codes += outcomes[0][0]
@@ -130,9 +131,9 @@ def test_four_copies_fed_the_same_blocks_reach_the_same_state_hash(run, txs, per
 def test_the_app_hash_covers_state_that_no_operation_shows(run):
     fed, _ = run
     app = _app(fed.registry.network_id)
-    before = StateHasher.full(app.machine)
+    before = StateHasher.full(app.machine, GENESIS_HASH)
     app.machine.state.records["liveness"] = {"node-x": {"missed_deadline": 1}}
-    assert StateHasher.full(app.machine) != before  # the chain head is unchanged; the app hash is not
+    assert StateHasher.full(app.machine, GENESIS_HASH) != before  # the chain head is unchanged; the app hash is not
 
 
 # -- §9 item 6: deadlines are kept by blocks alone ----------------------------------------------
@@ -206,7 +207,7 @@ def test_a_duplicate_in_a_block_is_rejected_not_an_error(run, txs):
 # -- §10.8 item 1: proposals change nothing ---------------------------------------------------
 
 def _snapshot(node):
-    return node.app.info(), StateHasher.full(node.app.machine), len(node.app.machine.entries)
+    return node.app.info(), StateHasher.full(node.app.machine, node.app.last_block_hash), len(node.app.machine.entries)
 
 
 def test_proposals_change_nothing(run, txs):

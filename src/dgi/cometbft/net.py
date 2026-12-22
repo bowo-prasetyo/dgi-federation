@@ -117,6 +117,9 @@ class LocalNet:
     # Nodes that are not validators at the genesis, after the n validators: started only when named
     # (Amendment 17, §34.5 item 8: one is admitted).
     extra: int = 0
+    # Each application offers a snapshot every this many heights (Amendment 18, §35.3 item 1); 0: none.
+    snapshot_interval: int = 0
+    snapshot_keep: int = 2
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
@@ -153,10 +156,11 @@ class LocalNet:
                              capture_output=True, text=True)
         return out.stdout.strip()
 
-    def _configure(self, node: Node, peers: str) -> None:
+    def _configure(self, node: Node, peers: str, extra: dict[tuple[str, str], str] | None = None) -> None:
         path = node.home / "config" / "config.toml"
         section, lines = "", []
-        settings = {
+        # ``extra``: change only these settings of a node already configured.
+        settings = extra if extra is not None else {
             ("", "proxy_app"): f'"tcp://127.0.0.1:{node.abci}"',
             ("rpc", "laddr"): f'"tcp://127.0.0.1:{node.rpc}"',
             ("p2p", "laddr"): f'"tcp://127.0.0.1:{node.p2p}"',
@@ -189,7 +193,8 @@ class LocalNet:
                 node.app = subprocess.Popen(
                     [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),
                      "--genesis", str(node.home / "config" / "genesis.json"), "--port", str(node.abci),
-                     "--config", str(node.home / "config" / "config.toml")],
+                     "--config", str(node.home / "config" / "config.toml"),
+                     "--snapshot-interval", str(self.snapshot_interval), "--snapshot-keep", str(self.snapshot_keep)],
                     stdout=out, stderr=subprocess.STDOUT, env=env)
             self._wait_port(node.abci, node.app)
             with (node.home / "node.out").open("ab") as out:
@@ -231,6 +236,21 @@ class LocalNet:
             if child.name != "priv_validator_state.json":
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
         shutil.rmtree(node.app_home, ignore_errors=True)
+
+    def state_sync(self, i: int, servers: tuple[int, int], trust_height: int) -> None:
+        """Node ``i`` joins by state sync (Amendment 18, §35.3 item 9): its light client trusts the
+        header at ``trust_height`` as ``servers[0]`` gives it, and checks later ones against both.
+        Before ``i`` first starts."""
+        trust_hash = self.rpc(servers[0], "commit", height=trust_height)["signed_header"]["commit"]["block_id"]["hash"]
+        self._configure(self.nodes[i], "", extra={
+            ("statesync", "enable"): "true",
+            ("statesync", "rpc_servers"): '"' + ",".join(f"127.0.0.1:{self.nodes[s].rpc}" for s in servers) + '"',
+            ("statesync", "trust_height"): str(trust_height),
+            ("statesync", "trust_hash"): f'"{trust_hash}"',
+            ("statesync", "trust_period"): '"168h0m0s"',
+            ("statesync", "discovery_time"): '"5s"',
+            ("statesync", "chunk_request_timeout"): '"10s"',
+        })
 
     def twin(self, i: int, of: int) -> None:
         """Node ``i`` signs with validator ``of``'s key, as a second copy of it would: a double

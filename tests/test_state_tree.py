@@ -17,6 +17,8 @@ from test_settlement import cap, flows, number_task, reveal_in_one_block, silent
 
 from dgi.config import load_config
 from dgi.orderer import StateHasher
+
+BH = "sha256:" + "0" * 64  # a block hash; the app hash seals it (Amendment 18)
 from dgi.registry import COLLECTIONS, NodeRecord, RegistryState, WorkflowState
 from dgi.statetree import (
     BUCKETS,
@@ -105,7 +107,7 @@ def test_the_incremental_root_equals_the_full_root_after_random_changes():
     s = populated()
     m = machine_of(s)
     hasher = StateHasher()
-    assert hasher.app_hash(m) == StateHasher.full(m)
+    assert hasher.app_hash(m, BH) == StateHasher.full(m, BH)
     for batch in range(50):
         for _ in range(20):
             r, k = rng.randrange(12), f"k{rng.randrange(40)}"
@@ -137,7 +139,7 @@ def test_the_incremental_root_equals_the_full_root_after_random_changes():
             else:
                 s.missed_syntheses[k] = s.missed_syntheses.get(k, 0) + 1
         s.height += 1
-        assert hasher.app_hash(m) == StateHasher.full(m), f"batch {batch}"
+        assert hasher.app_hash(m, BH) == StateHasher.full(m, BH), f"batch {batch}"
         assert not s.changes
 
 
@@ -155,11 +157,11 @@ def test_a_collection_replaced_whole_is_tracked():
     s = populated()
     m = machine_of(s)
     hasher = StateHasher()
-    hasher.app_hash(m)
+    hasher.app_hash(m, BH)
     s.open_grants = {"g-9": "wf-9"}
     s.suppliers = {"sup-9": "k9"}
     assert isinstance(s.open_grants, TrackedDict) and isinstance(s.suppliers, TrackedDict)
-    assert hasher.app_hash(m) == StateHasher.full(m)
+    assert hasher.app_hash(m, BH) == StateHasher.full(m, BH)
 
 
 def entry_changes():
@@ -192,11 +194,11 @@ def test_changing_any_one_entry_changes_the_root(kind):
     s = populated()
     m = machine_of(s)
     hasher = StateHasher()
-    before = hasher.app_hash(m)
+    before = hasher.app_hash(m, BH)
     entry_changes()[kind](s)
-    after = hasher.app_hash(m)
+    after = hasher.app_hash(m, BH)
     assert after != before
-    assert after == StateHasher.full(m)
+    assert after == StateHasher.full(m, BH)
 
 
 def test_the_tree_is_the_same_function_of_the_entries_whatever_the_order():
@@ -204,12 +206,12 @@ def test_the_tree_is_the_same_function_of_the_entries_whatever_the_order():
     for i in range(50):
         a.suppliers[f"x{i}"] = "k"
         b.suppliers[f"x{49 - i}"] = "k"
-    assert StateHasher.full(machine_of(a)) == StateHasher.full(machine_of(b))
+    assert StateHasher.full(machine_of(a), BH) == StateHasher.full(machine_of(b), BH)
     # Paths keep collections apart: the same key in two maps is two leaves.
     c, d = RegistryState(), RegistryState()
     c.suppliers["x"] = "k"
     d.requesters["x"] = "k"
-    assert StateHasher.full(machine_of(c)) != StateHasher.full(machine_of(d))
+    assert StateHasher.full(machine_of(c), BH) != StateHasher.full(machine_of(d), BH)
     assert full_root([]) == full_root(iter(()))
 
 
@@ -265,7 +267,7 @@ def block_ms(m: SimpleNamespace, hasher: StateHasher, j: int) -> float:
         s.enqueue(f"wf-{j}-{s.settlement_tail}")
         s.signer_sequences[f"signer-{j}-{s.settlement_tail}"] = j
     start = time.perf_counter()
-    hasher.app_hash(m)
+    hasher.app_hash(m, BH)
     return (time.perf_counter() - start) * 1000
 
 
@@ -279,11 +281,11 @@ def test_a_block_costs_about_the_same_at_ten_thousand_and_a_million_entries():
     for n in (10_000, 1_000_000):
         m = machine_of(sized_state(n))
         hasher = StateHasher()
-        hasher.app_hash(m)
+        hasher.app_hash(m, BH)
         times = [block_ms(m, hasher, j) for j in range(15)]
         medians[n] = statistics.median(times)
         if n == 10_000:
-            assert hasher.app_hash(m) == StateHasher.full(m)
+            assert hasher.app_hash(m, BH) == StateHasher.full(m, BH)
     small, large = medians[10_000], medians[1_000_000]
     assert large < 4 * small + 5, f"{large:.1f} ms at 1M entries against {small:.1f} ms at 10k"
     assert large < 100, f"{large:.1f} ms at 1M entries: more than a tenth of the block interval"
