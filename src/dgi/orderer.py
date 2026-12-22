@@ -60,9 +60,11 @@ from .consensus import (
     MAX_BLOCK_BYTES,
     Genesis,
     ReportsError,
+    ValidatorSet,
     candidates,
     decode_extension,
     encode_extension,
+    genesis_validators,
     is_certificate,
     verify_certificate,
     verify_reports,
@@ -168,6 +170,11 @@ class Block:
     # ADR 0007 §17.2 item 2). Extensions name it and the next block's reports are checked against
     # it, so it stands in for the hash of the header below. None in process (§10.7, simnet).
     engine_hash: str | None = None
+    # From consensus, for the validator set (Amendment 17, §34.3 item 8): the addresses with evidence
+    # of double signing in the block, and those whose precommits are in the last commit (None: not
+    # known). Stored with the block, so a replay applies them again.
+    misbehaviour: tuple[str, ...] = ()
+    signers: tuple[str, ...] | None = None
 
     @property
     def header(self) -> dict[str, Any]:
@@ -185,13 +192,19 @@ class Block:
              "txs": list(self.txs), "block_hash": self.hash}
         if self.engine_hash is not None:
             d["engine_hash"] = self.engine_hash
+        if self.misbehaviour:
+            d["misbehaviour"] = list(self.misbehaviour)
+        if self.signers is not None:
+            d["signers"] = list(self.signers)
         return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Block:
         block = cls(chain_id=d["chain_id"], height=d["height"], last_block_hash=d["last_block_hash"],
                     last_app_hash=d["last_app_hash"], last_commit_round=d["last_commit_round"],
-                    txs=tuple(d["txs"]), engine_hash=d.get("engine_hash"))
+                    txs=tuple(d["txs"]), engine_hash=d.get("engine_hash"),
+                    misbehaviour=tuple(d.get("misbehaviour", ())),
+                    signers=None if d.get("signers") is None else tuple(d["signers"]))
         if d.get("block_hash", block.hash) != block.hash:
             raise RecoveryError(f"stored block {block.height} does not match its hash")
         return block
@@ -351,7 +364,8 @@ class Application:
         if self.genesis.chain_id != network_id:
             raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
         self.params = self.genesis.params
-        self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators)
+        self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators,
+                                    genesis_validators(self.genesis))
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -452,6 +466,19 @@ class Application:
             return False
         return named == block_hash
 
+    def validator_updates(self) -> list[tuple[bytes, int]]:
+        """The validator updates of the block just finalized, for consensus: each (key, new power),
+        in effect two heights later (Amendment 17, §34.3 item 7)."""
+        with self.lock:
+            return list(self.machine.validator_updates)
+
+    def validator_set(self, height: int) -> ValidatorSet:
+        """The validators at ``height`` (Amendment 17): from the state when the genesis names their
+        operators, else the genesis's, fixed."""
+        if self.machine.state.validators:
+            return self.machine.validator_set(height)
+        return ValidatorSet(self.genesis.validators)
+
     def forced(self, payload: Any, height: int, commit_round: int) -> list[tuple[int, bytes, str]]:
         """The operations the reports force into the block at ``height``, in their order (§10.6.3
         items 3 and 12): (deadline, role key, op_id). Raises ``ReportsError`` if the reports fail
@@ -460,15 +487,17 @@ class Application:
         if rec is not None:
             # The first block after a recovery forces from the certificate, never from nothing
             # (Amendment 5, §16.2 item 5), checked against the configuration it was signed for.
+            vset = self.validator_set(rec.height)  # the set at the stop point (Amendment 17, §34.3 item 7)
             votes = verify_certificate(self.genesis.restart(rec.number), payload, block_hash=self.last_block_hash,
-                                       app_hash=self.info()[1])
+                                       app_hash=self.info()[1], validators=vset)
         elif is_certificate(payload):
             raise ReportsError("a recovery certificate is carried only by the first block after its recovery")
         else:
+            vset = self.validator_set(height - 1)  # the set that signed them (Amendment 17, §34.3 item 7)
             votes = verify_reports(self.genesis, payload, height=height - 1, commit_round=commit_round,
-                                   block_hash=self.last_block_hash)
+                                   block_hash=self.last_block_hash, validators=vset)
         roles = self.machine.roles_with_deadline(height)
-        chosen = candidates(votes, self.genesis.total_power)
+        chosen = candidates(votes, vset.total_power)
         return sorted((roles[key], key, op_id) for key, op_id in chosen.items() if key in roles)
 
     def forcing_error(self, block: Block, ops: list[dict[str, Any]]) -> str | None:
@@ -576,7 +605,8 @@ class Application:
             if self._pending is not None:
                 raise RuntimeError("FinalizeBlock twice without Commit")
             ctx = BlockContext(height=block.height, network_id=self.network_id, block_hash=block.hash,
-                               last_commit_round=block.last_commit_round)
+                               last_commit_round=block.last_commit_round, misbehaviour=block.misbehaviour,
+                               signers=block.signers)
             first_entry = len(self.machine.entries)
 
             def run() -> tuple[list[Result], str]:

@@ -1084,3 +1084,74 @@ def test_a_censoring_proposer_cannot_make_a_node_miss_its_answer_deadline(cfg, t
         answers = v.app.machine.state.workflows[wid].checks
         assert "hypothesis" in answers["answers"] and "hypothesis" not in answers["missed"]
     assert len({v.app.info()[1] for v in s.net.validators}) == 1
+
+
+# -- Amendment 17, §34.5 check 6: forcing and recovery across a change of the set ---------------------
+
+def test_reports_are_checked_against_the_set_that_signed_them_across_an_exit(cfg, tasks):
+    from dgi.consensus import ReportsError, verify_reports
+    from dgi.registry import CODE_APPLIED
+    from dgi.validators import build_exit
+
+    s = Scenario(cfg, tasks, operators=True)
+    net = s.net
+    leaving = 3
+    key = net.validators[leaving].app.machine.state.validators
+    vkey = net.consensus_key(leaving).public
+    exit_tx = encode_operation(s.net_id, "exitValidator", build_exit(
+        s.net_id, operator_id=net.validator_operator(leaving), operator_key=net.operator_key(leaving),
+        validator_key=vkey, last_change=key[vkey]["last_change"]))
+    assert all(r.applied for r in net.submit(exit_tx))
+    exited = net.step()
+    h = exited.height
+    assert applied_at(net, exit_tx) == (h, CODE_APPLIED)
+    assert net.power_at(net.validators[leaving], h + 1) == 1 and net.power_at(net.validators[leaving], h + 2) == 0
+    cp = s.checkpoint(s.wids[0], "hypothesis")
+    assert all(r.applied for r in net.submit(cp))
+    net.validators[BYZ].propose = without(cp)
+    net.proposer_for = lambda height, round_: (BYZ + round_) % net.n
+    signed = net.step()  # h + 1: signed by the set with the leaving validator; its proposer leaves cp out
+    assert signed.height == h + 1 and applied_at(net, cp) is None
+    forced = net.step()  # h + 2: the leaving validator has no power, and its report still counts
+    assert forced.height == h + 2
+    assert operations(forced)[:2] == [INCLUSION_REPORTS, "recordCheckpoint"] and forced.txs[1] == cp
+    assert net.results(forced)[0][0] == CODE_APPLIED
+    reports = reports_of(forced)
+    leaving_address = net.validators[leaving].address
+    assert leaving_address in {v["validator"] for v in reports["votes"]}
+    app = net.validators[1].app
+    with pytest.raises(ReportsError, match="not in the validator set"):  # the set at h + 2 did not sign them
+        verify_reports(app.genesis, reports, height=h + 1, commit_round=reports["round"],
+                       block_hash=signed.hash, validators=app.validator_set(h + 2))
+    net.validators[BYZ].propose = None
+    net.proposer_for = lambda height, round_: (height + round_) % 3  # the three left take turns
+    net.run(3)
+    assert len({v.app.info()[1] for v in net.validators}) == 1
+
+
+def test_a_recovery_certificate_is_checked_against_the_set_at_its_stop_point():
+    from dgi.consensus import (
+        Recovery,
+        ReportsError,
+        ValidatorSet,
+        certificate,
+        make_recovery_vote,
+        verify_certificate,
+    )
+
+    keys = [private_key(f"stop-point/{i}".encode()) for i in range(4)]
+    g = Genesis("c", tuple(Validator(public_bytes(k), p) for k, p in zip(keys, [3, 1, 1, 1])),
+                ConsensusParams(vote_extensions=True))
+    stop = {"number": 1, "height": 9, "block_hash": "sha256:" + "11" * 32, "app_hash": "sha256:" + "22" * 32}
+    restart = replace(g, recoveries=(Recovery(**stop),))
+    cert = certificate(restart, [make_recovery_vote(keys[i], restart, encode_extension(stop["block_hash"], []))
+                                 for i in (1, 2, 3)])
+    with pytest.raises(ReportsError, match="not more than two thirds"):  # 3 of 6 under the genesis's set
+        verify_certificate(restart, cert)
+    # At the stop point validator 0 had exited: 3 of 3.
+    at_stop = ValidatorSet(tuple(Validator(public_bytes(k), 1) for k in keys[1:]))
+    assert len(verify_certificate(restart, cert, validators=at_stop)) == 3
+    with_exited = certificate(restart, [make_recovery_vote(keys[i], restart, encode_extension(stop["block_hash"], []))
+                                        for i in (0, 1, 2, 3)])
+    with pytest.raises(ReportsError, match="not in the validator set"):
+        verify_certificate(restart, with_exited, validators=at_stop)

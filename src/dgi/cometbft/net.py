@@ -35,6 +35,7 @@ from typing import Any
 
 from .. import environment
 from ..consensus import ConsensusParams
+from ..keys import KeyPair
 
 BINARY_ENV = "DGI_COMETBFT_BIN"
 CMT_BLOCK_OVERHEAD = 1024 * 1024  # room in CometBFT's block for the header, the last commit and evidence
@@ -113,15 +114,19 @@ class LocalNet:
     node_env: dict[int, dict[str, str]] = field(default_factory=dict)
     # Environment variables for a validator's application process, over PYTHONHASHSEED=0 (a test).
     app_env: dict[int, dict[str, str]] = field(default_factory=dict)
+    # Nodes that are not validators at the genesis, after the n validators: started only when named
+    # (Amendment 17, §34.5 item 8: one is admitted).
+    extra: int = 0
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
         if self.directory.exists():
             shutil.rmtree(self.directory)
-        subprocess.run([self.binary, "testnet", "--v", str(self.n), "--o", str(self.directory),
-                        "--populate-persistent-peers=false"], check=True, capture_output=True)
-        ports = _free_ports(3 * self.n)
-        self.nodes = [Node(i, self.directory / f"node{i}", *ports[3 * i:3 * i + 3]) for i in range(self.n)]
+        subprocess.run([self.binary, "testnet", "--v", str(self.n), "--n", str(self.extra), "--o",
+                        str(self.directory), "--populate-persistent-peers=false"], check=True, capture_output=True)
+        total = self.n + self.extra
+        ports = _free_ports(3 * total)
+        self.nodes = [Node(i, self.directory / f"node{i}", *ports[3 * i:3 * i + 3]) for i in range(total)]
         genesis = json.loads((self.nodes[0].home / "config" / "genesis.json").read_text())
         genesis["chain_id"] = self.chain_id
         genesis["consensus_params"]["abci"]["vote_extensions_enable_height"] = "1" if self.params.vote_extensions \
@@ -133,6 +138,10 @@ class LocalNet:
                 {"operator_id": o, "public_key": k} for o, k in self.checker_operators]
         for v, power in zip(genesis["validators"], self.powers or [1] * self.n):
             v["power"] = str(power)
+        # Each validator on an operator of its own (Amendment 17, §34.3 item 1; §34.5 item 10).
+        genesis["app_state"]["dgi"]["validator_operators"] = [
+            {"public_key": base64.b64decode(v["pub_key"]["value"]).hex(), "operator_id": self.validator_operator(i),
+             "operator_public_key": self.operator_key(i).public} for i, v in enumerate(genesis["validators"])]
         peers = ",".join(f"{self._node_id(node)}@127.0.0.1:{node.p2p}" for node in self.nodes)
         for node in self.nodes:
             (node.home / "config" / "genesis.json").write_text(json.dumps(genesis, indent=2))
@@ -201,7 +210,7 @@ class LocalNet:
 
     def stop(self, *indices: int, hard: bool = True) -> None:
         """Stop validators: SIGKILL, as a crash would, unless ``hard`` is False."""
-        for i in indices or range(self.n):
+        for i in indices or range(len(self.nodes)):
             node = self.nodes[i]
             for proc in (node.cmt, node.app):
                 if proc is not None and proc.poll() is None:
@@ -222,6 +231,21 @@ class LocalNet:
             if child.name != "priv_validator_state.json":
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
         shutil.rmtree(node.app_home, ignore_errors=True)
+
+    def twin(self, i: int, of: int) -> None:
+        """Node ``i`` signs with validator ``of``'s key, as a second copy of it would: a double
+        signer, once both propose at one height (ADR 0007 §34.5 item 7). Before ``i`` first starts."""
+        shutil.copy(self.nodes[of].home / "config" / "priv_validator_key.json",
+                    self.nodes[i].home / "config" / "priv_validator_key.json")
+
+    def validators(self, i: int, height: int) -> list[str]:
+        """The addresses of CometBFT's validator set at ``height``, as node ``i`` has it."""
+        return sorted(v["address"] for v in self.rpc(i, "validators", height=height, per_page=100)["validators"])
+
+    def report(self, i: int = 0) -> dict[str, Any]:
+        """The application's validator report (``/validators``) on node ``i``."""
+        value = self.rpc(i, "abci_query", path="/validators")["response"]["value"]
+        return json.loads(base64.b64decode(value))
 
     def lose_engine(self, i: int) -> None:
         """Delete a stopped validator's CometBFT store (blocks, state, WAL: the extended commit of
@@ -292,12 +316,12 @@ class LocalNet:
 
     def wait_ready(self, *indices: int, timeout: float = 60) -> None:
         """Until each validator named (every running one by default) answers and has caught up."""
-        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+        for i in indices or [k for k in range(len(self.nodes)) if self.nodes[k].running]:
             self.wait(lambda i=i: not self.rpc(i, "status")["sync_info"]["catching_up"], timeout,
                       f"validator {i} to catch up")
 
     def wait_height(self, height: int, *indices: int, timeout: float = 60) -> None:
-        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+        for i in indices or [k for k in range(len(self.nodes)) if self.nodes[k].running]:
             self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
 
     def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
@@ -326,7 +350,7 @@ class LocalNet:
         answer delays the rest. Clients use :class:`dgi.cometbft.orderer.NetworkOrderer`, which
         sends to all at once."""
         codes, errors = [], []
-        for i in indices or [k for k in range(self.n) if self.nodes[k].running]:
+        for i in indices or [k for k in range(len(self.nodes)) if self.nodes[k].running]:
             answer = self.broadcast(tx, i)
             if isinstance(answer, str):
                 errors.append(answer)
@@ -340,9 +364,17 @@ class LocalNet:
         """The block at ``height``: its hash, proposer, last commit round and operations."""
         b = self.rpc(i, "block", height=height)
         txs = [base64.b64decode(tx).decode("utf-8") for tx in b["block"]["data"]["txs"] or []]
+        last_commit = b["block"]["last_commit"]
+        # The last commit's signers and the double-sign evidence, as FinalizeBlock gives them to the
+        # application (Amendment 17): from the block itself, so every reader gets the same.
+        signers = sorted(s["validator_address"].upper() for s in last_commit.get("signatures") or []
+                         if int(s["block_id_flag"]) == 2)
+        evidence = sorted({e["value"]["vote_a"]["validator_address"].upper()
+                           for e in (b["block"].get("evidence") or {}).get("evidence") or []
+                           if e.get("type") == "tendermint/DuplicateVoteEvidence"})
         return {"hash": b["block_id"]["hash"], "proposer": b["block"]["header"]["proposer_address"],
-                "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": b["block"]["last_commit"]["round"],
-                "txs": txs}
+                "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": last_commit["round"],
+                "txs": txs, "signers": signers if last_commit.get("signatures") else None, "misbehaviour": evidence}
 
     def results(self, height: int, i: int = 0) -> list[int]:
         r = self.rpc(i, "block_results", height=height)
@@ -358,6 +390,18 @@ class LocalNet:
         reports its height, before the application commits it, so this can be one below
         ``height``: until it is not, the validator's CheckTx runs on the state before that block."""
         return int(self.state(i)["height"])
+
+    def validator_operator(self, i: int) -> str:
+        """The operator of node ``i``'s validator (Amendment 17): its own, in this harness."""
+        return f"validator-operator-{i}"
+
+    def operator_key(self, i: int) -> KeyPair:
+        return KeyPair.from_seed(hashlib.sha256(f"{self.chain_id}/{self.validator_operator(i)}".encode()).digest())
+
+    def consensus_key(self, i: int) -> KeyPair:
+        """Node ``i``'s consensus key, as a registry key pair (for proofs of possession and approvals)."""
+        key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())
+        return KeyPair.from_seed(base64.b64decode(key["priv_key"]["value"])[:32])
 
     def validator_address(self, i: int) -> str:
         key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())

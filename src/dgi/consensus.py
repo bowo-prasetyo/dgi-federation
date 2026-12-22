@@ -111,6 +111,12 @@ class ConsensusParams:
     # An operator has at most this many calibration sets committed and neither revealed nor missed
     # (Amendment 16, §33.3 item 4):
     max_open_calibration_sets: int = 1
+    # The validator set (Amendment 17, §34.3 items 4, 5 and 10): no operator, nor declared group, holds
+    # more than this many thousandths of the power after a change; at least this many operators hold
+    # power; a proposal to change the set expires this many heights after it is made, at most.
+    max_operator_power_permille: int = 250
+    min_validator_operators: int = 4
+    validator_proposal_window: int = 10000
 
     @property
     def max_extension_bytes(self) -> int:
@@ -129,6 +135,25 @@ class Validator:
         return hashlib.sha256(self.public_key).digest()[:20].hex().upper()
 
 
+def consensus_key_text(public_key: bytes) -> str:
+    """A raw Ed25519 consensus key in the registry's key encoding (``ed25519:`` and base64url), so a
+    consensus key verifies registry signatures as any other key does (Amendment 17)."""
+    from .keys import encode_public_key
+
+    return encode_public_key(Ed25519PublicKey.from_public_bytes(public_key))
+
+
+def consensus_key_bytes(text: str) -> bytes:
+    """The raw Ed25519 key of a registry key string."""
+    from .keys import decode_public_key
+
+    return public_bytes_of(decode_public_key(text))
+
+
+def public_bytes_of(key: Ed25519PublicKey) -> bytes:
+    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
 def reports_bound(params: ConsensusParams, validators: int) -> int:
     """The most an ``inclusionReports`` operation can take in a block."""
     vote = 4 * -(-params.max_extension_bytes // 3) + VOTE_OVERHEAD_BYTES  # base64
@@ -141,7 +166,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
     for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block",
                  "registration_window", "workflow_retention", "max_retirements_per_block",
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
-                 "max_open_calibration_sets"):
+                 "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
+                 "validator_proposal_window"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
@@ -149,6 +175,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
         raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:
         raise GenesisError("block_interval_ms must be a non-negative integer (ADR 0007 §18)")
+    if 3 * params.max_operator_power_permille >= 1000:
+        raise GenesisError("max_operator_power_permille must be below a third (ADR 0007 §34.3 item 10)")
     if params.e_max > E_MAX_LIMIT:
         raise GenesisError(f"E_max {params.e_max} is above {E_MAX_LIMIT} bytes, which a precommit cannot carry "
                            "(ADR 0007 §12.2 item 2)")
@@ -201,6 +229,51 @@ def check_checker_operators(listed: tuple[tuple[str, str], ...]) -> None:
         raise GenesisError("a list of checker operators names at least two (ADR 0007 §7.4 item 2)")
 
 
+def check_validator_operators(validators: tuple[Validator, ...],
+                              listed: tuple[tuple[str, str, str], ...]) -> None:
+    """Amendment 17, §34.3 item 1: every validator of the genesis is named once with its operator,
+    and an operator has one key."""
+    if not listed:
+        return  # no operators named: the genesis's set is fixed (Amendment 17, §34.9)
+    if any(not (isinstance(k, str) and isinstance(o, str) and o and isinstance(ok, str) and ok)
+           for k, o, ok in listed):
+        raise GenesisError("a validator's operator is (validator key as hex, operator_id, operator public key)")
+    named = [k for k, _, _ in listed]
+    if len(set(named)) != len(named):
+        raise GenesisError("a validator is named twice in validator_operators")
+    if sorted(named) != sorted(v.public_key.hex() for v in validators):
+        raise GenesisError("validator_operators must name every validator of the genesis, and no other "
+                           "(ADR 0007 §34.3 item 1)")
+    keys: dict[str, str] = {}
+    for _, o, ok in listed:
+        if keys.setdefault(o, ok) != ok:
+            raise GenesisError(f"operator {o} is given two keys in validator_operators")
+
+
+def genesis_validators(genesis: Genesis) -> tuple[tuple[bytes, int, str, str], ...]:
+    """The genesis's validators with their operators, for the state (Amendment 17): (key, power,
+    operator_id, operator key). Empty when the genesis names no operators."""
+    ops = {k: (o, ok) for k, o, ok in genesis.validator_operators}
+    if not ops:
+        return ()
+    return tuple((v.public_key, v.power, *ops[v.public_key.hex()]) for v in genesis.validators)
+
+
+@dataclass(frozen=True)
+class ValidatorSet:
+    """The validators that signed at one height, as the votes of that height are checked against
+    (Amendment 17, §34.3 item 7). By default, a genesis's."""
+
+    validators: tuple[Validator, ...]
+
+    @property
+    def total_power(self) -> int:
+        return sum(v.power for v in self.validators)
+
+    def validator(self, address: str) -> Validator | None:
+        return next((v for v in self.validators if v.address == address), None)
+
+
 @dataclass(frozen=True)
 class Genesis:
     chain_id: str
@@ -210,6 +283,9 @@ class Genesis:
     # The operators whose checkers may attest, each (operator_id, public key) (Amendment 10). Empty:
     # any operator may register checkers (Amendment 8, the open mode).
     checker_operators: tuple[tuple[str, str], ...] = ()
+    # Each validator's operator (Amendment 17, §34.3 item 1): (the validator's public key as hex, the
+    # operator_id, the operator's public key). Every validator is named once, when there are any.
+    validator_operators: tuple[tuple[str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.params.vote_extensions and not self.validators:
@@ -227,6 +303,7 @@ class Genesis:
             raise GenesisError("voting power must be a positive integer")
         check_params(self.params, len(self.validators))
         check_checker_operators(self.checker_operators)
+        check_validator_operators(self.validators, self.validator_operators)
 
     @property
     def total_power(self) -> int:
@@ -252,7 +329,11 @@ class Genesis:
                 "recoveries": [asdict(r) for r in self.recoveries],
                 # Named only when listed, so a genesis in the open mode keeps its hash (Amendment 10).
                 **({"checker_operators": [{"operator_id": o, "public_key": k} for o, k in self.checker_operators]}
-                   if self.checker_operators else {})}
+                   if self.checker_operators else {}),
+                # Named only when listed, as checker operators are.
+                **({"validator_operators": [{"public_key": k, "operator_id": o, "operator_public_key": ok}
+                                            for k, o, ok in self.validator_operators]}
+                   if self.validator_operators else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:
@@ -384,7 +465,7 @@ class VerifiedVote:
 
 
 def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round: int,
-                   block_hash: str) -> list[VerifiedVote]:
+                   block_hash: str, validators: ValidatorSet | None = None) -> list[VerifiedVote]:
     """§10.6.6 items 4 and 5 on an ``inclusionReports`` payload made at block ``height + 1``.
 
     ``height`` is h, ``commit_round`` the round of h's commit as the engine gives it, and
@@ -392,7 +473,9 @@ def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round:
     round is the commit round (4.1); its extension names block h (4.2, Amendment 3); its
     validator is in the set, once (4.3); its extension signature verifies over the sign bytes
     for h, the commit round and the chain id (4.5); its extension is well formed (4.6). The votes
-    must then carry more than two thirds of the voting power (5)."""
+    must then carry more than two thirds of the voting power (5). ``validators``: the set at
+    ``height``, which signed its votes (Amendment 17); by default, the genesis's."""
+    vset = validators or ValidatorSet(genesis.validators)
     if not isinstance(payload, dict) or set(payload) != {"height", "round", "votes"}:
         raise ReportsError("inclusion reports have exactly the fields height, round and votes")
     # Exactly int: a bool is an int in Python, and 1.0 == 1 (canonical JSON refuses floats in a
@@ -408,7 +491,7 @@ def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round:
     for vote in votes:
         if not isinstance(vote, dict) or set(vote) != {"validator", "extension", "signature"}:
             raise ReportsError("a vote has exactly the fields validator, extension and signature")
-        validator = genesis.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
+        validator = vset.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
         if validator is None:
             raise ReportsError(f"vote from {vote['validator']!r}, not in the validator set at {height}")
         if validator.address in seen:
@@ -425,8 +508,8 @@ def verify_reports(genesis: Genesis, payload: Any, *, height: int, commit_round:
             raise ReportsError(f"the extension signature of {validator.address} does not verify") from e
         verified.append(VerifiedVote(validator, tuple(entries)))
     power = sum(v.validator.power for v in verified)
-    if 3 * power <= 2 * genesis.total_power:
-        raise ReportsError(f"the votes carry {power} of {genesis.total_power} voting power: not more than two thirds")
+    if 3 * power <= 2 * vset.total_power:
+        raise ReportsError(f"the votes carry {power} of {vset.total_power} voting power: not more than two thirds")
     return verified
 
 
@@ -493,7 +576,7 @@ def is_certificate(payload: Any) -> bool:
 
 
 def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None = None,
-                       app_hash: str | None = None) -> list[VerifiedVote]:
+                       app_hash: str | None = None, validators: ValidatorSet | None = None) -> list[VerifiedVote]:
     """§16.2 items 2 to 5 on a recovery certificate, under the restart configuration ``genesis``.
 
     The certificate must name the configuration's recovery number, height H, block H and app
@@ -501,7 +584,9 @@ def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None
     ``block_hash`` and ``app_hash`` at H, which must be the same. Every vote must pass, as in
     §10.6.6: its validator is in the set, once; its extension is well formed and names block H;
     its signature verifies over :func:`recovery_sign_bytes`. The votes must carry more than two
-    thirds of the voting power."""
+    thirds of the voting power. ``validators``: the set at the stop point H (Amendment 17, §34.3
+    item 7); by default, the genesis's."""
+    vset = validators or ValidatorSet(genesis.validators)
     rec = genesis.recovery
     if rec is None:
         raise ReportsError("a recovery certificate is valid only under a restart configuration")
@@ -525,7 +610,7 @@ def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None
     for vote in votes:
         if not isinstance(vote, dict) or set(vote) != {"validator", "extension", "signature"}:
             raise ReportsError("a vote has exactly the fields validator, extension and signature")
-        validator = genesis.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
+        validator = vset.validator(vote["validator"]) if isinstance(vote["validator"], str) else None
         if validator is None:
             raise ReportsError(f"recovery vote from {vote['validator']!r}, not in the validator set")
         if validator.address in seen:
@@ -544,13 +629,14 @@ def verify_certificate(genesis: Genesis, payload: Any, *, block_hash: str | None
             raise ReportsError(f"the recovery vote of {validator.address} does not verify") from e
         verified.append(VerifiedVote(validator, tuple(entries)))
     power = sum(v.validator.power for v in verified)
-    if 3 * power <= 2 * genesis.total_power:
-        raise ReportsError(f"the recovery votes carry {power} of {genesis.total_power} voting power: not more than "
+    if 3 * power <= 2 * vset.total_power:
+        raise ReportsError(f"the recovery votes carry {power} of {vset.total_power} voting power: not more than "
                            "two thirds")
     return verified
 
 
-def verify_extended_commit(genesis: Genesis, commit: Any, *, height: int, block_hash: str) -> list[VerifiedVote]:
+def verify_extended_commit(genesis: Genesis, commit: Any, *, height: int, block_hash: str,
+                           validators: ValidatorSet | None = None) -> list[VerifiedVote]:
     """An extended commit of block ``height`` that someone produces when a recovery is called for
     (§16.2 item 7, step 0, Revision 1). It is checked as §10.6.6 checks reports, in the round it
     names: every vote names block ``height``, is from a validator in the set, once, and verifies,
@@ -558,7 +644,8 @@ def verify_extended_commit(genesis: Genesis, commit: Any, *, height: int, block_
     recovery: one said to exist does not."""
     if not isinstance(commit, dict):
         raise ReportsError("an extended commit has exactly the fields height, round and votes")
-    return verify_reports(genesis, commit, height=height, commit_round=commit.get("round"), block_hash=block_hash)
+    return verify_reports(genesis, commit, height=height, commit_round=commit.get("round"), block_hash=block_hash,
+                          validators=validators)
 
 
 def recovery_equivocations(first: tuple[Genesis, dict[str, Any]], second: tuple[Genesis, dict[str, Any]]) -> list[str]:
@@ -576,11 +663,40 @@ def recovery_equivocations(first: tuple[Genesis, dict[str, Any]], second: tuple[
 
 
 __all__ = [
-    "E_MAX", "G_MAX", "MAX_BLOCK_BYTES", "MAX_DEADLINE_OPERATION_BYTES", "ConsensusParams", "Genesis",
-    "GenesisError", "Recovery", "ReportsError", "Validator", "VerifiedVote", "candidates", "certificate",
-    "check_params", "decode_extension", "encode_extension", "genesis_hash", "hash_bytes", "is_certificate",
-    "make_recovery_vote", "make_vote", "private_key", "public_bytes", "recovery_equivocations",
-    "recovery_sign_bytes", "reports_bound", "role_key", "sign_extension", "verify_certificate", "verify_extended_commit",
+    "E_MAX",
+    "G_MAX",
+    "MAX_BLOCK_BYTES",
+    "MAX_DEADLINE_OPERATION_BYTES",
+    "ConsensusParams",
+    "Genesis",
+    "GenesisError",
+    "Recovery",
+    "ReportsError",
+    "Validator",
+    "ValidatorSet",
+    "VerifiedVote",
+    "candidates",
+    "certificate",
+    "check_params",
+    "check_validator_operators",
+    "consensus_key_text",
+    "decode_extension",
+    "encode_extension",
+    "genesis_hash",
+    "genesis_validators",
+    "hash_bytes",
+    "is_certificate",
+    "make_recovery_vote",
+    "make_vote",
+    "private_key",
+    "public_bytes",
+    "recovery_equivocations",
+    "recovery_sign_bytes",
+    "reports_bound",
+    "role_key",
+    "sign_extension",
+    "verify_certificate",
+    "verify_extended_commit",
     "verify_reports",
     "vote_extension_sign_bytes",
 ]

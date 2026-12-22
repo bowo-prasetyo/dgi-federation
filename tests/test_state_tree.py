@@ -81,6 +81,10 @@ def populated() -> RegistryState:
     s.enqueue_retirement("wf-1")
     s.supplier_operators["supplier-1"] = "op-1"  # Amendment 16
     s.calibration_open["op-1"] = {"set-1": 3}
+    s.validators["ed25519:v1"] = {"operator_id": "op-1", "status": "active", "powers": [[1, 10]],  # Amendment 17
+                                  "last_change": 0, "address": "AB", "missed": 0}
+    s.validator_proposals["vp-1"] = {"kind": "admit", "subject": "ed25519:v2", "approvals": []}
+    s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "region": "", "provider": "", "p2p_id": ""}
     return s
 
 
