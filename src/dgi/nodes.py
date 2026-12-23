@@ -1,0 +1,408 @@
+"""The node lifecycle (ADR 0007 Amendment 19, §36).
+
+A node is ``Registered``, ``Active`` or ``Exited`` in its record, and ``Suspended`` while it is
+Active and a suspension is in force (§36.3 items 1 and 4). Its operator may rotate its key, suspend
+it and lift that suspension, and make it exit, with one signed operation each. The validators may
+suspend it until a height, lift their suspension sooner, or revoke one of its role grants, by a
+proposal that validators with more than two thirds of the power approve (Amendment 17's approval,
+§34.3 item 4).
+
+A suspension by the validators ends by itself at its ``until``: a node's status is read against the
+height, so nothing is processed at the end of a block for it.
+
+:class:`NodeRules` is mixed into :class:`dgi.registry.StateMachine`, as
+:class:`dgi.validators.ValidatorRules` is: its methods read and write ``self.state`` and follow the
+state machine's rules (a handler validates and returns the change; nothing is changed by a refusal).
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Any
+
+from .keys import KeyPair, decode_public_key, verify
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .registry import NodeRecord, RegistryState, WorkflowState
+
+# Who imposed a suspension (§36.3 item 4).
+BY_OPERATOR, BY_VALIDATORS = "operator", "validators"
+AUTHORITIES = (BY_OPERATOR, BY_VALIDATORS)
+# Proposal kinds, in the validators' proposals (§36.3 item 2).
+SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT = "suspendNode", "reinstateNode", "revokeCapability"
+NODE_PROPOSALS = (SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT)
+# The withdrawal reasons a ledger signs once a node or a grant can no longer be used (§36.3 items 4 to 6).
+LEDGER_REASONS = ("suspended", "exited", "revoked")
+_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _error(message: str) -> Exception:
+    from .registry import RegistryError
+
+    return RegistryError(message)
+
+
+def _int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+# -- builders ---------------------------------------------------------------------------------------
+
+def _signed(network_id: str, purpose: str, body: dict[str, Any], operator_key: KeyPair,
+            new_key: KeyPair | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"body": body, "operator_signature": operator_key.sign(network_id, purpose, body)}
+    if new_key is not None:
+        out["new_key_signature"] = new_key.sign(network_id, f"{purpose}/proof-of-possession", body)
+    return out
+
+
+def build_rotate_key(network_id: str, *, node_id: str, operator_id: str, operator_key: KeyPair, new_key: KeyPair,
+                     version: int) -> dict[str, Any]:
+    """``rotateKey``: the node's operator replaces its key, with the new key's proof of possession."""
+    body = {"network_id": network_id, "node_id": node_id, "operator_id": operator_id, "new_key": new_key.public,
+            "version": version}
+    return _signed(network_id, "rotateKey", body, operator_key, new_key)
+
+
+def build_suspend(network_id: str, *, node_id: str, operator_id: str, operator_key: KeyPair, reason_hash: str,
+                  version: int, authority: str = BY_OPERATOR, until: int | None = None,
+                  valid_until: int | None = None) -> dict[str, Any]:
+    """``suspendNode``: by the node's operator (``version`` is the node's operator version), or proposed
+    by an active validator's operator (``version`` is the node's validators version) until ``until``."""
+    body = {"network_id": network_id, "node_id": node_id, "operator_id": operator_id, "authority": authority,
+            "reason_hash": reason_hash, "version": version, "until": until, "valid_until": valid_until}
+    return _signed(network_id, "suspendNode", body, operator_key)
+
+
+def build_reinstate(network_id: str, *, node_id: str, operator_id: str, operator_key: KeyPair, reason_hash: str,
+                    version: int, authority: str = BY_OPERATOR, valid_until: int | None = None) -> dict[str, Any]:
+    """``reinstateNode``: lifts the suspension its ``authority`` imposed."""
+    body = {"network_id": network_id, "node_id": node_id, "operator_id": operator_id, "authority": authority,
+            "reason_hash": reason_hash, "version": version, "valid_until": valid_until}
+    return _signed(network_id, "reinstateNode", body, operator_key)
+
+
+def build_revoke(network_id: str, *, operator_id: str, operator_key: KeyPair, workflow_id: str, grant_id: str,
+                 reason_hash: str, valid_until: int) -> dict[str, Any]:
+    """``revokeCapability``: proposed by an active validator's operator; revokes one role grant."""
+    body = {"network_id": network_id, "operator_id": operator_id, "workflow_id": workflow_id, "grant_id": grant_id,
+            "reason_hash": reason_hash, "valid_until": valid_until}
+    return _signed(network_id, "revokeCapability", body, operator_key)
+
+
+def build_exit_node(network_id: str, *, node_id: str, operator_id: str, operator_key: KeyPair,
+                    version: int) -> dict[str, Any]:
+    """``exitNode``: voluntary, signed by the node's operator only."""
+    body = {"network_id": network_id, "node_id": node_id, "operator_id": operator_id, "version": version}
+    return _signed(network_id, "exitNode", body, operator_key)
+
+
+# -- status -------------------------------------------------------------------------------------------
+
+def in_force(suspension: dict[str, Any], height: int) -> bool:
+    """A suspension by the operator holds until it is lifted; one by the validators, until its
+    ``until`` (§36.3 item 4)."""
+    return suspension["until"] is None or height < suspension["until"]
+
+
+def node_status(rec: NodeRecord, height: int) -> str:
+    """``Registered``, ``Active``, ``Suspended`` or ``Exited``, at ``height``."""
+    if rec.status == "Active" and any(in_force(s, height) for s in rec.suspensions.values()):
+        return "Suspended"
+    return rec.status
+
+
+class NodeRules:
+    """The node lifecycle operations (mixed into the state machine)."""
+
+    state: RegistryState
+    network_id: str
+    touched: dict[str, set]
+
+    # -- reading ----------------------------------------------------------------------------
+    def node_status(self, node_id: str, height: int | None = None) -> str | None:
+        rec = self.state.nodes.get(node_id)
+        if rec is None:
+            return None
+        return node_status(rec, self._exec_height() if height is None else height)  # type: ignore[attr-defined]
+
+    def inactive_nodes(self, node_ids: Any) -> frozenset[str]:
+        """Of ``node_ids``, those that are not Active at the executing height: no draw takes them
+        (§36.3 item 7)."""
+        h = self._exec_height()  # type: ignore[attr-defined]
+        return frozenset(n for n in node_ids
+                         if n not in self.state.nodes or node_status(self.state.nodes[n], h) != "Active")
+
+    # -- checks shared by the operations ----------------------------------------------------
+    def _node_body(self, payload: Any, keys: set[str], sigs: set[str], what: str) -> dict[str, Any]:
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, dict) or set(payload) != {"body"} | sigs or set(body) != keys:
+            raise _error(f"malformed {what}")
+        if body["network_id"] != self.network_id:
+            raise _error(f"{what} for a different network")
+        return body
+
+    def _operator_of_node(self, body: dict[str, Any], payload: dict[str, Any], purpose: str) -> NodeRecord:
+        """The node, if the body's operator runs it and signed."""
+        rec = self.state.nodes.get(body["node_id"]) if isinstance(body["node_id"], str) else None
+        if rec is None:
+            raise _error(f"unknown node {body['node_id']}")
+        if body["operator_id"] != rec.operator_id:
+            raise _error(f"node {rec.node_id} is operator {rec.operator_id}'s; only its operator signs this "
+                         "(ADR 0007 §36.3 item 2)")
+        if not verify(self.state.operators[rec.operator_id], self.network_id, purpose, body,
+                      payload["operator_signature"]):
+            raise _error("invalid operator signature")
+        return rec
+
+    def _validators_operator(self, body: dict[str, Any], payload: dict[str, Any], purpose: str) -> str:
+        """The proposer: an active validator's operator, who signed."""
+        if not self.state.validators:
+            raise _error("the genesis names no validator operators: there is no one to approve "
+                         "(ADR 0007 §34.3 item 1)")
+        op = body["operator_id"]
+        key = self.state.operators.get(op) if isinstance(op, str) else None
+        if key is None or not verify(key, self.network_id, purpose, body, payload["operator_signature"]):
+            raise _error("invalid operator signature")
+        if not self._has_active_validator(op):  # type: ignore[attr-defined]
+            raise _error(f"operator {op} runs no active validator: only an active validator's operator proposes "
+                         "(ADR 0007 §36.3 item 2)")
+        return op
+
+    @staticmethod
+    def _reason(value: Any) -> None:
+        if not (isinstance(value, str) and _HASH.match(value)):
+            raise _error("reason_hash is the sha256 hash of the incident record, kept off the ledger "
+                         "(ADR 0007 §36.3 item 2)")
+
+    @staticmethod
+    def _version(value: Any, expected: int, which: str) -> None:
+        if not _int(value) or value != expected:
+            raise _error(f"the node's {which} version is {expected}, not {value}: the operation is for its state then")
+
+    def _node_proposal(self, operation: str, body: dict[str, Any], record: dict[str, Any]) -> Any:
+        self._valid_until(body["valid_until"])  # type: ignore[attr-defined]
+        self._one_open(body["operator_id"], record["subject"])  # type: ignore[attr-defined]
+        return self._open_proposal(operation, body, record)  # type: ignore[attr-defined]
+
+    def _change_node(self, rec: NodeRecord) -> None:
+        """Log an in-place change of a node record for the app hash, and raise the epoch."""
+        self.touched["nodes"].add(rec.node_id)
+        self.state.authorization_epoch += 1
+
+    def not_a_node_key(self, *keys: str) -> None:
+        """A key a node has held is used for nothing else, ever (§36.3 item 1)."""
+        for key in keys:
+            if key in self.state.node_keys:
+                raise _error("this key has been a node's key: it is used for nothing else (ADR 0007 §36.3 item 1)")
+
+    def node_key_free(self, key: str) -> None:
+        """A key never used by a node, and no operator, validator, checker, requester or supplier key
+        (§36.3 item 1)."""
+        s = self.state
+        if key in s.node_keys:
+            raise _error("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
+        others = set(s.operators.values()) | set(s.requesters.values()) | set(s.suppliers.values())
+        others |= {c["public_key"] for c in s.checkers.values()}
+        if key in others:
+            raise _error("a node key must not be an operator, checker, requester or supplier key "
+                         "(ADR 0007 §36.3 item 1)")
+        self._not_a_validator_key(key)  # type: ignore[attr-defined]
+
+    # -- the operations ---------------------------------------------------------------------------
+    def _validate_rotate_key(self, payload: Any):
+        body = self._node_body(payload, {"network_id", "node_id", "operator_id", "new_key", "version"},
+                               {"operator_signature", "new_key_signature"}, "key rotation")
+        rec = self._operator_of_node(body, payload, "rotateKey")
+        self._version(body["version"], rec.operator_version, "operator")
+        if rec.status == "Exited":
+            raise _error(f"node {rec.node_id} has exited")
+        key = body["new_key"]
+        try:
+            decode_public_key(key) if isinstance(key, str) else None
+        except ValueError:
+            key = None
+        if not isinstance(key, str):
+            raise _error("new_key is an Ed25519 public key")
+        self.node_key_free(key)
+        if not verify(key, self.network_id, "rotateKey/proof-of-possession", body, payload["new_key_signature"]):
+            raise _error("invalid proof of possession of the new key")
+
+        def commit() -> None:
+            h = self._exec_height()  # type: ignore[attr-defined]
+            rec.public_key = key
+            rec.key_history.append([h, key])
+            rec.operator_version += 1
+            self.state.node_keys[key] = rec.node_id
+            self._change_node(rec)
+        return commit
+
+    def _validate_suspend(self, payload: Any):
+        body = self._node_body(payload, {"network_id", "node_id", "operator_id", "authority", "reason_hash", "version",
+                                         "until", "valid_until"}, {"operator_signature"}, "suspension")
+        self._reason(body["reason_hash"])
+        rec = self.state.nodes.get(body["node_id"]) if isinstance(body["node_id"], str) else None
+        if rec is None:
+            raise _error(f"unknown node {body['node_id']}")
+        if rec.status != "Active":
+            raise _error(f"node {rec.node_id} is {rec.status}: only an Active node is suspended (ADR 0007 §36.3 item 1)")
+        if body["authority"] == BY_OPERATOR:
+            if body["until"] is not None or body["valid_until"] is not None:
+                raise _error("an operator's suspension has no until and needs no approval: both are null")
+            self._operator_of_node(body, payload, "suspendNode")
+            self._version(body["version"], rec.operator_version, "operator")
+            if BY_OPERATOR in rec.suspensions:
+                raise _error(f"node {rec.node_id} is already suspended by its operator")
+
+            def commit() -> None:
+                rec.suspensions[BY_OPERATOR] = {"reason_hash": body["reason_hash"],
+                                                "from": self._exec_height(),  # type: ignore[attr-defined]
+                                                "until": None}
+                rec.operator_version += 1
+                self._change_node(rec)
+            return commit
+        if body["authority"] != BY_VALIDATORS:
+            raise _error(f"authority is one of {AUTHORITIES}")
+        self._validators_operator(body, payload, "suspendNode")
+        self._version(body["version"], rec.validators_version, "validators")
+        h = self._exec_height()  # type: ignore[attr-defined]
+        most = self.params.node_suspension_max  # type: ignore[attr-defined]
+        if not _int(body["until"]) or not h < body["until"] <= h + most:
+            raise _error(f"until must be above the height {h} and at most node_suspension_max ({most}) ahead "
+                         "(ADR 0007 §36.3 item 4)")
+        return self._node_proposal("suspendNode", body, {
+            "kind": SUSPEND_NODE, "subject": f"node:{rec.node_id}", "node_id": rec.node_id, "until": body["until"],
+            "reason_hash": body["reason_hash"], "version": body["version"], "last_change": None})
+
+    def _validate_reinstate(self, payload: Any):
+        body = self._node_body(payload, {"network_id", "node_id", "operator_id", "authority", "reason_hash", "version",
+                                         "valid_until"}, {"operator_signature"}, "reinstatement")
+        self._reason(body["reason_hash"])
+        rec = self.state.nodes.get(body["node_id"]) if isinstance(body["node_id"], str) else None
+        if rec is None:
+            raise _error(f"unknown node {body['node_id']}")
+        if rec.status != "Active":
+            raise _error(f"node {rec.node_id} is {rec.status}")
+        if body["authority"] == BY_OPERATOR:
+            if body["valid_until"] is not None:
+                raise _error("an operator's reinstatement needs no approval: valid_until is null")
+            self._operator_of_node(body, payload, "reinstateNode")
+            self._version(body["version"], rec.operator_version, "operator")
+            if BY_OPERATOR not in rec.suspensions:
+                raise _error(f"node {rec.node_id} is not suspended by its operator: an operator lifts only its own "
+                             "suspension (ADR 0007 §36.3 item 4)")
+
+            def commit() -> None:
+                del rec.suspensions[BY_OPERATOR]
+                rec.operator_version += 1
+                self._change_node(rec)
+            return commit
+        if body["authority"] != BY_VALIDATORS:
+            raise _error(f"authority is one of {AUTHORITIES}")
+        self._validators_operator(body, payload, "reinstateNode")
+        self._version(body["version"], rec.validators_version, "validators")
+        s = rec.suspensions.get(BY_VALIDATORS)
+        if s is None or not in_force(s, self._exec_height()):  # type: ignore[attr-defined]
+            raise _error(f"node {rec.node_id} is not suspended by the validators")
+        return self._node_proposal("reinstateNode", body, {
+            "kind": REINSTATE_NODE, "subject": f"node:{rec.node_id}", "node_id": rec.node_id,
+            "reason_hash": body["reason_hash"], "version": body["version"], "last_change": None})
+
+    def _validate_revoke(self, payload: Any):
+        body = self._node_body(payload, {"network_id", "operator_id", "workflow_id", "grant_id", "reason_hash",
+                                         "valid_until"}, {"operator_signature"}, "revocation")
+        self._reason(body["reason_hash"])
+        self._validators_operator(body, payload, "revokeCapability")
+        wf = self.state.workflows.get(body["workflow_id"]) if isinstance(body["workflow_id"], str) else None
+        if wf is None:
+            raise _error(f"unknown workflow {body['workflow_id']}")
+        gid = body["grant_id"]
+        if not isinstance(gid, str) or wf.grant_status.get(gid) != "active":
+            raise _error(f"grant {gid} is not an active grant of workflow {wf.workflow_id}")
+        if gid in wf.authority_revoked:
+            raise _error(f"grant {gid} is already revoked")
+        return self._node_proposal("revokeCapability", body, {
+            "kind": REVOKE_GRANT, "subject": f"grant:{gid}", "workflow_id": wf.workflow_id, "grant_id": gid,
+            "reason_hash": body["reason_hash"], "last_change": None})
+
+    def _validate_exit_node(self, payload: Any):
+        body = self._node_body(payload, {"network_id", "node_id", "operator_id", "version"}, {"operator_signature"},
+                               "node exit")
+        rec = self._operator_of_node(body, payload, "exitNode")
+        self._version(body["version"], rec.operator_version, "operator")
+        if rec.status == "Exited":
+            raise _error(f"node {rec.node_id} has exited")
+
+        def commit() -> None:  # accepted whatever its suspensions: no one can be made to stay (§36.3 item 6)
+            h = self._exec_height()  # type: ignore[attr-defined]
+            rec.status, rec.exited_at = "Exited", h
+            rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h)}
+            rec.model, rec.runtime, rec.infrastructure, rec.provenance_history = {}, {}, [], []
+            rec.operator_version += 1
+            self._change_node(rec)
+        return commit
+
+    # -- approved proposals ------------------------------------------------------------------------
+    def _apply_node_proposal(self, prop: dict[str, Any], height: int) -> None:
+        """Apply an approved node proposal if it still holds; otherwise it is dropped (§36.3 item 2)."""
+        if prop["kind"] == REVOKE_GRANT:
+            wf: WorkflowState | None = self.state.workflows.get(prop["workflow_id"])
+            gid = prop["grant_id"]
+            if wf is None or wf.grant_status.get(gid) != "active" or gid in wf.authority_revoked:
+                return
+            wf.authority_revoked.append(gid)
+            self.touched["workflows"].add(wf.workflow_id)
+            self.state.authorization_epoch += 1
+            return
+        rec = self.state.nodes.get(prop["node_id"])
+        if rec is None or rec.status != "Active" or rec.validators_version != prop["version"]:
+            return
+        if prop["kind"] == SUSPEND_NODE:
+            if prop["until"] <= height:
+                return
+            rec.suspensions[BY_VALIDATORS] = {"reason_hash": prop["reason_hash"], "from": height,
+                                              "until": prop["until"]}
+        else:
+            s = rec.suspensions.get(BY_VALIDATORS)
+            if s is None or not in_force(s, height):
+                return
+            del rec.suspensions[BY_VALIDATORS]
+        rec.validators_version += 1
+        self._change_node(rec)
+
+    # -- withdrawals the ledger signs (§36.3 items 4 to 6) ------------------------------------------
+    def ledger_withdrawal_allowed(self, wf: WorkflowState, reason: str, node_id: str, grant_id: str) -> None:
+        if reason == "suspended":
+            if self.node_status(node_id) != "Suspended":
+                raise _error(f"node {node_id} is not suspended")
+        elif reason == "exited":
+            if self.node_status(node_id) != "Exited":
+                raise _error(f"node {node_id} has not exited")
+        elif grant_id not in wf.authority_revoked:
+            raise _error(f"grant {grant_id} is not revoked")
+
+    def check_nodes(self) -> None:
+        """For ``check_indexes``: every key a node has held is in ``node_keys``, under that node, and
+        nothing else is; statuses and suspensions are well formed."""
+        want: dict[str, str] = {}
+        for nid, rec in self.state.nodes.items():
+            if rec.status not in ("Registered", "Active", "Exited"):
+                raise RuntimeError(f"node {nid} is {rec.status}")
+            if set(rec.suspensions) - set(AUTHORITIES) or (rec.suspensions and rec.status == "Registered"):
+                raise RuntimeError(f"node {nid}'s suspensions are wrong")
+            if not rec.key_history or rec.key_history[-1][1] != rec.public_key:
+                raise RuntimeError(f"node {nid}'s key history does not end with its key")
+            for _, key in rec.key_history:
+                want[key] = nid
+        if want != dict(self.state.node_keys):
+            raise RuntimeError("node_keys is not the keys the nodes have held")
+
+    # -- wiring -------------------------------------------------------------------------------------
+    def _node_handlers(self) -> dict[str, Any]:
+        return {
+            "rotateKey": self._validate_rotate_key,
+            "suspendNode": self._validate_suspend,
+            "reinstateNode": self._validate_reinstate,
+            "revokeCapability": self._validate_revoke,
+            "exitNode": self._validate_exit_node,
+        }

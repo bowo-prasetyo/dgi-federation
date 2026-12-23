@@ -444,6 +444,13 @@ class LocalNet:
             raise RuntimeError(f"no validator admitted the operation (CheckTx codes {codes})")
         return self.wait(lambda: self.find(tx), timeout, "the operation in a block")
 
+    def node(self, node_id: str, i: int = 0) -> dict[str, Any]:
+        """The node's lifecycle view (Amendment 19): its status at the next height, key and suspensions."""
+        r = self.rpc(i, "abci_query", path="/node", data="0x" + node_id.encode("utf-8").hex())
+        if int(r["response"].get("code", 0)):
+            raise RuntimeError(r["response"].get("log", "query failed"))
+        return json.loads(base64.b64decode(r["response"]["value"]))
+
     def workflow(self, workflow_id: str, i: int = 0) -> dict[str, Any]:
         r = self.rpc(i, "abci_query", path="/workflow", data="0x" + workflow_id.encode("utf-8").hex())
         if int(r["response"].get("code", 0)):

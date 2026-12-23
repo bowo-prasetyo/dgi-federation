@@ -23,7 +23,7 @@ def phase1(net=NET, path=None):
     """A registry that reads ledgers written before ADR 0001: checkpoints of unregistered workflows,
     with no grant, protected by signer sequences (spec §8.14). Only this path accepts them
     (ADR 0007 Amendment 15, §32.3 item 4)."""
-    return LocalRegistry(net, path, genesis=Genesis(net, params=ConsensusParams(checkpoints_without_grant=True)))
+    return LocalRegistry(net, path, genesis=Genesis(net, params=ConsensusParams(checkpoints_without_grant=True, local_mock_finality=True)))
 
 
 def spec(node_id, operator="op-1"):

@@ -463,13 +463,18 @@ class AbciApplication:
     def query(self, req: Any) -> Any:
         """Read-only views of committed state, as JSON. ``/state``: the height, app hash and the
         registry's head hash. ``/workflow`` (data: its id): its registration height, seed delay,
-        outcome, and for each role held now, the holder, its grant and its deadline."""
+        outcome, and for each role held now, the holder, its grant and its deadline. ``/node`` (data:
+        its id): its operator, key, status at the next height, suspensions and exit (Amendment 19)."""
         height, app_hash = self.app.info()
         if req.query.path == "/state":
             head = self.app.query(lambda m: m.state.head_hash)
             value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
         elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
             value = self.app.query(lambda m: validator_report(m.state, m.params, m.state.height))
+        elif req.query.path == "/node":
+            value = self.app.query(lambda m: _node_view(m, req.query.data.decode("utf-8")))
+            if value is None:
+                return abci.Response(query=abci.ResponseQuery(code=1, log="no such node", height=height))
         elif req.query.path == "/workflow":
             value = self.app.query(lambda m: _workflow_view(m, req.query.data.decode("utf-8")))
             if value is None:
@@ -536,6 +541,15 @@ class AbciApplication:
 
 def snap_hash_mismatch(snap: Any) -> bool:
     return snapshot_hash(snap.metadata) != snap.hash
+
+
+def _node_view(machine: Any, node_id: str) -> dict[str, Any] | None:
+    rec = machine.state.nodes.get(node_id)
+    if rec is None:
+        return None
+    return {"node_id": node_id, "operator_id": rec.operator_id, "public_key": rec.public_key,
+            "status": machine.node_status(node_id, machine.state.height + 1), "suspensions": rec.suspensions,
+            "key_history": rec.key_history, "exited_at": rec.exited_at}
 
 
 def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:

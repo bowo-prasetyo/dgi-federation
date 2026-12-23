@@ -28,6 +28,7 @@ from .consensus import (
     consensus_key_text,
 )
 from .keys import KeyPair, decode_public_key, verify
+from .nodes import NODE_PROPOSALS
 
 if TYPE_CHECKING:  # pragma: no cover
     from .registry import RegistryState
@@ -295,7 +296,7 @@ class ValidatorRules:
     def _other_keys(self) -> set[str]:
         s = self.state
         keys = set(s.operators.values()) | set(s.requesters.values()) | set(s.suppliers.values())
-        keys |= {n.public_key for n in s.nodes.values()}
+        keys |= set(s.node_keys)  # every key a node has held (Amendment 19)
         keys |= {c["public_key"] for c in s.checkers.values()}
         return keys
 
@@ -555,6 +556,9 @@ class ValidatorRules:
     def _apply_proposal(self, prop: dict[str, Any], height: int) -> None:
         """Apply an approved proposal if it still meets the rules; otherwise it is dropped."""
         state, kind, key = self.state, prop["kind"], prop["subject"]
+        if kind in NODE_PROPOSALS:  # Amendment 19
+            self._apply_node_proposal(prop, height)  # type: ignore[attr-defined]
+            return
         if kind == AFFILIATION:
             op = prop["operator_id"]
             aff = dict(state.validator_affiliations.get(op) or {"region": "", "provider": "", "p2p_id": ""})

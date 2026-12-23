@@ -87,6 +87,13 @@ def populated() -> RegistryState:
                                   "last_change": 0, "address": "AB", "missed": 0}
     s.validator_proposals["vp-1"] = {"kind": "admit", "subject": "ed25519:v2", "approvals": []}
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "region": "", "provider": "", "p2p_id": ""}
+    s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
+    s.nodes["node-2"].suspensions = {"operator": {"reason_hash": "sha256:" + "0" * 64, "from": 3, "until": None},
+                                     "validators": {"reason_hash": "sha256:" + "1" * 64, "from": 4, "until": 9}}
+    s.nodes["node-2"].key_history = [[1, "k-old"], [5, "k2"]]
+    s.node_keys["k-old"] = "node-2"
+    s.nodes["node-3"].status, s.nodes["node-3"].exited_at = "Exited", 6
+    s.workflows["wf-1"].authority_revoked = ["g-1"]
     return s
 
 
