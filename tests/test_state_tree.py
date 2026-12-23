@@ -92,6 +92,13 @@ def populated() -> RegistryState:
                                      "validators": {"reason_hash": "sha256:" + "1" * 64, "from": 4, "until": 9}}
     s.nodes["node-2"].key_history = [[1, "k-old"], [5, "k2"]]
     s.node_keys["k-old"] = "node-2"
+    # ADR 0009: a drand network's beacon uses, wanted rounds and recorded rounds.
+    s.beacon_uses["draw:wf-1"] = {"kind": "draw", "workflow_id": "wf-1", "namings": [[3, 9000, 7]], "stood_at": 4}
+    s.beacon_uses["points:wf-2"] = {"kind": "points", "workflow_id": "wf-2",
+                                    "namings": [[5, 12000, 8], [6, 21000, 11]], "stood_at": None}
+    s.beacon_unchecked["points:wf-2"] = 6
+    s.beacon_wanted.update({7: 1, 11: 1})
+    s.drand_rounds[7] = {"value": "ab" * 32, "height": 5}
     s.nodes["node-3"].status, s.nodes["node-3"].exited_at = "Exited", 6
     s.workflows["wf-1"].authority_revoked = ["g-1"]
     return s

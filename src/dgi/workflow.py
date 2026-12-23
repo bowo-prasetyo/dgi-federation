@@ -45,11 +45,13 @@ artifacts (:func:`reproduce_synthesis`). The central rules:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
+from .beacon import DRAW, POINTS, build_round
 from .canonical import hash_value
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
@@ -443,6 +445,9 @@ class Workflow:
         self.run_label = run_label
         self.checkers = list(checkers or [])  # (checker_id, key): the runner attests as these (ADR 0007 §7.4)
         self._runs = 0
+        # On a drand network: where the runner fetches a named round's signature (ADR 0009 §3 item 5),
+        # such as :class:`dgi.beacon.HttpRelay`; it returns None while the round is not published.
+        self.beacon_source: Callable[[int], str | None] | None = None
 
     def _workflow_id(self, task: Task) -> str:
         self._runs += 1
@@ -479,8 +484,29 @@ class Workflow:
             checks_commitment=checks_commitment(self.registry.network_id, wid, task.task_id, checks_of(task),
                                                 self._salt(wid)) if checked else None))
         while self.registry.seed_for(wid) is None:
+            if self.registry.machine.beacon is not None:
+                self._await_round(wid, DRAW)
+                if self.registry.workflow(wid).outcome == "unassigned":
+                    return
+                continue
             self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
         self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
+
+    def _await_round(self, wid: str, kind: str) -> None:
+        """On a drand network: relay the use's named round once it stood and drand has published it,
+        else let a block pass (ADR 0009 §3 items 5 and 6). Clock mode only: replay mode's stand-in
+        rounds do not exist on a drand network."""
+        if self.beacon_source is None or not self.registry.clock:
+            raise RuntimeError("a runner on a drand network needs clock mode and a beacon source (ADR 0009 §3 item 5)")
+        use = self.registry.machine.state.beacon_uses.get(f"{kind}:{wid}")
+        if use is not None and use["stood_at"] is not None:
+            round_ = use["namings"][-1][2]
+            if round_ not in self.registry.machine.state.drand_rounds:
+                signature = self.beacon_source(round_)
+                if signature is not None:
+                    self.registry.record_beacon(build_round(self.registry.network_id, round_, signature))
+                    return
+        self.registry.advance(1)
 
     def _contribute(self, wid: str, role: str, kind: str, payload: dict[str, Any]) -> tuple[SignedArtifact, str] | None:
         """Request the role's contribution from its holder; move the role on when it gets none (ADR 0004).
@@ -534,6 +560,9 @@ class Workflow:
         outcomes as each of the runner's checkers until they settle (ADR 0007 §7.4, §11.5 item 2). While
         the workflow waits in the settlement queue, blocks pass first (Amendment 9)."""
         while self.registry.comparison_pending(self.registry.workflow(wid)):
+            if self.registry.machine.beacon is not None and f"{POINTS}:{wid}" in self.registry.machine.state.beacon_uses:
+                self._await_round(wid, POINTS)
+                continue
             self.registry.wait_past(self.registry.height, self.selection.beacon_seed or self.registry.network_id)
         cr = self.registry.workflow(wid).checks
         if not cr["attest_roles"]:

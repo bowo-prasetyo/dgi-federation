@@ -56,6 +56,10 @@ class NotCovered(Exception):
     """The comparison does not cover this input, or stopped on it: the check is attested."""
 
 
+class NeedsBeacon(NotCovered):
+    """The comparison has variables, so it needs the identity test, and no beacon round was given."""
+
+
 class Exhausted(NotCovered):
     """The step counter reached its limit. ``steps`` is the count when it stopped."""
 
@@ -370,7 +374,7 @@ def compare(f: Node, g: Node, *, beacon: Beacon | None, points: int = POINTS,
     if D > MAX_DEGREE:
         raise NotCovered(f"degree bound {D} above {MAX_DEGREE}")
     if beacon is None:
-        raise NotCovered("expressions with variables need the identity test, which needs a beacon round")
+        raise NeedsBeacon("expressions with variables need the identity test, which needs a beacon round")
     values = []
     for j in range(points):  # every point first: a bad one means no decision, never a replacement
         point = {v: coordinate(beacon.network_id, beacon.workflow_id, beacon.round_value, j, v, beacon.domain_bits)
@@ -414,13 +418,18 @@ class Recomputed:
 
 
 def recompute(verifier: dict[str, Any], answer: Any, *, beacon: Beacon | None = None,
-              identity_test: bool = True, steps: Steps | None = None) -> Recomputed | None:
+              identity_test: bool = True, steps: Steps | None = None,
+              raise_needs_beacon: bool = False) -> Recomputed | None:
     """The outcome today's ``check`` gives ``answer`` under ``verifier``, where the bounded comparison
     covers it; None where the check falls back to attestation (§11.5 item 2).
 
     ``identity_test``: whether an ``identity_test`` equality may settle the check. Under
     ``high_stakes`` it may not (§11.5 item 5): an equality found that way is attested instead,
     while a difference, a proof, still settles it.
+
+    ``raise_needs_beacon``: raise :class:`NeedsBeacon` where the comparison needs the identity test and
+    ``beacon`` is None, instead of leaving the check to attestation (a drand network then waits for
+    its round, ADR 0009 §3 item 6).
     """
     vtype = verifier.get("type", "none")
     if vtype == "none":
@@ -435,6 +444,10 @@ def recompute(verifier: dict[str, Any], answer: Any, *, beacon: Beacon | None = 
             return _equivalent(verifier, answer, beacon, identity_test, steps)
         if vtype == "integer_condition":
             return _integer_condition(verifier, answer, steps)
+    except NeedsBeacon:
+        if raise_needs_beacon:
+            raise
+        return None
     except NotCovered:
         return None
     return None  # an antiderivative, roots, or executed tests: not covered

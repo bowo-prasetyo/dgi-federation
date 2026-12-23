@@ -1,0 +1,555 @@
+"""The randomness beacon on drand (ADR 0009, §5 checks 1 to 7, 9 to 11).
+
+Verification is checked against drand's own scheme with two independent implementations of
+BLS12-381 (``py_arkworks_bls12381``, which the state machine uses, and ``py_ecc``), the RFC 9380
+test vector for hashing to G1, and drand's published quicknet chain information. No real quicknet
+round could be fetched where this was built (ADR 0009 §9); a drand-like test beacon with a key of its
+own signs rounds on quicknet's scheme, and the state machine is given its chain information.
+
+The naming rule, the waiting and the identity test are checked on the in-process orderer with a
+test clock (``DrandFlow``); clocks with a faulty third on the simulated network.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from pathlib import Path
+
+import pytest
+from test_settlement import Flow, expression_task, number_task
+from test_state_sync import assert_same_state
+
+from dgi import beacon as bc
+from dgi.beacon import (
+    DRAND,
+    QUICKNET_INFO,
+    DrandChain,
+    TestBeacon,
+    build_round,
+    quicknet,
+)
+from dgi.config import build_federation, load_config
+from dgi.consensus import (
+    ConsensusParams,
+    Genesis,
+    GenesisError,
+    check_params,
+    genesis_hash,
+)
+from dgi.registry import (
+    GENESIS_HASH,
+    RegistryError,
+    build_reveal,
+    build_workflow_registration,
+    checks_commitment,
+    checks_of,
+    expiring_workflow_id,
+    latest_register_by,
+)
+from dgi.simnet import SimulatedNetwork
+from dgi.snapshot import Restorer, make_snapshot, restore_state
+
+ROOT = Path(__file__).resolve().parent.parent
+T0 = 1_800_000_000_000  # the test clock's start, in ms
+SEED = b"dgi-test-beacon"
+
+
+def test_beacon(genesis_time=T0 // 1000 - 300) -> TestBeacon:
+    return TestBeacon(SEED, genesis_time=genesis_time)
+
+
+test_beacon.__test__ = False  # a helper, not a test
+
+
+@pytest.fixture(scope="module")
+def cfg():
+    return load_config(ROOT / "configs" / "pool-mock.toml")
+
+
+# -- check 1: verification -------------------------------------------------------------------------
+
+RFC9380_G1_EMPTY = (  # RFC 9380 J.9.1, BLS12381G1_XMD:SHA-256_SSWU_RO_, msg = ""
+    0x052926ADD2207B76CA4FA57A8734416C8DC95E24501772C814278700EED6D1E4E8CF62D9C09DB0FAC349612B759E79A1,
+    0x08BA738453BFED09CB546DBB0783DBB3A5F1F566ED67BB6BE0E8C67E2E81A4CC68EE29813BB7994998F3EAE0C9C6A265)
+RFC9380_DST = b"QUUX-V01-CS02-with-BLS12381G1_XMD:SHA-256_SSWU_RO_"
+
+
+def test_hash_to_g1_matches_rfc9380_in_both_libraries():
+    from py_arkworks_bls12381 import G1Point
+    from py_ecc.bls.hash_to_curve import hash_to_G1
+    from py_ecc.bls.point_compression import compress_G1
+    from py_ecc.optimized_bls12_381 import normalize
+
+    p = hash_to_G1(b"", RFC9380_DST, hashlib.sha256)
+    x, y = normalize(p)
+    assert (int(x), int(y)) == RFC9380_G1_EMPTY
+    arkworks = G1Point.hash_to_curve(b"", RFC9380_DST).to_compressed_bytes()
+    assert arkworks == compress_G1(p).to_bytes(48, "big")
+
+
+def test_a_test_round_verifies_and_both_libraries_agree_on_it():
+    from py_ecc.bls.hash_to_curve import hash_to_G1
+    from py_ecc.bls.point_compression import compress_G1, decompress_G2
+    from py_ecc.optimized_bls12_381 import G2, multiply, pairing
+
+    tb = test_beacon()
+    sig = tb.sign(7)
+    assert tb.chain.verify(7, sig)
+    # py_ecc: the same point for H(m) * sk, and the pairing equation drand checks.
+    h = hash_to_G1(bc.message(7), bc.DST, hashlib.sha256)
+    sk = int.from_bytes(hashlib.sha256(b"dgi-test-beacon|" + SEED).digest(), "big")
+    assert compress_G1(multiply(h, sk)).to_bytes(48, "big").hex() == sig
+    pk = bytes.fromhex(tb.chain.public_key)
+    pk_point = decompress_G2((int.from_bytes(pk[:48], "big"), int.from_bytes(pk[48:], "big")))
+    from py_ecc.bls.point_compression import decompress_G1
+    s = decompress_G1(int(sig, 16))
+    assert pairing(G2, s) == pairing(pk_point, h)
+    assert bc.value(sig) == hashlib.sha256(bytes.fromhex(sig)).hexdigest()
+
+
+def test_tampered_rounds_are_refused():
+    tb = test_beacon()
+    sig = tb.sign(7)
+    flipped = sig[:-2] + format(int(sig[-2:], 16) ^ 1, "02x")
+    for round_, s in [(8, sig), (7, flipped), (7, tb.sign(8)), (7, sig.upper()), (7, sig[:-2]),
+                      (7, "c0" + "00" * 47),  # the point at infinity
+                      (0, sig), (True, sig), (7, None)]:
+        assert not tb.chain.verify(round_, s), (round_, s)
+
+
+def test_a_test_key_verifies_only_on_its_own_chain():
+    tb, other = test_beacon(), TestBeacon(b"another", genesis_time=T0 // 1000 - 300)
+    sig = tb.sign(5)
+    assert tb.chain.verify(5, sig) and not other.chain.verify(5, sig) and not quicknet().verify(5, sig)
+
+
+def test_quicknet_chain_information_is_as_drand_publishes_it():
+    q = quicknet()
+    assert q.to_dict() == QUICKNET_INFO
+    assert (q.period, q.genesis_time, q.scheme) == (3, 1692803367, "bls-unchained-g1-rfc9380")
+    assert q.due_ms(1) == 1692803367000 and q.due_ms(2) == 1692803370000
+    assert q.first_due_at_or_after(1692803370000) == 2 and q.first_due_at_or_after(1692803370001) == 3
+    assert q.first_due_at_or_after(0) == 1
+
+
+@pytest.mark.parametrize("change", [{"public_key": "00" * 96}, {"scheme": "pedersen-bls-chained"},
+                                    {"period": 0}, {"chain_hash": "AB" * 32}, {"genesis_time": True}])
+def test_malformed_chain_information_is_refused(change):
+    with pytest.raises(bc.BeaconError):
+        DrandChain(**{**QUICKNET_INFO, **change})
+
+
+# -- the genesis and the parameters (§3 items 1, 9, 10) --------------------------------------------
+
+def test_a_stand_in_genesis_keeps_its_form_and_hash_and_a_drand_genesis_names_the_beacon():
+    plain = Genesis("net-x")
+    assert "beacon" not in plain.to_dict()
+    drand = Genesis("net-x", beacon=quicknet())
+    assert drand.to_dict()["beacon"] == {"source": DRAND, **QUICKNET_INFO}
+    assert genesis_hash(drand) != genesis_hash(plain)
+
+
+@pytest.mark.parametrize("params,match", [
+    ({"beacon_skew_ms": 15000}, "below beacon_margin_ms"),
+    ({"beacon_margin_ms": 10**9}, "assignment window"),
+    ({"beacon_skew_ms": 0}, "positive integer"),
+])
+def test_beacon_parameters_are_checked(params, match):
+    with pytest.raises(GenesisError, match=match):
+        check_params(ConsensusParams(**params), 1)
+
+
+# -- checks 2, 5, 6, 7: on the in-process orderer, with a test clock --------------------------------
+
+class DrandFlow(Flow):
+    """``Flow`` on a drand network: the test beacon's chain in the genesis, block times from a test
+    clock the test moves (``self.now``)."""
+
+    def __init__(self, cfg, task, *, register=True, state_dir=None, **requirements):
+        self.now = T0
+        self.tb = test_beacon()
+        fed = build_federation(cfg, [task], clock=True, beacon=self.tb.chain, time_source=lambda: self.now,
+                               state_dir=state_dir)
+        self.task, self.fed, self.reg, self.net = task, fed, fed.registry, fed.registry.network_id
+        self.fed.workflow.checkers = []
+        self.fed.workflow.beacon_source = None  # the tests relay rounds themselves
+        self.req = {**self.fed.workflow.selection.requirements(task.kind), **requirements}
+        self.wid = expiring_workflow_id(f"wf-{task.task_id}", latest_register_by(self.reg))
+        self.arts = {}
+        if register:
+            self.register()
+
+    @property
+    def m(self):
+        return self.reg.machine
+
+    def registration(self, seed_delay=1):
+        task = self.task
+        return build_workflow_registration(
+            self.net, workflow_id=self.wid, workflow_type="x", task_id=task.task_id,
+            task_hash="sha256:" + "0" * 64, requirements=self.req,
+            comparison={k: v for k, v in task.verifier.items() if k in ("type", "variable", "answer_type", "choices")},
+            seed_delay=seed_delay, requester_id=self.fed.requester.requester_id,
+            requester_key=self.fed.requester.key,
+            checks_commitment=checks_commitment(self.net, self.wid, task.task_id, checks_of(task),
+                                                self.fed.workflow._salt(self.wid)))
+
+    def register(self):
+        self.reg.register_workflow(self.registration())
+        self.tick()
+        self.relay(self.named("draw"))
+        self.reg.record_role_assignment(self.reg.prepare_role_assignment(self.wid))
+
+    def tick(self, ms=1000, blocks=1):
+        """Let ``ms`` pass on the test clock, then make ``blocks`` blocks."""
+        self.now += ms
+        self.reg.advance(blocks)
+
+    def use(self, kind):
+        return self.m.state.beacon_uses.get(f"{kind}:{self.wid}")
+
+    def named(self, kind):
+        return self.use(kind)["namings"][-1][2]
+
+    def reveal(self):
+        """The reveal alone: the comparison then waits in the queue for r*, which the test relays."""
+        self.reg.reveal_checks(build_reveal(self.net, workflow_id=self.wid, checks=checks_of(self.task),
+                                            salt=self.fed.workflow._salt(self.wid), answers={}))
+        return self
+
+    def relay(self, round_, sig=None):
+        return self.reg.record_beacon(build_round(self.net, round_, sig or self.tb.sign(round_)))
+
+
+def test_a_draw_names_its_round_at_registration_and_it_stands_at_the_next_block(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    h, use = f.reg.height, f.use("draw")
+    [[nh, t_h, r]] = use["namings"]
+    assert nh == h and use["stood_at"] is None
+    assert r == f.tb.chain.first_due_at_or_after(t_h + f.m.params.beacon_margin_ms)
+    assert f.tb.chain.due_ms(r) >= t_h + 15000 > f.tb.chain.due_ms(r - 1)
+    with pytest.raises(RegistryError, match="not available yet"):
+        f.reg.prepare_role_assignment(f.wid)
+    f.tick()
+    assert f.use("draw")["stood_at"] == h + 1 and f.use("draw")["stood_time_ms"] == f.now
+    with pytest.raises(RegistryError, match="not available yet"):  # stood, but not recorded
+        f.reg.prepare_role_assignment(f.wid)
+    f.relay(r)
+    full = f.reg.prepare_role_assignment(f.wid)
+    seed = full["seed"]
+    assert seed["source"] == DRAND and seed["chain_hash"] == f.tb.chain.chain_hash and seed["round"] == r
+    assert seed["value"] == bc.value(f.tb.sign(r)) and seed["namings"] == [[h, t_h, r]]
+    assert seed["stood_at"] == h + 1 and seed["stood_time_ms"] == f.now
+    f.reg.record_role_assignment(full)
+    # The round is no longer wanted: the draw's use and its round are gone from the state.
+    assert f.use("draw") is None and r not in f.m.state.drand_rounds and r not in f.m.state.beacon_wanted
+
+
+def test_a_naming_whose_next_block_comes_too_late_is_renamed_and_its_round_refused(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    h, r = f.reg.height, f.named("draw")
+    # The next block's time is within beacon_skew of r's due time: r could be known; rename.
+    f.now = f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms + 1
+    f.reg.advance(1)
+    use = f.use("draw")
+    assert use["stood_at"] is None and len(use["namings"]) == 2
+    [_, [h2, t2, r2]] = use["namings"]
+    assert h2 == h + 1 and t2 == f.now and r2 == f.tb.chain.first_due_at_or_after(t2 + 15000) > r
+    with pytest.raises(RegistryError, match=f"no waiting use names round {r}"):
+        f.relay(r)
+    f.tick()
+    assert f.use("draw")["stood_at"] == h + 2
+    f.relay(r2)
+    assert f.reg.prepare_role_assignment(f.wid)["seed"]["namings"] == use["namings"]
+
+
+def test_the_standing_rule_is_exact_at_the_skew(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    f.now = f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms  # t_{h+1} + skew == due(r): stands
+    f.reg.advance(1)
+    assert f.use("draw")["stood_at"] is not None
+
+
+def test_beacon_rounds_are_refused_unless_named_verified_and_new(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    with pytest.raises(RegistryError, match="does not verify"):
+        f.relay(r, sig=TestBeacon(b"forger", f.tb.chain.genesis_time).sign(r))
+    with pytest.raises(RegistryError, match="no waiting use"):
+        f.relay(r + 1)
+    with pytest.raises(RegistryError, match="drand beacon round is"):  # a stand-in round
+        f.reg.append_beacon(f.net)
+    f.relay(r)
+    with pytest.raises(RegistryError, match="already recorded"):
+        f.relay(r)
+
+
+def test_seed_delay_must_be_one_on_a_drand_network(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    with pytest.raises(RegistryError, match="seed_delay is 1"):
+        f.reg.register_workflow(f.registration(seed_delay=2))
+
+
+def test_a_stand_in_network_refuses_drand_rounds(cfg):
+    fed = build_federation(cfg, [number_task()], clock=True)
+    tb = test_beacon()
+    with pytest.raises(RegistryError, match="stand-in"):
+        fed.registry.record_beacon(build_round(fed.registry.network_id, 3, tb.sign(3)))
+
+
+def test_a_draw_whose_round_is_never_recorded_ends_unassigned_at_its_window(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    f.tick()
+    stood = f.use("draw")["stood_at"]
+    deadline = f.m.assignment_deadline(f.m.state.workflows[f.wid])
+    assert deadline == stood + f.m.params.assignment_window
+    f.reg.advance(deadline - f.reg.height - 1)
+    assert f.m.state.workflows[f.wid].outcome is None  # waits up to the window
+    f.reg.advance(1)
+    assert f.m.state.workflows[f.wid].outcome == "unassigned"
+    assert f.use("draw") is None and r not in f.m.state.beacon_wanted
+
+
+def test_the_identity_test_runs_on_r_star_and_settlement_waits_for_it(cfg):
+    f = DrandFlow(cfg, expression_task()).contribute().publish()
+    f.reveal()
+    h_rev = f.cr["revealed"]["height"]
+    use = f.use("points")
+    assert use["namings"][0][0] == h_rev
+    assert f.cr["outcomes"] == {} and f.m.state.queued() == [f.wid]  # the comparison waits
+    f.tick()
+    r_star = f.named("points")
+    assert f.use("points")["stood_at"] == h_rev + 1
+    f.tick(blocks=3)
+    assert f.cr["outcomes"] == {} and f.m.state.queued() == [f.wid]  # still waiting: r* not recorded
+    f.relay(r_star)
+    assert f.m.state.queued() == []
+    beacon = f.cr["beacon"]
+    assert beacon["round"] == r_star and beacon["chain_hash"] == f.tb.chain.chain_hash
+    assert beacon["value"] == bc.value(f.tb.sign(r_star)) and beacon["namings"][0][0] == h_rev
+    outs = f.cr["outcomes"]
+    assert outs and all(o["settled_by"] == "recomputed" and o["method"] == "identity_test" for o in outs.values())
+    assert all(o["result"]["outcome"] == "passed" for o in outs.values())
+    assert f.use("points") is None and r_star not in f.m.state.drand_rounds
+
+
+def test_a_wrong_expression_is_caught_by_the_identity_test_on_r_star(cfg):
+    f = DrandFlow(cfg, expression_task(answer="x**2 + 2*x + 2")).contribute().publish()
+    f.reveal()
+    f.tick()
+    f.relay(f.named("points"))
+    outs = f.cr["outcomes"]
+    assert outs and all(o["method"] == "exact" and o["result"]["outcome"] == "failed" for o in outs.values())
+
+
+def test_exact_comparisons_do_not_wait_for_r_star(cfg):
+    f = DrandFlow(cfg, number_task()).contribute().publish()
+    f.reveal()
+    assert f.m.state.queued() == [] and f.cr["beacon"] is None  # no variables: no wait
+    assert all(o["method"] == "exact" for o in f.cr["outcomes"].values())
+    assert f.use("points") is None
+
+
+# -- check 9: state sync and restarts ----------------------------------------------------------------
+
+def test_waiting_uses_survive_a_snapshot(cfg):
+    f = DrandFlow(cfg, expression_task()).contribute().publish()
+    f.reveal()
+    state = f.m.state
+    assert state.beacon_uses and state.beacon_unchecked and state.beacon_wanted
+    meta, chunks = make_snapshot(state, chain_id=f.net, genesis_hash="g", height=state.height, block_hash=GENESIS_HASH)
+    r = Restorer(meta)
+    for i, c in enumerate(chunks):
+        r.apply(i, c)
+    assert_same_state(restore_state(r.leaves, meta["scalars"]), state)
+
+
+
+# -- check 3: block times with a faulty third ---------------------------------------------------------
+
+def test_block_time_is_the_weighted_median_of_honest_clocks_with_a_faulty_third():
+    tb = test_beacon()
+    net = SimulatedNetwork("beacon-sim", n=4, beacon=tb.chain, start_ms=T0)
+    net.clock_offset_ms = {0: 10**7}  # one validator of four, a quarter of the power, runs far ahead
+    times = [b.time_ms for b in net.run(6)]
+    assert all(t is not None for t in times) and times == sorted(times)
+    for t in times[1:]:
+        # Within the honest validators' clocks when the previous block was committed.
+        assert t < T0 + 10**6
+    net.clock_offset_ms = {0: 10**7, 1: 10**7}  # half the power: the median can move
+    later = [b.time_ms for b in net.run(3)]
+    assert later[-1] >= T0 + 10**7
+
+
+def test_a_stand_in_simulated_network_carries_no_block_time():
+    net = SimulatedNetwork("plain-sim", n=4)
+    assert all(b.time_ms is None and "time_ms" not in b.header for b in net.run(2))
+
+
+# -- check 11: the cost of verifying a round ----------------------------------------------------------
+
+def test_verifying_a_round_costs_milliseconds():
+    tb = test_beacon()
+    sigs = [(r, tb.sign(r)) for r in range(1, 21)]
+    start = time.perf_counter()
+    assert all(tb.chain.verify(r, s) for r, s in sigs)
+    per_round = (time.perf_counter() - start) / len(sigs)
+    assert per_round < 0.05, per_round  # measured about 2 ms here; generous for CI
+
+
+def test_a_restarted_orderer_replays_block_times_and_namings(cfg, tmp_path):
+    from dgi.orderer import SingleValidatorOrderer
+
+    f = DrandFlow(cfg, expression_task(), register=False, state_dir=tmp_path)
+    f.reg.register_workflow(f.registration())
+    f.tick()
+    state = f.m.state
+    assert state.beacon_uses
+    again = SingleValidatorOrderer(f.net, tmp_path / "registry.jsonl", clock=True, genesis=f.reg.orderer.genesis,
+                                   time_source=lambda: f.now)
+    assert again.app.machine.state.head_hash == state.head_hash
+    assert again.app.machine.state.beacon_uses == state.beacon_uses
+
+
+# -- the runner relays named rounds (§3 item 5) -------------------------------------------------------
+
+def test_the_runner_relays_the_named_rounds_and_settles_by_the_identity_test(cfg):
+    f = DrandFlow(cfg, expression_task(), register=False)
+    asked = []
+
+    def source(round_):  # drand publishes a round once it is due, by the test clock
+        asked.append(round_)
+        return f.tb.sign(round_) if f.tb.chain.due_ms(round_) <= f.now else None
+
+    def clock():
+        f.now += 1000
+        return f.now
+
+    f.reg.orderer.time_source = clock
+    f.fed.workflow.beacon_source = source
+    f.fed.workflow._assign(f.task, f.wid)
+    assert f.reg.workflow(f.wid).assignment["seed"]["source"] == DRAND
+    f.contribute().publish()
+    f.reveal()
+    f.fed.workflow._attest(f.task, f.wid)
+    outs = f.cr["outcomes"]
+    assert outs and all(o["method"] == "identity_test" for o in outs.values())
+    assert f.cr["beacon"]["round"] in asked
+
+
+def test_a_runner_without_a_beacon_source_refuses_rather_than_waits(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    with pytest.raises(RuntimeError, match="beacon source"):
+        f.fed.workflow._assign(f.task, f.wid)
+
+
+# -- check 7: a named round is forced like a role's operation ------------------------------------------
+
+def drand_network(cfg):
+    """A drand federation's ledger replayed onto four simulated validators on the same test beacon,
+    then a workflow registered there: its draw names a round on the network's own block times."""
+    from dgi.orderer import encode_operation
+
+    f = DrandFlow(cfg, number_task(), register=False)
+    net = SimulatedNetwork(f.net, params=ConsensusParams(vote_extensions=True), beacon=f.tb.chain, start_ms=T0)
+    for record in f.reg.orderer.engine.records():
+        assert all(r.applied for r in net.submit(record["txs"][0]))
+        net.step()
+    assert all(r.applied for r in net.submit(encode_operation(f.net, "registerWorkflow", f.registration())))
+    net.step()
+    net.step()  # the naming stands
+    return f, net
+
+
+def test_a_named_round_left_out_by_a_proposer_is_forced(cfg):
+    from test_forced_inclusion import BYZ, applied_at, operations, without
+
+    from dgi.orderer import encode_operation
+
+    f, net = drand_network(cfg)
+    m = net.validators[1].app.machine
+    [use] = m.state.beacon_uses.values()
+    assert use["stood_at"] is not None
+    r = use["namings"][-1][2]
+    tx = encode_operation(f.net, "beaconRound", build_round(f.net, r, f.tb.sign(r)))
+    assert all(res.applied for res in net.submit(tx))
+    net.validators[BYZ].propose = without(tx)
+    net.proposer_for = lambda height, round_: (BYZ + round_) % net.n
+    net.step()  # reported in this block's extensions; left out, unforced yet
+    assert applied_at(net, tx) is None
+    block = net.step()  # forced: the Byzantine proposal is rejected and the next round includes it
+    rounds = [x for x in net.rounds if x.height == block.height]
+    assert [(x.proposer, x.committed) for x in rounds] == [(BYZ, False), ((BYZ + 1) % 4, True)]
+    assert operations(block)[1] == "beaconRound" and applied_at(net, tx)[0] == block.height
+    assert r in m.state.drand_rounds and len({v.app.info()[1] for v in net.validators}) == 1
+
+
+def test_forced_rounds_stay_within_the_room_g_max_leaves():
+    from dgi.consensus import beacon_round_key
+
+    f_params = ConsensusParams(vote_extensions=True, g_max=2)
+    tb = test_beacon()
+    net = SimulatedNetwork("beacon-room", params=f_params, beacon=tb.chain, start_ms=T0)
+    m = net.validators[0].app.machine
+    m.state.beacon_wanted.update({11: 1, 12: 1, 13: 1})
+    roles = m.roles_with_deadline(m.state.height + 1)
+    assert set(roles) == {beacon_round_key(11), beacon_round_key(12)}  # the lowest two, in the room of 2
+    m.state.drand_rounds[11] = {"value": "00" * 32, "height": 1}
+    assert set(m.roles_with_deadline(m.state.height + 1)) == {beacon_round_key(12), beacon_round_key(13)}
+
+
+# -- check 4: a stall at the boundary --------------------------------------------------------------------
+
+def test_a_stall_after_the_registration_block_renames_and_the_new_round_is_named_by_the_late_block(cfg):
+    """Block h+1 committed after r_h could be known: r_h is void, and the round named from t_{h+1}
+    is due beacon_margin after it. The stall leaves the proposer of h+1 one choice: whether to
+    stall (ADR 0009 §4), not which round."""
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    f.now = f.tb.chain.due_ms(r) + 60_000  # a minute's stall, past r's due time
+    f.reg.advance(1)
+    use = f.use("draw")
+    [_, [_, t2, r2]] = use["namings"]
+    assert f.tb.chain.due_ms(r2) >= t2 + f.m.params.beacon_margin_ms and r2 > r
+
+
+def test_a_settlement_report_names_drand_rounds_and_the_assumption(cfg):
+    from dgi.registry import DRAND_ASSUMPTION, settlement_report
+
+    f = DrandFlow(cfg, expression_task()).contribute().publish()
+    f.reveal()
+    f.tick()
+    f.relay(f.named("points"))
+    report = settlement_report(f.reg)
+    assert report["identity_tests"] >= 1 and report["sum_epsilon_log2"] < -100
+    assert report["beacon"] == {"source": "drand", "rounds": {f.tb.chain.chain_hash: [f.cr["beacon"]["round"]]},
+                                "assumption": DRAND_ASSUMPTION}
+
+
+def test_an_answer_built_to_pass_at_another_rounds_points_is_found_to_differ_at_r_star(cfg):
+    """The answer agrees with the reference at the points of a round the requester might have guessed
+    (here the one after r*), so it would pass there; at r*'s points it differs."""
+    from dgi.verification import bounded
+
+    probe = DrandFlow(cfg, expression_task("expr-g"), register=False)
+    guessed = bc.value(probe.tb.sign(10**6))
+    a = [bounded.coordinate(probe.net, probe.wid, guessed, j, "x") for j in range(bounded.POINTS)]
+    forged = "(x + 1)**2 + " + "*".join(f"(x - {v})" for v in a)
+    f = DrandFlow(cfg, expression_task("expr-g", answer=forged))
+    assert f.wid == probe.wid
+    ref, ans = bounded.parse("(x + 1)**2"), bounded.parse(forged)
+    assert bounded.compare(ans, ref, beacon=bounded.Beacon(f.net, f.wid, guessed)).equal  # passes there
+    f.contribute().publish().reveal()
+    f.tick()
+    f.relay(f.named("points"))
+    outs = f.cr["outcomes"]
+    assert outs and all(o["method"] == "exact" and o["result"]["outcome"] == "failed" for o in outs.values())

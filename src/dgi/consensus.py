@@ -49,6 +49,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from .beacon import DrandChain
+
 # Defaults for the genesis file's consensus parameters.
 MAX_BLOCK_BYTES = 21 * 1024 * 1024  # the block size limit (§13.2 item 4)
 # The largest deadline-sensitive operation, as it travels (its canonical encoding). Checkpoints
@@ -123,6 +125,11 @@ class ConsensusParams:
     # Checkpoints saying finality_status "local_mock" are accepted only when re-reading a ledger written
     # before Amendment 19 (§36.3 item 8); no network sets it:
     local_mock_finality: bool = False
+    # On a drand network, a use names the first round due at or after its block's time + beacon_margin_ms,
+    # and the naming stands if the next block's time + beacon_skew_ms is not after that round's due time
+    # (ADR 0009 §3 items 3 and 10). Unused on a stand-in network:
+    beacon_margin_ms: int = 15000
+    beacon_skew_ms: int = 5000
 
     @property
     def max_extension_bytes(self) -> int:
@@ -173,16 +180,22 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "registration_window", "workflow_retention", "max_retirements_per_block",
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
-                 "validator_proposal_window", "node_suspension_max"):
+                 "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
+    if params.beacon_skew_ms >= params.beacon_margin_ms:
+        raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
     if type(params.local_mock_finality) is not bool:
         raise GenesisError("local_mock_finality must be true or false (ADR 0007 §36.3 item 8)")
     if type(params.checkpoints_without_grant) is not bool:
         raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:
         raise GenesisError("block_interval_ms must be a non-negative integer (ADR 0007 §18)")
+    # With no pause between blocks (0) the window's span is not fixed by the interval, and is not checked.
+    if params.block_interval_ms and params.beacon_margin_ms >= params.assignment_window * params.block_interval_ms:
+        raise GenesisError("beacon_margin_ms must be below the assignment window's span at the block interval "
+                           "(ADR 0009 §3 item 10)")
     if 3 * params.max_operator_power_permille >= 1000:
         raise GenesisError("max_operator_power_permille must be below a third (ADR 0007 §34.3 item 10)")
     if params.e_max > E_MAX_LIMIT:
@@ -294,6 +307,8 @@ class Genesis:
     # Each validator's operator (Amendment 17, §34.3 item 1): (the validator's public key as hex, the
     # operator_id, the operator's public key). Every validator is named once, when there are any.
     validator_operators: tuple[tuple[str, str, str], ...] = ()
+    # The beacon (ADR 0009 §3 item 1): a drand network's chain information, or None for the stand-in.
+    beacon: DrandChain | None = None
 
     def __post_init__(self) -> None:
         if self.params.vote_extensions and not self.validators:
@@ -341,7 +356,9 @@ class Genesis:
                 # Named only when listed, as checker operators are.
                 **({"validator_operators": [{"public_key": k, "operator_id": o, "operator_public_key": ok}
                                             for k, o, ok in self.validator_operators]}
-                   if self.validator_operators else {})}
+                   if self.validator_operators else {}),
+                # Named only on a drand network, so a stand-in genesis keeps its form (ADR 0009 §3 item 9).
+                **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:
@@ -401,6 +418,11 @@ def vote_extension_sign_bytes(extension: bytes, height: int, round_: int, chain_
 def role_key(grant_id: str) -> bytes:
     """A role's key in the reports: the hash of its grant id (§10.6.3 item 2)."""
     return hashlib.sha256(grant_id.encode("utf-8")).digest()
+
+
+def beacon_round_key(round_: int) -> bytes:
+    """A named drand round's key in the reports (ADR 0009 §3 item 5): forced like a role's operation."""
+    return hashlib.sha256(f"beacon-round:{round_}".encode()).digest()
 
 
 def answer_role_key(grant_id: str) -> bytes:

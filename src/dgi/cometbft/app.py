@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import environment
+from ..beacon import BeaconError, DrandChain
 from ..consensus import (
     ConsensusParams,
     Genesis,
@@ -107,7 +108,7 @@ class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
-GENESIS_FIELDS = {"checker_operators", "environment", "params", "recoveries", "validator_operators"}
+GENESIS_FIELDS = {"beacon", "checker_operators", "environment", "params", "recoveries", "validator_operators"}
 DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
 
@@ -153,9 +154,17 @@ def load_genesis(path: Path) -> Genesis:
             not isinstance(c, dict) or set(c) != {"public_key", "operator_id", "operator_public_key"} for c in ops):
         raise GenesisMismatch("validator_operators is a list of {public_key, operator_id, operator_public_key} "
                               "(Amendment 17)")
+    beacon = dgi.get("beacon")
+    if beacon is not None:  # a drand network (ADR 0009 §3 item 1)
+        if not isinstance(beacon, dict) or beacon.get("source") != "drand":
+            raise GenesisMismatch("beacon is a drand network's chain information, with source 'drand' (ADR 0009)")
+        try:
+            beacon = DrandChain.from_dict({k: v for k, v in beacon.items() if k != "source"})
+        except BeaconError as e:
+            raise GenesisMismatch(f"beacon: {e}") from None
     genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries,
                       tuple((c["operator_id"], c["public_key"]) for c in listed),
-                      tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops))
+                      tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops), beacon)
     # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery
@@ -300,11 +309,15 @@ class AbciApplication:
         path = self.home / BYZANTINE
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def _block(self, height: int, block_hash: bytes, commit_round: int, txs: list[str]) -> Block:
+    def _block(self, height: int, block_hash: bytes, commit_round: int, txs: list[str], time: Any = None) -> Block:
+        """``time``: the header's (a protobuf Timestamp), carried on a drand network only (ADR 0009 §3 item 2)."""
         _, app_hash = self.app.info()
+        time_ms = None
+        if self.genesis.beacon is not None and time is not None:
+            time_ms = time.seconds * 1000 + time.nanos // 1_000_000
         return Block(chain_id=self.genesis.chain_id, height=height, last_block_hash=self.app.last_block_hash,
                      last_app_hash=app_hash, last_commit_round=commit_round, txs=tuple(txs),
-                     engine_hash=hash_text(block_hash))
+                     engine_hash=hash_text(block_hash), time_ms=time_ms)
 
     def _reports(self, commit: Any, height: int) -> dict[str, Any] | None:
         if not self.app.extensions_at(height):
@@ -402,7 +415,7 @@ class AbciApplication:
         r = req.process_proposal
         txs = [_text(tx) for tx in r.txs]
         reason = "an operation is not UTF-8" if None in txs else self.app.proposal_error(
-            self._block(r.height, r.hash, r.proposed_last_commit.round, txs))  # type: ignore[arg-type]
+            self._block(r.height, r.hash, r.proposed_last_commit.round, txs, r.time))  # type: ignore[arg-type]
         accept = reason is None
         extra: dict[str, Any] = {}
         if not accept:  # why, and the reports it carried, for the tests and the build record
@@ -432,7 +445,7 @@ class AbciApplication:
         txs = [_text(tx) for tx in r.txs]
         if None in txs:
             raise RuntimeError(f"decided block {r.height} holds an operation that is not UTF-8")
-        block = self._block(r.height, r.hash, r.decided_last_commit.round, txs)  # type: ignore[arg-type]
+        block = self._block(r.height, r.hash, r.decided_last_commit.round, txs, r.time)  # type: ignore[arg-type]
         # Double signs and the last commit's signers, for the validator set (Amendment 17, §34.3 item 8).
         bad = tuple(sorted({m.validator.address.hex().upper() for m in r.misbehavior if m.type == DUPLICATE_VOTE}))
         signed = tuple(sorted(v.validator.address.hex().upper() for v in r.decided_last_commit.votes
@@ -561,7 +574,11 @@ def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:
         role, node = a["role"], a["node_id"]
         roles[role] = {"node_id": node, "grant_id": machine.active_grant(wf, role, node),
                        "deadline": machine.role_deadline(wf, role, node)}
-    return {"height": wf.height, "seed_delay": wf.body["seed_delay"], "outcome": wf.outcome, "roles": roles}
+    view = {"height": wf.height, "seed_delay": wf.body["seed_delay"], "outcome": wf.outcome, "roles": roles}
+    if machine.beacon is not None:  # its beacon uses and its draw's seed (ADR 0009 §3 item 4)
+        view["beacon_uses"] = {k: u for k, u in machine.state.beacon_uses.items() if u["workflow_id"] == workflow_id}
+        view["seed"] = None if wf.assignment is None else wf.assignment["seed"]
+    return view
 
 
 def _op_id(tx: str) -> str | None:

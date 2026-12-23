@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: python -m pip install -e .
+        run: python -m pip install -e ".[test]"
       - name: Code sandbox (bubblewrap)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
@@ -100,7 +100,7 @@ jobs:
         if: steps.attack-cache.outputs.cache-hit != 'true'
         run: bash tests/cometbft/build-attack.sh ~/cometbft-attack-bin/cometbft
       - name: Install
-        run: python -m pip install -e ".[cometbft]"
+        run: python -m pip install -e ".[cometbft,test]"
       - name: Four validators (tests/test_cometbft.py)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft DGI_COMETBFT_ATTACK_BIN=~/cometbft-attack-bin/cometbft
