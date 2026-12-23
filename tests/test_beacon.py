@@ -559,10 +559,18 @@ def test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure():
         def do_GET(self):
             import json as _json
 
+            if self.server.mode == "stall":
+                time.sleep(0.8)  # before the status line and headers
             self.send_response(200)
             self.end_headers()
             if self.server.mode == "long":
                 self.wfile.write(b'{"pad": "' + b"x" * 100_000 + b'"}')
+            elif self.server.mode == "stall":  # nothing before the deadline would end it
+                time.sleep(0.8)
+                self.wfile.write(b'{"round": 5, ')
+                self.wfile.flush()
+                time.sleep(0.8)
+                self.wfile.write(_json.dumps(good).encode()[13:])
             elif self.server.mode == "slow":
                 for b in _json.dumps(good).encode():
                     self.wfile.write(bytes([b]))
@@ -575,7 +583,7 @@ def test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure():
             pass
 
     servers = {}
-    for mode in ("long", "slow", "good"):
+    for mode in ("long", "slow", "stall", "good"):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         srv.mode = mode
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -584,6 +592,15 @@ def test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure():
     assert HttpRelay(tb.chain, (servers["slow"],), timeout=1.0)(5) is None  # about 6 s in all
     assert HttpRelay(tb.chain, (servers["slow"],), timeout=30.0)(5) == tb.sign(5)  # slow, but in time
     assert HttpRelay(tb.chain, (servers["long"], servers["slow"], servers["good"]), timeout=1.0)(5) == tb.sign(5)
+    # Each step of a stalling relay is within the timeout; together they are not: the call still
+    # returns within it (§9 item 39), and the next relay is used.
+    start = time.monotonic()
+    assert HttpRelay(tb.chain, (servers["stall"],), timeout=1.0)(5) is None
+    assert time.monotonic() - start < 1.3
+    start = time.monotonic()
+    assert HttpRelay(tb.chain, (servers["stall"], servers["good"]), timeout=1.0)(5) == tb.sign(5)
+    assert time.monotonic() - start < 2.3
+    assert HttpRelay(tb.chain, (servers["stall"],), timeout=10.0)(5) == tb.sign(5)  # within a longer timeout
 
 
 def test_a_validator_relays_r_star_after_the_requester_stops(cfg):

@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) is Proposed. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -321,6 +321,17 @@ The owner took the recommended answer to each, on 2026-12-23.
 | C | `tests/test_ci_lists.py::test_the_cometbft_job_runs_every_test_that_needs_the_binary`; CI on this change runs both files | passes locally; CI below |
 
 38. **The suite:** 1,338 tests (4 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (a2eb7a0): the experiment is identical; the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
+
+**A further fix to the build (2026-12-23)**
+
+- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend. Found by the owner's review after items 33 to 38 were merged. It changes no state and no rule of the state machine.
+
+39. **The relay's total timeout was not strict** (correcting item 35). Item 35 says a request that takes longer than its timeout T in all is given up on. That held only between reads. The deadline was checked before each read, but each read could block for a full T, and opening the request (connecting, TLS, and reading the status line and headers) used T for each step before the first check. DNS resolution was not bounded at all. A request could therefore last about 2T or more. Validators' proposals were never delayed by it, since they read only the rounds their relay already holds; the runner and `dgi beacon-relay` wait on it. Now:
+    - **The caller's wait is strict.** Each request runs in a daemon thread, and the caller waits for it no longer than T from the start of the call, connecting, TLS and DNS included. A request not finished by then is that relay's failure, and the next relay is tried.
+    - **An abandoned request ends soon.** In the thread, `urlopen` and every read are given only the time left as their socket timeout, so a request past its deadline stops at its next socket step. A DNS lookup that hangs is the only step this does not bound; the thread is a daemon and holds nothing the relay waits for.
+    - **The 4,096-byte limit is unchanged.**
+40. **Test.** `tests/test_beacon.py::test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure` gains a relay that waits 0.8 s before its headers and 0.8 s again in its body, each step within a 1 s timeout. The call now returns within 1.3 s and moves on to the next relay; on the code before this fix it took 1.6 s and the test fails. With a 10 s timeout the same relay's round is returned.
+41. **The suite:** 1,338 tests, all pass, none skipped, the CometBFT tests included. No test is new: the relay test gains the stalling relay. The change touches only the relay's HTTP fetch, outside the state machine and the mock runs. Ruff finds nothing in the changed files.
 
 ## 10. Amendment 1: candidate rounds and the identity test's bound
 
