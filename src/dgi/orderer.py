@@ -253,7 +253,12 @@ class BlockStore:
             elif meta != want:
                 raise RecoveryError(f"{path.name} was written for {meta}, not {want}")
             row = db.execute("SELECT data FROM base WHERE idx = 0").fetchone()
+            orphan = row is None and db.execute("SELECT 1 FROM trusted").fetchone() is not None
         db.close()
+        if orphan:
+            # The base and its trusted app hash are written together; one without the other is a
+            # damaged store, not one that starts from the genesis (§35.9 item 26).
+            raise RecoveryError(f"{path.name} keeps a trusted app hash but its base snapshot is missing")
         if row is not None:
             self._base_height = json.loads(row[0])["height"]
 
@@ -851,6 +856,8 @@ class Application:
     def _load_base(self) -> None:
         base = self.store.base()
         if base is None:
+            if self.store.trusted() is not None:
+                raise RecoveryError("the store keeps a trusted app hash but its base snapshot is missing")
             return
         raw, chunks = base
         try:
