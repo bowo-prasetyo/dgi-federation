@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -203,7 +203,7 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 ## 9. Build record
 
-- **Status:** **Proposed** (2026-12-23), with the build. For the owner to accept or amend, with the additions and departures of items 14 to 22.
+- **Status:** **Accepted** (2026-12-23), by the owner, as written, with the additions and departures of items 14 to 22. Proposed 2026-12-23, with the build.
 
 **What is built**
 
