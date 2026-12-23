@@ -56,6 +56,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .beacon import DrandChain
 from .consensus import (
     ConsensusParams,
     Genesis,
@@ -202,7 +203,7 @@ class SimValidator:
     def submit(self, tx: str) -> Result:
         return submit_to(self.app, self.pool, tx)
 
-    def proposal(self, height: int, round_: int, commit_round: int) -> Block | None:
+    def proposal(self, height: int, round_: int, commit_round: int, time_ms: int | None = None) -> Block | None:
         """Its proposal for ``height``, or None if it cannot make one: a validator without the
         extended commit of the last height does not propose (§10.6.7 item 2)."""
         reports = None
@@ -221,7 +222,7 @@ class SimValidator:
             txs = self.propose(self, height, round_, txs)
         _, app_hash = self.app.info()
         return Block(chain_id=self.chain_id, height=height, last_block_hash=self.app.last_block_hash,
-                     last_app_hash=app_hash, last_commit_round=commit_round, txs=tuple(txs))
+                     last_app_hash=app_hash, last_commit_round=commit_round, txs=tuple(txs), time_ms=time_ms)
 
     def extension(self, block: Block) -> bytes:
         ext = self.app.extend_vote(block.hash, self.pool.txs())
@@ -305,6 +306,14 @@ class SimulatedNetwork:
     # Name an operator for each validator, so the set is in the state and changes by operations
     # (Amendment 17): validator i is operator ``validator-operator-<i>``'s.
     operators: bool = False
+    # A drand network (ADR 0009): its beacon, and the network's true time, in milliseconds, at the
+    # first block; it moves on by ``step_ms`` with each block. A validator's clock is the true time
+    # plus its entry in ``clock_offset_ms`` (a test sets faulty clocks); a block's time is the
+    # power-weighted median of the clocks of the precommits that committed the block before it,
+    # as CometBFT's BFT time is (ADR 0009 §3 item 2).
+    beacon: DrandChain | None = None
+    start_ms: int = 0
+    step_ms: int = 1000
 
     def __post_init__(self) -> None:
         powers = self.powers or [1] * self.n
@@ -313,7 +322,11 @@ class SimulatedNetwork:
         named = tuple((public_bytes(k).hex(), self.validator_operator(i), self.operator_key(i).public)
                       for i, k in enumerate(keys)) if self.operators else ()
         self.genesis = Genesis(self.chain_id, tuple(Validator(public_bytes(k), p) for k, p in zip(keys, powers)),
-                               self.params, validator_operators=named)
+                               self.params, validator_operators=named, beacon=self.beacon)
+        self.now_ms = self.start_ms
+        self.clock_offset_ms: dict[int, int] = {}
+        self._commit_clocks: list[tuple[int, int]] = []  # (power, clock) of the last commit's precommits
+        self._last_time_ms = 0
         self.validators = [self._open(i) for i in range(self.n)]
         self.rounds: list[Round] = []
         # Who proposes each round: rotation by height and round, unless a test fixes it.
@@ -483,10 +496,11 @@ class SimulatedNetwork:
     def step(self) -> Block:
         """Run rounds until a block is committed at the next height."""
         height = self.height + 1
+        time_ms = self._block_time()
         for round_ in range(self.max_rounds):
             index = self.proposer_for(height, round_)
             proposer = self.validators[index]
-            block = None if proposer.down else proposer.proposal(height, round_, self.commit_round)
+            block = None if proposer.down else proposer.proposal(height, round_, self.commit_round, time_ms)
             record = Round(height, round_, index, proposed=block is not None)
             self.rounds.append(record)
             if block is None:
@@ -501,8 +515,33 @@ class SimulatedNetwork:
                 continue  # too few valid precommits: the round times out
             record.committed = True
             self._commit(block, round_, votes)
+            self._commit_clocks = self._pending_clocks
+            if time_ms is not None:
+                self._last_time_ms = time_ms
+            self.now_ms += self.step_ms
             return block
         raise RuntimeError(f"no block committed at height {height} in {self.max_rounds} rounds")
+
+    def clock_ms(self, i: int) -> int:
+        """Validator ``i``'s clock now: the true time plus its offset."""
+        return self.now_ms + self.clock_offset_ms.get(i, 0)
+
+    def _block_time(self) -> int | None:
+        """The next block's time on a drand network: the power-weighted median of the last commit's
+        precommit clocks, as CometBFT's ``weightedMedian``; the true time when there is no such commit
+        (the first block, or after a restart). Kept increasing. None on a stand-in network."""
+        if self.beacon is None:
+            return None
+        clocks = sorted(self._commit_clocks, key=lambda pc: pc[1])
+        t = self.now_ms
+        if clocks:
+            half, acc = sum(p for p, _ in clocks) // 2, 0
+            for p, c in clocks:
+                acc += p
+                if acc > half:
+                    t = c
+                    break
+        return max(t, self._last_time_ms + 1)
 
     def run(self, blocks: int) -> list[Block]:
         return [self.step() for _ in range(blocks)]
@@ -512,6 +551,7 @@ class SimulatedNetwork:
         ``VerifyVoteExtension`` and reject a precommit that fails it: it counts for nothing, and
         is not in the extended commit."""
         votes, power = [], 0
+        self._pending_clocks: list[tuple[int, int]] = []
         for v in voters:
             if self.power_at(v, block.height) == 0:
                 continue  # not in the set at this height: it does not vote (Amendment 17)
@@ -519,6 +559,7 @@ class SimulatedNetwork:
             if all(other.app.verify_vote_extension(ext, block.hash) for other in self.running if other is not v):
                 votes.append(make_vote(v.key, ext, block.height, round_, self.chain_id))
                 power += self.power_at(v, block.height)
+                self._pending_clocks.append((self.power_at(v, block.height), self.clock_ms(v.index)))
         return votes, power
 
     def _commit(self, block: Block, round_: int, votes: list[dict[str, str]]) -> None:

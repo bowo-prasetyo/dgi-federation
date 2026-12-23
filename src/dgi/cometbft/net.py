@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import environment
+from ..beacon import DrandChain
 from ..consensus import ConsensusParams
 from ..keys import KeyPair
 
@@ -120,6 +121,8 @@ class LocalNet:
     # Each application offers a snapshot every this many heights (Amendment 18, §35.3 item 1); 0: none.
     snapshot_interval: int = 0
     snapshot_keep: int = 2
+    # The genesis's drand beacon (ADR 0009 §3 item 1); None: the stand-in.
+    beacon: DrandChain | None = None
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
@@ -136,6 +139,8 @@ class LocalNet:
             else "0"
         genesis["consensus_params"]["block"]["max_bytes"] = str(self.params.max_block_bytes + CMT_BLOCK_OVERHEAD)
         genesis["app_state"] = {"dgi": {"params": asdict(self.params), "environment": environment.pinned()}}
+        if self.beacon is not None:
+            genesis["app_state"]["dgi"]["beacon"] = {"source": "drand", **self.beacon.to_dict()}
         if self.checker_operators:
             genesis["app_state"]["dgi"]["checker_operators"] = [
                 {"operator_id": o, "public_key": k} for o, k in self.checker_operators]
@@ -394,7 +399,8 @@ class LocalNet:
                            if e.get("type") == "tendermint/DuplicateVoteEvidence"})
         return {"hash": b["block_id"]["hash"], "proposer": b["block"]["header"]["proposer_address"],
                 "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": last_commit["round"],
-                "txs": txs, "signers": signers if last_commit.get("signatures") else None, "misbehaviour": evidence}
+                "txs": txs, "signers": signers if last_commit.get("signatures") else None, "misbehaviour": evidence,
+                "time_ms": rfc3339_ms(b["block"]["header"]["time"])}
 
     def results(self, height: int, i: int = 0) -> list[int]:
         r = self.rpc(i, "block_results", height=height)
@@ -457,4 +463,13 @@ class LocalNet:
             raise RuntimeError(r["response"].get("log", "query failed"))
         return json.loads(base64.b64decode(r["response"]["value"]))
 
-__all__ = ["BINARY_ENV", "LocalNet", "Node"]
+def rfc3339_ms(text: str) -> int:
+    """CometBFT's header time (RFC 3339, UTC, up to nanoseconds) in milliseconds since the epoch."""
+    import datetime
+
+    main, _, frac = text.rstrip("Z").partition(".")
+    seconds = int(datetime.datetime.fromisoformat(main).replace(tzinfo=datetime.UTC).timestamp())
+    return seconds * 1000 + int((frac + "000")[:3])
+
+
+__all__ = ["BINARY_ENV", "LocalNet", "Node", "rfc3339_ms"]

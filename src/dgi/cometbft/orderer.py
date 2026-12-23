@@ -243,7 +243,8 @@ class NetworkOrderer:
                               last_app_hash=app_hash, last_commit_round=int(raw["last_commit_round"]),
                               txs=tuple(raw["txs"]), engine_hash=hash_text(bytes.fromhex(raw["hash"])),
                               misbehaviour=tuple(raw["misbehaviour"]),
-                              signers=None if raw["signers"] is None else tuple(raw["signers"]))
+                              signers=None if raw["signers"] is None else tuple(raw["signers"]),
+                              time_ms=raw["time_ms"] if self.genesis.beacon is not None else None)
                 with self.app.lock:
                     results, app_hash = self.app.finalize_block(block)
                     self.app.commit()

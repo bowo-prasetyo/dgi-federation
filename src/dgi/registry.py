@@ -60,8 +60,9 @@ from pathlib import Path
 from typing import Any
 
 from . import acceptance, calibration, records, schemas, selection
+from .beacon import DRAND, DRAW, POINTS, BeaconRules, DrandChain
 from .canonical import content_hash, hash_value
-from .consensus import ConsensusParams, answer_role_key, role_key
+from .consensus import ConsensusParams, answer_role_key, beacon_round_key, role_key
 from .keys import KeyPair, verify
 from .nodes import LEDGER_REASONS, NodeRules
 from .provenance import NodeSpec, provenance_differences
@@ -115,11 +116,13 @@ REVEAL_GATE_PERMILLE = 100
 MIN_ATTESTATIONS = 2
 OUTCOMES = ("passed", "failed", "error", "not_applicable", "skipped")
 MAX_ATTESTED_TEXT = 2000  # characters of an attested method or detail
-# No identity test under the stand-in beacon (§11.5.1 item 9): the state machine has no beacon round
-# r* to draw points from until the beacon ADR names one, so a comparison of expressions with
-# variables is not covered and falls back to attestation. The test itself is code
-# (:func:`dgi.verification.bounded.compare`), tested with fixed round values.
+# No identity test under the stand-in beacon (§11.5.1 item 9): a network that names the stand-in has
+# no beacon round r* to draw points from, so a comparison of expressions with variables is not
+# covered and falls back to attestation. A network whose genesis names drand runs the test on the
+# round r* its reveal named (ADR 0009 §3 item 7; :meth:`StateMachine._points_beacon`).
 IDENTITY_TEST_BEACON = None
+# Where a named drand round sorts among forced operations: after every role's (ADR 0009 §3 item 5).
+BEACON_ROUND_ORDER = 2 ** 62
 
 
 class RegistryError(ValueError):
@@ -245,6 +248,15 @@ class RegistryState:
     beacon_next: int = 1  # the next round's number
     beacon_pruned_height: int = 0  # the height of the last round pruned, 0 if none
     beacon_seed: str | None = None  # fixed by the first beacon round
+    # On a drand network (ADR 0009 §3 items 3 to 5): each waiting use of beacon randomness, by
+    # "<kind>:<workflow_id>" -> {"kind", "workflow_id", "namings": [[height, time_ms, round], ...],
+    # "stood_at"}; the uses whose last naming has not stood yet, with that naming's height; how many uses
+    # name each round now; and the recorded rounds, by round -> {"value", "height"}, kept while a use
+    # names them.
+    beacon_uses: dict[str, dict[str, Any]] = field(default_factory=dict)
+    beacon_unchecked: dict[str, int] = field(default_factory=dict)
+    beacon_wanted: dict[int, int] = field(default_factory=dict)
+    drand_rounds: dict[int, dict[str, Any]] = field(default_factory=dict)
     issuer_sequence: int = 0  # grants issued by the selection protocol
     records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
     withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
@@ -360,7 +372,7 @@ COLLECTIONS = (
     "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
-    "validator_affiliations", "node_keys",
+    "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -649,7 +661,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "recordCheckpoint": "the checkpoint id, never removed; and a role's grant, used once, or the signers' sequences",
     "registerWorkflow": "the workflow id while it is in the state; once it has retired, its register_by, which "
                         "the id carries (Amendment 14)",
-    "beaconRound": "the round, which must be the next",
+    "beaconRound": "the round, which must be the next; on a drand network, the round, recorded once while a use "
+                   "names it",
     "roleAssignment": "the workflow's assignment, made once",
     "recordWithdrawal": "the role's grant, which leaves the issued status once",
     "assignCorroboration": "the workflow's third solver, drawn once",
@@ -694,7 +707,8 @@ CHECK_CACHE_SIZE = 256
 
 @dataclass(frozen=True)
 class BlockContext:
-    """What ordering supplies once per block (ADR 0007 §3.1, §11.6 item 6). No time."""
+    """What ordering supplies once per block (ADR 0007 §3.1, §11.6 item 6). The block's time is read
+    only to name beacon rounds, on a drand network (ADR 0009 §3 item 2)."""
 
     height: int
     network_id: str
@@ -704,6 +718,7 @@ class BlockContext:
     # signing in the block, and those that signed the last commit (None: not known).
     misbehaviour: tuple[str, ...] = ()
     signers: tuple[str, ...] | None = None
+    time_ms: int | None = None  # the block's (median) time, in milliseconds since the Unix epoch
 
 
 @dataclass(frozen=True)
@@ -746,9 +761,12 @@ def used_id(operation: Any, payload: Any) -> str:
 
 def deadline_sensitive(operation: Any, payload: Any) -> bool:
     """Is this, by its form, an operation for a role with a deadline (§10.6.3 item 1)? A checkpoint
-    under a grant, a ``no_answer`` or ``withdrawn`` event, or a ``publishAnswer`` (§11.5 Revision 6)."""
+    under a grant, a ``no_answer`` or ``withdrawn`` event, or a ``publishAnswer`` (§11.5 Revision 6).
+    A drand ``beaconRound`` is reported and forced the same way (ADR 0009 §3 item 5)."""
     if not isinstance(payload, dict):
         return False
+    if operation == "beaconRound":
+        return payload.get("source") == DRAND and type(payload.get("round")) is int
     if operation == "publishAnswer":
         return isinstance(payload.get("workflow_id"), str) and isinstance(payload.get("role"), str)
     if operation == "recordCheckpoint":
@@ -760,7 +778,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, NodeRules):
+class StateMachine(ValidatorRules, NodeRules, BeaconRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -774,9 +792,12 @@ class StateMachine(ValidatorRules, NodeRules):
 
     def __init__(self, network_id: str, params: ConsensusParams | None = None,
                  checker_operators: tuple[tuple[str, str], ...] = (),
-                 validators: tuple[tuple[bytes, int, str, str], ...] = ()) -> None:
+                 validators: tuple[tuple[bytes, int, str, str], ...] = (),
+                 beacon: DrandChain | None = None) -> None:
         self.network_id = network_id
         self.params = params or ConsensusParams()
+        # The genesis's drand beacon, or None for the stand-in (ADR 0009 §3 items 1 and 9).
+        self.beacon = beacon
         # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
         # may attest. Empty: the open mode, in which any operator may (Amendment 8).
         self.checker_operators: dict[str, str] = dict(checker_operators)
@@ -851,6 +872,7 @@ class StateMachine(ValidatorRules, NodeRules):
         if self._block is None:
             raise RuntimeError("no block is open")
         self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
+        self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
         self._close_workflows(self._block.height)
@@ -954,9 +976,14 @@ class StateMachine(ValidatorRules, NodeRules):
         self.archive[wid] = {"retired_at": height, "workflow": wf, "checkpoints": checkpoints}
 
     # -- role assignment deadline and beacon rounds (ADR 0007 Amendment 15, §32.3 items 1 and 2) ----
-    def assignment_deadline(self, wf: WorkflowState) -> int:
+    def assignment_deadline(self, wf: WorkflowState) -> int | None:
         """The height before which a workflow must be assigned: its registration height, plus its
-        ``seed_delay``, plus ``assignment_window`` (§32.3 item 1)."""
+        ``seed_delay``, plus ``assignment_window`` (§32.3 item 1). On a drand network, the height at
+        which its draw's round stood plus ``assignment_window``; None while it has not stood
+        (ADR 0009 §3 item 4)."""
+        if self.beacon is not None:
+            stood = self.draw_stood_at(wf.workflow_id)
+            return None if stood is None else stood + self.params.assignment_window
         return wf.height + wf.body["seed_delay"] + self.params.assignment_window
 
     def _prune_beacons(self, height: int) -> None:
@@ -1026,6 +1053,8 @@ class StateMachine(ValidatorRules, NodeRules):
                 wf = self.state.workflows.get(wid)
                 if wf is not None and wf.assignment is None and wf.outcome is None:
                     wf.outcome = "unassigned"
+                    if self.beacon is not None:
+                        self.release_use(DRAW, wid)
                     self._ending.setdefault(wid, False)
                     self.touched["workflows"].add(wid)
                 continue
@@ -1112,6 +1141,8 @@ class StateMachine(ValidatorRules, NodeRules):
         queue = state.settlement_queue
         while state.settlement_head < state.settlement_tail and budget > 0:
             wf = state.workflows[queue[state.settlement_head]]
+            if self.beacon is not None and not self._points_ready(wf):
+                break  # the head waits for its r*, and the queue behind it (ADR 0009 §3 item 6)
             if self._uncompared(wf):
                 budget = self._compare(wf, height, budget)
                 if self._uncompared(wf):
@@ -1126,6 +1157,41 @@ class StateMachine(ValidatorRules, NodeRules):
         for wid in sorted(self._attested):
             self._settle_attested(self.state.workflows[wid], height)
         self._attested = set()
+
+    def _points_ready(self, wf: WorkflowState) -> bool:
+        """On a drand network: whether a revealed workflow has its round r* (ADR 0009 §3 items 4 and 6).
+        Once it has, the round goes into the workflow's checks as ``beacon`` and the use is released.
+        Until then the workflow waits at the front of the queue, with no other source of randomness.
+        A workflow whose comparisons need no identity test (none has variables) does not wait."""
+        cr = wf.checks
+        if "beacon" in cr:
+            return True
+        ready = self.ready_round(POINTS, wf.workflow_id)
+        if ready is None and self._needs_points(wf):
+            return False
+        cr["beacon"] = ready
+        self.release_use(POINTS, wf.workflow_id)
+        self.touched["workflows"].add(wf.workflow_id)
+        return True
+
+    def _needs_points(self, wf: WorkflowState) -> bool:
+        """Whether a comparison of the workflow needs the identity test, so its round r*."""
+        verifier = self.verifier_of(wf)
+        for role in self._uncompared(wf):
+            content = self._answer_content(wf.checks["answers"][role]["text"])
+            if content is None:
+                continue
+            try:
+                bounded.recompute(verifier, content.get("answer"), beacon=None, raise_needs_beacon=True)
+            except bounded.NeedsBeacon:
+                return True
+        return False
+
+    def _points_beacon(self, wf: WorkflowState) -> bounded.Beacon | None:
+        if self.beacon is None:
+            return IDENTITY_TEST_BEACON
+        r = wf.checks.get("beacon")
+        return None if r is None else bounded.Beacon(self.network_id, wf.workflow_id, r["value"])
 
     def verifier_of(self, wf: WorkflowState) -> dict[str, Any]:
         """A revealed workflow's full verifier: its registered comparison and its revealed checks."""
@@ -1163,7 +1229,7 @@ class StateMachine(ValidatorRules, NodeRules):
         for role in roles:
             content = self._answer_content(cr["answers"][role]["text"])
             found = None if content is None else bounded.recompute(
-                verifier, content.get("answer"), beacon=IDENTITY_TEST_BEACON, identity_test=not high_stakes)
+                verifier, content.get("answer"), beacon=self._points_beacon(wf), identity_test=not high_stakes)
             if found is None:
                 cr["attest_roles"].append(role)
             else:
@@ -1421,6 +1487,11 @@ class StateMachine(ValidatorRules, NodeRules):
         withdrawal), in current state; None if it is not deadline-sensitive or its role is not open."""
         if not deadline_sensitive(operation, payload):
             return None
+        if operation == "beaconRound":
+            round_ = payload["round"]
+            if round_ not in self._forceable_rounds(self._exec_height()):
+                return None
+            return beacon_round_key(round_), BEACON_ROUND_ORDER
         if operation == "publishAnswer":
             wf = self.state.workflows.get(payload["workflow_id"])
             role = None if wf is None else self._answer_role(wf, payload["role"])
@@ -1449,7 +1520,14 @@ class StateMachine(ValidatorRules, NodeRules):
     def roles_with_deadline(self, height: int) -> dict[bytes, int]:
         """Role key -> deadline, for the roles with a deadline at or after ``height``, open or
         answer-pending: the roles an operation can still be forced for in the block at ``height``
-        (§10.6.3 item 14). The deadline is the last height an operation for the role may be applied at."""
+        (§10.6.3 item 14). The deadline is the last height an operation for the role may be applied at.
+        On a drand network, the named rounds that may be forced follow, after every role."""
+        roles = self._deadline_roles(height)
+        for round_ in self._forceable_rounds(height, len(roles)):
+            roles[beacon_round_key(round_)] = BEACON_ROUND_ORDER
+        return roles
+
+    def _deadline_roles(self, height: int) -> dict[bytes, int]:
         roles = {}
         for gid, wid in self.state.open_grants.items():
             wf = self.state.workflows[wid]
@@ -1468,6 +1546,17 @@ class StateMachine(ValidatorRules, NodeRules):
                 for role in self._pending_answers(self.state.workflows[wid]):
                     roles[answer_role_key(cr["answer_roles"][role]["grant_id"])] = last
         return roles
+
+    def _forceable_rounds(self, height: int, roles: int | None = None) -> list[int]:
+        """The named drand rounds not yet recorded that reports may force in the block at ``height``
+        (ADR 0009 §3 item 5): the lowest, in the room the roles with a deadline leave under G_max, so
+        the bounds of §10.6.3 item 6 hold as they are. None on a stand-in network."""
+        if self.beacon is None or not self.state.beacon_wanted:
+            return []
+        if roles is None:
+            roles = len(self._deadline_roles(height))
+        room = max(self.params.g_max - roles, 0)
+        return sorted(r for r in self.state.beacon_wanted if r not in self.state.drand_rounds)[:room]
 
     # -- public queries ------------------------------------------------------
     @property
@@ -1567,6 +1656,7 @@ class StateMachine(ValidatorRules, NodeRules):
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         self.check_validators()  # Amendment 17
         self.check_nodes()  # Amendment 19
+        self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
         if sorted(state.beacons) != list(range(state.beacon_head, state.beacon_next)):
@@ -1578,7 +1668,10 @@ class StateMachine(ValidatorRules, NodeRules):
             raise RuntimeError("beacon rounds are not in height order")
 
     def seed_for(self, workflow_id: str) -> dict[str, Any] | None:
-        """The first beacon at or after height h + k, or None if it does not exist yet."""
+        """The first beacon at or after height h + k, or None if it does not exist yet. On a drand
+        network: the draw's named round, once it stood and is recorded (ADR 0009 §3 item 4)."""
+        if self.beacon is not None:
+            return self.ready_round(DRAW, workflow_id)
         wf = self.workflow(workflow_id)
         target = wf.height + wf.body["seed_delay"]
         # Rounds are recorded in height order, so a binary search finds the first (Amendment 12).
@@ -1604,6 +1697,9 @@ class StateMachine(ValidatorRules, NodeRules):
         """
         wf = self.workflow(workflow_id)
         seed = self.seed_for(workflow_id)
+        if seed is None and self.beacon is not None:
+            raise RegistryError(f"seed for {workflow_id} is not available yet: its named drand round has not stood "
+                                "or is not recorded (ADR 0009 §3 item 4)")
         if seed is None:
             raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
                                 f"{wf.height + wf.body['seed_delay']})")
@@ -1615,8 +1711,9 @@ class StateMachine(ValidatorRules, NodeRules):
             "selection_protocol": selection.SELECTION_PROTOCOL,
             "pool_height": wf.height,
             "pool_hash": wf.pool_hash,
-            "seed": {"source": selection.RANDOMNESS_SOURCE, "round": seed["round"], "height": seed["height"],
-                     "value": seed["value"]},
+            "seed": seed if self.beacon is not None else {
+                "source": selection.RANDOMNESS_SOURCE, "round": seed["round"], "height": seed["height"],
+                "value": seed["value"]},
             "independence_evidence": selection.INDEPENDENCE_EVIDENCE,
             "mode": wf.requirements["mode"],
             "insufficient_policy": wf.requirements["insufficient_policy"],
@@ -2003,6 +2100,9 @@ class StateMachine(ValidatorRules, NodeRules):
         k = body["seed_delay"]
         if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_SEED_DELAY:
             raise RegistryError(f"seed_delay must be an integer in 1..{MAX_SEED_DELAY}")
+        if self.beacon is not None and k != 1:
+            raise RegistryError("on a drand network the draw's round is named at registration, so seed_delay is 1 "
+                                "(ADR 0009 §3 item 4)")
         _check_requirements(body["requirements"])
         comparison = body["comparison"]
         if not isinstance(comparison, dict) or not set(comparison) <= set(COMPARISON_KEYS) \
@@ -2021,7 +2121,10 @@ class StateMachine(ValidatorRules, NodeRules):
                                                       pool=pool, pool_hash=hash_value(pool))
             self.state.workflows_by_task.setdefault(body["task_hash"], []).append(wid)
             self.state.task_first_registered.setdefault(task_key(body["task_hash"]), self._exec_height())
-            self._schedule(self.assignment_deadline(self.state.workflows[wid]), "assignment", wid)
+            if self.beacon is not None:  # the draw's round is named here (ADR 0009 §3 item 4); its
+                self.name_use(DRAW, wid)  # window is scheduled once the naming stands
+            else:
+                self._schedule(self.assignment_deadline(self.state.workflows[wid]), "assignment", wid)
             if checked:
                 self.state.workflows[wid].checks = {
                     "closed_at": None, "answer_deadline": None, "answer_roles": {}, "answers": {}, "missed": [],
@@ -2167,6 +2270,8 @@ class StateMachine(ValidatorRules, NodeRules):
                 self._settle_answers(wf, height)
             cr["revealed"] = {"height": height, "checks": checks, "salt": salt}
             self.state.enqueue(wf.workflow_id)
+            if self.beacon is not None:  # r* is named at h_rev (ADR 0009 §3 item 4)
+                self.name_use(POINTS, wf.workflow_id)
 
         return commit
 
@@ -2532,6 +2637,10 @@ class StateMachine(ValidatorRules, NodeRules):
         return commit
 
     def _validate_beacon(self, payload: dict[str, Any]):
+        if self.beacon is not None:  # a drand network takes drand rounds only (ADR 0009 §3 item 9)
+            return self._validate_drand_round(payload)
+        if isinstance(payload, dict) and payload.get("source") == DRAND:
+            raise RegistryError("this network names the stand-in beacon: it refuses drand rounds (ADR 0009 §3 item 9)")
         round_ = self.state.beacon_next
         seed = payload.get("beacon_seed")
         if not isinstance(seed, str) or not seed:
@@ -2559,7 +2668,8 @@ class StateMachine(ValidatorRules, NodeRules):
         wf = self.workflow(str(payload.get("workflow_id", "")))
         if wf.assignment is not None:
             raise RegistryError(f"workflow {wf.workflow_id} already has a role assignment")
-        if wf.outcome == "unassigned" or self._exec_height() >= self.assignment_deadline(wf):
+        deadline = self.assignment_deadline(wf)
+        if wf.outcome == "unassigned" or (deadline is not None and self._exec_height() >= deadline):
             raise RegistryError(f"workflow {wf.workflow_id}: its assignment window has passed at height "
                                 f"{self.assignment_deadline(wf)} (ADR 0007 §32.3 item 1)")
         full = self.prepare_role_assignment(wf.workflow_id)
@@ -2572,6 +2682,8 @@ class StateMachine(ValidatorRules, NodeRules):
         def commit() -> None:
             wf.assignment = payload
             wf.outcome = payload["outcome"]
+            if self.beacon is not None:
+                self.release_use(DRAW, wf.workflow_id)
             wf.current = [dict(a) for a in payload["assignments"]]
             wf.weakened = list(payload["weakened"])
             self._commit_grants(wf, payload["grants"])
@@ -2934,6 +3046,7 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
     outcomes = dict.fromkeys(kinds, 0)
     by_type: dict[str, dict[str, int]] = {}
     epsilons = []
+    rounds: dict[str, set[int]] = {}  # drand chain hash -> the rounds r* of identity tests (ADR 0009 §3 item 7)
     for wf in chosen:
         for o in wf.checks["outcomes"].values():
             if o["settled_by"] == "attested":
@@ -2941,6 +3054,9 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
             elif o["method"] == bounded.IDENTITY_TEST:
                 kind = "recomputed_identity_test"
                 epsilons.append(bounded.log2_epsilon(o["degree_bound"], o["points"]))
+                r = wf.checks.get("beacon")
+                if r is not None:
+                    rounds.setdefault(r["chain_hash"], set()).add(r["round"])
             else:
                 kind = "recomputed_exact"
             outcomes[kind] += 1
@@ -2957,7 +3073,15 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
         "outcomes_by_comparison": dict(sorted(by_type.items())),
         "identity_tests": len(epsilons),
         "sum_epsilon_log2": None if top is None else top + math.log2(sum(2 ** (e - top) for e in epsilons)),
+        **({"beacon": {"source": "drand", "rounds": {h: sorted(rs) for h, rs in sorted(rounds.items())},
+                       "assumption": DRAND_ASSUMPTION}} if rounds else {}),
     }
+
+
+# What an identity test on a drand round rests on (ADR 0009 §3 items 7 and 8; ADR 0007 §11.5.1 item 6).
+DRAND_ASSUMPTION = ("the points were unknown when the answers were fixed unless a threshold of drand's members "
+                    "colluded to know the round early, or a coalition with a third or more of the voting power "
+                    "chose the round; BLS on BLS12-381 is assumed secure")
 
 
 _SEALED_TASK_KEYS = {"task_id", "kind", "prompt", "answer_format", "verifier", "reference"}
@@ -3074,7 +3198,7 @@ class LocalRegistry:
     """
 
     def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
-                 orderer: Any = None, genesis: Any = None) -> None:
+                 orderer: Any = None, genesis: Any = None, time_source: Any = None) -> None:
         """``orderer``: another ordering layer with the single-validator orderer's interface
         (``app``, ``execute``, ``advance``), such as validators on CometBFT
         (:class:`dgi.cometbft.orderer.NetworkOrderer`). By default, the single-validator orderer."""
@@ -3084,7 +3208,8 @@ class LocalRegistry:
         self.path = path
         self.clock = clock
         self.orderer = orderer if orderer is not None else SingleValidatorOrderer(network_id, path, clock=clock,
-                                                                                  genesis=genesis)
+                                                                                  genesis=genesis,
+                                                                                  time_source=time_source)
         self.machine: StateMachine = self.orderer.app.machine
         # Where heights pass by themselves, a full payload prepared for the next block can land
         # later and no longer match: the requests are sent instead (§11.2; ADR 0007 §19).
@@ -3180,6 +3305,10 @@ class LocalRegistry:
 
     def append_beacon(self, beacon_seed: str) -> dict[str, Any]:
         return self._append("beaconRound", self.machine.beacon_round(beacon_seed))
+
+    def record_beacon(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """A drand round, as anyone relays it (ADR 0009 §3 item 5)."""
+        return self._append("beaconRound", payload)
 
     def record_role_assignment(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.requests:

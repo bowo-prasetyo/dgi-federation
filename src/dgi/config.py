@@ -290,7 +290,8 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
                      providers: dict[str, ModelProvider] | None = None,
                      accept_provenance_change: bool = False, run_label: str = "",
                      clock: bool = False,
-                     checker_operators: tuple[tuple[str, str], ...] | None = None) -> Federation:
+                     checker_operators: tuple[tuple[str, str], ...] | None = None,
+                     beacon: Any = None, time_source: Any = None) -> Federation:
     """Assemble the federation.
 
     A node whose provenance (declared or derived) differs from its registered
@@ -327,8 +328,11 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
         orderer = start_network_orderer(cfg.network_id, clock=clock, checker_operators=checker_operators)
     elif kind != "single":
         raise ValueError(f"DGI_ORDERER must be single or cometbft, not {kind!r}")
+    # ``beacon``: a drand network's chain information (ADR 0009), with ``time_source`` the in-process
+    # engine's clock in milliseconds; by default the stand-in, and the wall clock.
     registry = LocalRegistry(cfg.network_id, state_dir / "registry.jsonl" if state_dir else None, clock=clock,
-                             orderer=orderer, genesis=Genesis(cfg.network_id, checker_operators=checker_operators))
+                             orderer=orderer, genesis=Genesis(cfg.network_id, checker_operators=checker_operators,
+                                                              beacon=beacon), time_source=time_source)
     store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
     bus = LocalBus(registry)
     clock = LogicalClock()

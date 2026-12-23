@@ -50,6 +50,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,12 +188,18 @@ class Block:
     # known). Stored with the block, so a replay applies them again.
     misbehaviour: tuple[str, ...] = ()
     signers: tuple[str, ...] | None = None
+    # The block's time, in milliseconds (ADR 0009 §3 item 2): CometBFT's header time; in process, the
+    # engine's clock. None where the network's beacon needs none (the stand-in), and then not hashed.
+    time_ms: int | None = None
 
     @property
     def header(self) -> dict[str, Any]:
-        return {"chain_id": self.chain_id, "height": self.height, "last_app_hash": self.last_app_hash,
-                "last_block_hash": self.last_block_hash, "last_commit_round": self.last_commit_round,
-                "txs_hash": hash_value(list(self.txs))}
+        h = {"chain_id": self.chain_id, "height": self.height, "last_app_hash": self.last_app_hash,
+             "last_block_hash": self.last_block_hash, "last_commit_round": self.last_commit_round,
+             "txs_hash": hash_value(list(self.txs))}
+        if self.time_ms is not None:
+            h["time_ms"] = self.time_ms
+        return h
 
     @property
     def hash(self) -> str:
@@ -208,6 +215,8 @@ class Block:
             d["misbehaviour"] = list(self.misbehaviour)
         if self.signers is not None:
             d["signers"] = list(self.signers)
+        if self.time_ms is not None:
+            d["time_ms"] = self.time_ms
         return d
 
     @classmethod
@@ -216,7 +225,8 @@ class Block:
                     last_app_hash=d["last_app_hash"], last_commit_round=d["last_commit_round"],
                     txs=tuple(d["txs"]), engine_hash=d.get("engine_hash"),
                     misbehaviour=tuple(d.get("misbehaviour", ())),
-                    signers=None if d.get("signers") is None else tuple(d["signers"]))
+                    signers=None if d.get("signers") is None else tuple(d["signers"]),
+                    time_ms=d.get("time_ms"))
         if d.get("block_hash", block.hash) != block.hash:
             raise RecoveryError(f"stored block {block.height} does not match its hash")
         return block
@@ -461,7 +471,7 @@ class Application:
             raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
         self.params = self.genesis.params
         self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators,
-                                    genesis_validators(self.genesis))
+                                    genesis_validators(self.genesis), self.genesis.beacon)
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -671,6 +681,9 @@ class Application:
             mismatch = self.parent_mismatch(block)
             if mismatch is not None:
                 return mismatch
+            if (block.time_ms is None) != (self.genesis.beacon is None):
+                return ("a drand network's blocks carry their time, and a stand-in network's do not "
+                        "(ADR 0009 §3 item 2)")
             size, ops = 0, []
             for tx in block.txs:
                 try:
@@ -705,7 +718,7 @@ class Application:
                 raise RuntimeError("FinalizeBlock twice without Commit")
             ctx = BlockContext(height=block.height, network_id=self.network_id, block_hash=block.hash,
                                last_commit_round=block.last_commit_round, misbehaviour=block.misbehaviour,
-                               signers=block.signers)
+                               signers=block.signers, time_ms=block.time_ms)
             first_entry = len(self.machine.entries)
 
             def run() -> tuple[list[Result], str]:
@@ -839,7 +852,7 @@ class Application:
         be the one its metadata seals to, and its indexes must hold."""
         state = restore_state(leaves, meta["scalars"])
         machine = StateMachine(self.network_id, self.params, self.genesis.checker_operators,
-                               genesis_validators(self.genesis))
+                               genesis_validators(self.genesis), self.genesis.beacon)
         machine.restore(state)
         hasher = StateHasher()
         app_hash = hasher.app_hash(machine, meta["block_hash"])
@@ -1081,9 +1094,14 @@ class SingleValidatorOrderer:
 
     def __init__(self, network_id: str, path: Path | None = None, *, clock: bool = False,
                  fault: Callable[[str], None] | None = None, max_mempool_txs: int = MAX_MEMPOOL_TXS,
-                 max_mempool_bytes: int = MAX_MEMPOOL_BYTES, genesis: Genesis | None = None) -> None:
+                 max_mempool_bytes: int = MAX_MEMPOOL_BYTES, genesis: Genesis | None = None,
+                 time_source: Callable[[], int] | None = None) -> None:
         self.network_id, self.path, self.clock, self.fault = network_id, path, clock, fault
         self.genesis = genesis
+        # On a drand network, each block's time in milliseconds (ADR 0009 §3 item 2): the engine's
+        # clock, unless a test gives one. Kept increasing, as CometBFT keeps its header time.
+        self.time_source = time_source or (lambda: time.time_ns() // 1_000_000)
+        self._last_time_ms = 0
         self.max_mempool_txs, self.max_mempool_bytes = max_mempool_txs, max_mempool_bytes
         # One lock for the mempool and the chain: submit, block making and start-up hold it
         # throughout. It is always taken before the application's lock, which never takes it.
@@ -1202,8 +1220,11 @@ class SingleValidatorOrderer:
 
     def _make_locked(self, txs: list[str]) -> tuple[Block, list[Result]]:
         height, app_hash = self.app.info()
+        time_ms = None
+        if self.genesis is not None and self.genesis.beacon is not None:
+            time_ms = self._last_time_ms = max(self.time_source(), self._last_time_ms + 1)
         block = Block(chain_id=self.network_id, height=height + 1, last_block_hash=self.app.last_block_hash,
-                      last_app_hash=app_hash, last_commit_round=0, txs=tuple(txs))
+                      last_app_hash=app_hash, last_commit_round=0, txs=tuple(txs), time_ms=time_ms)
         if not self.app.process_proposal(block):
             raise RuntimeError(f"the validator rejected its own proposal at height {block.height}")
         self.engine.append([block.to_dict()])  # decided: one validator's vote is all the votes
