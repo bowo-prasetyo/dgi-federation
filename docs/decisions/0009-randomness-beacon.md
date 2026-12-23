@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), are Proposed. **Amendment 1** (§10: candidate rounds and the identity test's bound) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; it is not built yet. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -277,7 +277,7 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 **Fixes to the build, found after acceptance (2026-12-23)**
 
-- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend. Three defects in the startup and relaying paths, found by the owner's review of the merged build. None changes the state machine's rules, the genesis's form or any hash.
+- **Status:** **Accepted** (2026-12-23), by the owner, as written. Proposed 2026-12-23. Three defects in the startup and relaying paths, found by the owner's review of the merged build. None changes the state machine's rules, the genesis's form or any hash.
 
 25. **The runner was given no beacon source** (finding A). `build_federation(beacon=...)` named the chain in the genesis but left `Workflow.beacon_source` unset, so a drand workflow stopped at its draw with "needs … a beacon source". Only the tests set it. Now `build_federation` sets it to `HttpRelay(beacon)` whenever a beacon is given. A new `beacon_source` argument names another source, such as a test beacon. `DGI_DRAND_RELAYS` (comma-separated URLs) replaces drand's own relays, for runners, validators and `dgi beacon-relay` alike.
 26. **`DGI_ORDERER=cometbft` dropped the beacon** (finding B). `start_network_orderer` took no beacon, so its validators' genesis named the stand-in. `LocalRegistry` then ran the orderer's state machine and never compared it with the genesis it was given. A federation asked for drand therefore ran as a stand-in network, without saying so. Now:
@@ -305,7 +305,7 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 ## 10. Amendment 1: candidate rounds and the identity test's bound
 
-- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend, with one decision (item 6). Not built.
+- **Status:** **Accepted** (2026-12-23), by the owner, as written, with **option (a)** of item 6: a use with k > 1 settles as now, and its record and the report carry the bound k · ε. Proposed 2026-12-23. Not built yet.
 - **Changes:** §3 items 3, 4 and 10, §4, §5; ADR 0007 §11.5.1 items 6 and 8 (notes only); `DRAND_ASSUMPTION`.
 
 ### 10.1 What was found
@@ -346,7 +346,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 4. **The stated assumption.** `DRAND_ASSUMPTION` becomes: "the points were unknown when the answers were fixed unless a threshold of drand's members colluded to know a round early; a coalition able to stall consensus could choose among the candidate rounds each record counts, and the stated bound covers that choice; honest validators commit within beacon_margin_ms − beacon_skew_ms of a block's time (partial synchrony); a coalition with a third or more of the voting power is not covered; BLS on BLS12-381 is assumed secure". §4 and ADR 0007 §11.5.1 items 6 and 8 gain notes pointing here.
 5. **A parameter check, so that honest operation gives k = 1.** A standing is narrow only if two blocks take more than `beacon_margin − beacon_skew`. `check_params` refuses a drand genesis with **2 · `block_interval_ms` + `beacon_skew_ms` ≥ `beacon_margin_ms`**. At the defaults (1,000, 5,000 and 15,000) this holds with 8 s to spare; it refuses a block interval of 5 s or more unless the margin grows with it.
 6. **For the owner: what a use with k > 1 does.**
-   - **(a) Report k · ε (recommended).** The test settles as now; its record and the report carry the larger bound. The bound stays rigorous, and for any realistic k it is still far below any other risk in the system. Honest operation never produces k > 1, and attestation would spend checkers' work on a case that only misbehaviour causes.
+   - **(a) Report k · ε (recommended; chosen by the owner).** The test settles as now; its record and the report carry the larger bound. The bound stays rigorous, and for any realistic k it is still far below any other risk in the system. Honest operation never produces k > 1, and attestation would spend checkers' work on a case that only misbehaviour causes.
    - **(b) Leave it to attestation.** An equality found by the identity test with k > 1 does not settle; it falls back to attestation, as `high_stakes` workflows do (ADR 0007 §11.5 item 2). A difference still settles, since a point where the answers differ is a proof. Draws are unaffected: a draw with k > 1 is still used, with k recorded. This makes the identity test's guarantee exactly ε wherever it settles, at the cost of checkers' work whenever a stall happens near a boundary.
 
 ### 10.5 Checks, fixed before the build
