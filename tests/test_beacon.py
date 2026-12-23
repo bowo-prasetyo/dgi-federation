@@ -25,9 +25,12 @@ from dgi.beacon import (
     DRAND,
     QUICKNET_INFO,
     DrandChain,
+    HttpRelay,
+    RoundRelay,
     TestBeacon,
     build_round,
     quicknet,
+    relayable_rounds,
 )
 from dgi.config import build_federation, load_config
 from dgi.consensus import (
@@ -449,6 +452,130 @@ def test_a_runner_without_a_beacon_source_refuses_rather_than_waits(cfg):
     f = DrandFlow(cfg, number_task(), register=False)
     with pytest.raises(RuntimeError, match="beacon source"):
         f.fed.workflow._assign(f.task, f.wid)
+
+
+# -- the startup path and relaying without the requester (build record items 25 to 27) ------------------
+
+def test_build_federation_gives_the_runner_a_beacon_source(cfg):
+    tb = test_beacon()
+    fed = build_federation(cfg, [number_task()], clock=True, beacon=tb.chain)
+    source = fed.workflow.beacon_source
+    assert isinstance(source, HttpRelay) and source.chain == tb.chain and source.relays == HttpRelay.RELAYS
+    own = build_federation(cfg, [number_task()], clock=True, beacon=tb.chain, beacon_source=tb.sign)
+    assert own.workflow.beacon_source == tb.sign
+    assert build_federation(cfg, [number_task()], clock=True).workflow.beacon_source is None
+
+
+def test_the_relays_can_be_named_by_the_environment(cfg, monkeypatch):
+    monkeypatch.setenv(bc.RELAYS_ENV, " http://a.example , http://b.example ")
+    fed = build_federation(cfg, [number_task()], clock=True, beacon=test_beacon().chain)
+    assert fed.workflow.beacon_source.relays == ("http://a.example", "http://b.example")
+
+
+def test_a_workflow_runs_on_drand_from_build_federation_alone(cfg):
+    """No wiring after start-up: the runner relays the draw from the source build_federation gave it."""
+    tb, now = test_beacon(), [T0]
+
+    def clock():
+        now[0] += 1000
+        return now[0]
+
+    def source(round_):  # drand publishes a round once it is due, by the test clock
+        return tb.sign(round_) if tb.chain.due_ms(round_) <= now[0] else None
+
+    task = number_task()
+    fed = build_federation(cfg, [task], clock=True, beacon=tb.chain, time_source=clock, beacon_source=source)
+    wid = expiring_workflow_id(f"wf-{task.task_id}", latest_register_by(fed.registry))
+    fed.workflow._assign(task, wid)
+    seed = fed.registry.workflow(wid).assignment["seed"]
+    assert seed["source"] == DRAND and seed["chain_hash"] == tb.chain.chain_hash
+
+
+def test_a_registry_refuses_an_orderer_whose_genesis_differs_from_the_one_asked_for(cfg):
+    from dgi.consensus import Genesis
+    from dgi.orderer import SingleValidatorOrderer
+    from dgi.registry import LocalRegistry
+
+    tb = test_beacon()
+    stand_in = SingleValidatorOrderer("net-x", None, clock=True)
+    with pytest.raises(ValueError, match="in beacon"):
+        LocalRegistry("net-x", orderer=stand_in, genesis=Genesis("net-x", beacon=tb.chain))
+    with pytest.raises(ValueError, match="in chain_id"):
+        LocalRegistry("net-x", orderer=stand_in, genesis=Genesis("net-y"))
+    drand = SingleValidatorOrderer("net-x", None, clock=True, genesis=Genesis("net-x", beacon=tb.chain))
+    assert LocalRegistry("net-x", orderer=drand, genesis=Genesis("net-x", beacon=tb.chain)).machine.beacon == tb.chain
+
+
+def test_relayable_rounds_are_the_stood_uses_unrecorded_rounds():
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(
+        beacon_uses={"draw:a": {"namings": [[1, 0, 10], [2, 0, 12]], "stood_at": 3},
+                     "points:b": {"namings": [[4, 0, 15]], "stood_at": None},
+                     "points:c": {"namings": [[5, 0, 9]], "stood_at": 6},
+                     "draw:d": {"namings": [[5, 0, 12]], "stood_at": 6},
+                     "draw:e": {"namings": [[5, 0, 7]], "stood_at": 6}},
+        drand_rounds={7: {}})
+    assert relayable_rounds(state) == [9, 12]
+
+
+def test_a_validator_relays_r_star_after_the_requester_stops(cfg):
+    """The requester reveals and stops: nobody relays r*. The validator's own relay fetches it once it
+    is due, its proposal carries it, and the queue settles (ADR 0009 §3 item 5)."""
+    f = DrandFlow(cfg, expression_task())
+    f.contribute().publish()
+    f.reveal()
+    f.tick()  # the reveal's naming stands
+    r = f.named("points")
+    assert relayable_rounds(f.m.state) == [r] and f.m.state.queued()
+    asked = []
+
+    def source(round_):
+        asked.append(round_)
+        return f.tb.sign(round_)
+
+    app = f.reg.orderer.app
+    app.beacon_relay = relay = RoundRelay(f.tb.chain, source, clock_ms=lambda: f.now)
+    relay.refresh(relayable_rounds(f.m.state))
+    assert asked == [] and relay.held() == {}  # not due yet: not fetched
+    f.now = f.tb.chain.due_ms(r)
+    relay.refresh(relayable_rounds(f.m.state))
+    assert asked == [r] and relay.held() == {r: f.tb.sign(r)}
+    f.reg.advance(1)  # the proposal carries the round; the comparison settles in the same block
+    assert r in f.m.state.drand_rounds or f.use("points") is None
+    outs = f.cr["outcomes"]
+    assert outs and all(o["method"] == "identity_test" for o in outs.values())
+    assert f.cr["beacon"]["round"] == r and relay.operations(f.net, f.m.state) == [] and relay.held() == {}
+
+
+def test_a_relay_keeps_only_rounds_that_verify():
+    tb = test_beacon()
+    relay = RoundRelay(tb.chain, lambda r: tb.sign(r + 1), clock_ms=lambda: 10**15)
+    relay.refresh([5])
+    assert relay.held() == {}
+
+    def failing(_):
+        raise OSError("relay down")
+
+    relay = RoundRelay(tb.chain, failing, clock_ms=lambda: 10**15)
+    relay.refresh([5])  # a relay's failure is a round not yet fetched
+    assert relay.held() == {}
+
+
+def test_one_validator_with_a_relay_is_enough_on_a_network(cfg):
+    f, net = drand_network(cfg)
+    m = net.validators[0].app.machine
+    [r] = relayable_rounds(m.state)
+    relay = RoundRelay(f.tb.chain, f.tb.sign, clock_ms=lambda: 10**15)
+    net.validators[2].app.beacon_relay = relay
+    relay.refresh([r])
+    for _ in range(net.n + 1):
+        net.step()
+        if r in m.state.drand_rounds:
+            break
+    assert r in m.state.drand_rounds
+    assert all(r in v.app.machine.state.drand_rounds for v in net.validators)
+    assert len({v.app.info()[1] for v in net.validators}) == 1
 
 
 # -- check 7: a named round is forced like a role's operation ------------------------------------------

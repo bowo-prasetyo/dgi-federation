@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .beacon import RoundRelay, relayable_rounds
 from .canonical import canonical_bytes, hash_value
 from .consensus import (
     MAX_BLOCK_BYTES,
@@ -476,6 +477,9 @@ class Application:
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
         self.stopped = False
+        # On a drand network, this validator's own relay of the rounds its network waits on (ADR 0009
+        # §3 item 5): the proposer adds the rounds it holds to its block. None: it adds none.
+        self.beacon_relay: RoundRelay | None = None
         self._check_hash = bool(os.environ.get(CHECK_APP_HASH_ENV))
         self._committed = (0, self.hasher.app_hash(self.machine, GENESIS_HASH), GENESIS_HASH)  # height, app hash, block hash
         self._pending: tuple[Block, list[Result], str, int] | None = None
@@ -659,6 +663,14 @@ class Application:
                         chosen.append(by_id[op_id])
                         first.add(by_id[op_id])
             size = sum(len(tx.encode("utf-8")) for tx in chosen)
+            if self.beacon_relay is not None and self.machine.beacon is not None:
+                for tx in self.beacon_relay.operations(self.network_id, self.machine.state):
+                    n = len(tx.encode("utf-8"))
+                    if tx in first or size + n > limit:
+                        continue
+                    chosen.append(tx)
+                    first.add(tx)
+                    size += n
             for tx in txs:
                 if tx in first:
                     continue
@@ -668,6 +680,20 @@ class Application:
                 chosen.append(tx)
                 size += n
             return chosen
+
+    def start_beacon_relay(self, source: Callable[[int], str | None], interval: float = 1.0) -> RoundRelay | None:
+        """Relay the rounds this network waits on from ``source`` (ADR 0009 §3 item 5): fetched in the
+        background, added by this validator's proposals. None on a network that names no drand chain."""
+        if self.machine.beacon is None:
+            return None
+
+        def pending() -> list[int]:
+            with self.lock:
+                return relayable_rounds(self.machine.state)
+
+        self.beacon_relay = RoundRelay(self.machine.beacon, source)
+        self.beacon_relay.start(pending, interval)
+        return self.beacon_relay
 
     def process_proposal(self, block: Block) -> bool:
         """Accept or reject a proposal (§10.3 item 3): its structure, then, with vote extensions, its

@@ -51,7 +51,7 @@ from typing import Any
 
 from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
-from .beacon import DRAW, POINTS, build_round
+from .beacon import DRAW, POINTS, build_round, relayable_rounds
 from .canonical import hash_value
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
@@ -493,20 +493,28 @@ class Workflow:
         self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
 
     def _await_round(self, wid: str, kind: str) -> None:
-        """On a drand network: relay the use's named round once it stood and drand has published it,
-        else let a block pass (ADR 0009 §3 items 5 and 6). Clock mode only: replay mode's stand-in
-        rounds do not exist on a drand network."""
+        """On a drand network: relay every round the network waits on that drand has published, not
+        only this workflow's, else let a block pass (ADR 0009 §3 items 5 and 6). Clock mode only:
+        replay mode's stand-in rounds do not exist on a drand network."""
         if self.beacon_source is None or not self.registry.clock:
             raise RuntimeError("a runner on a drand network needs clock mode and a beacon source (ADR 0009 §3 item 5)")
-        use = self.registry.machine.state.beacon_uses.get(f"{kind}:{wid}")
-        if use is not None and use["stood_at"] is not None:
-            round_ = use["namings"][-1][2]
-            if round_ not in self.registry.machine.state.drand_rounds:
-                signature = self.beacon_source(round_)
-                if signature is not None:
-                    self.registry.record_beacon(build_round(self.registry.network_id, round_, signature))
-                    return
-        self.registry.advance(1)
+        if self.relay_rounds() == 0:
+            self.registry.advance(1)
+
+    def relay_rounds(self) -> int:
+        """Relay each round the network waits on and drand has published (ADR 0009 §3 item 5); the
+        number relayed."""
+        relayed = 0
+        for round_ in relayable_rounds(self.registry.machine.state):
+            signature = self.beacon_source(round_) if self.beacon_source is not None else None
+            if signature is None:
+                continue
+            try:
+                self.registry.record_beacon(build_round(self.registry.network_id, round_, signature))
+            except RegistryError:  # recorded meanwhile by another relayer, such as a validator
+                continue
+            relayed += 1
+        return relayed
 
     def _contribute(self, wid: str, role: str, kind: str, payload: dict[str, Any]) -> tuple[SignedArtifact, str] | None:
         """Request the role's contribution from its holder; move the role on when it gets none (ADR 0004).

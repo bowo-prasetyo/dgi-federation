@@ -458,6 +458,42 @@ def test_system_read_only():
 _SANDBOX_PROBE_TESTS = f"CHECKER_FILES = {str(Path(__file__).resolve().parent)!r}\n" + _SANDBOX_PROBE_TESTS
 
 
+def _cmd_beacon_relay(args: argparse.Namespace) -> int:
+    """Relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5): ask a node which
+    rounds its network waits on (``/beacon``), fetch each from drand's relays, verify it against the
+    chain in the node's genesis and submit it. Anyone may run it; with ``--every`` it keeps running."""
+    import base64
+    import time
+    import urllib.parse
+    import urllib.request
+
+    from .beacon import DrandChain, HttpRelay, build_round, relays_from_env
+    from .orderer import encode_operation
+
+    def get(method: str, **params: str) -> dict:
+        url = f"{args.rpc.rstrip('/')}/{method}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.loads(r.read())["result"]
+
+    while True:
+        value = get("abci_query", path='"/beacon"')["response"].get("value")
+        view = json.loads(base64.b64decode(value)) if value else None
+        if view is None:
+            print("this network names no drand chain: there is nothing to relay", file=sys.stderr)
+            return 1
+        source = HttpRelay(DrandChain.from_dict(view["chain"]), relays_from_env())
+        for round_ in view["rounds"]:
+            signature = source(round_)
+            if signature is None:
+                continue
+            tx = encode_operation(view["network_id"], "beaconRound", build_round(view["network_id"], round_, signature))
+            result = get("broadcast_tx_sync", tx="0x" + tx.encode("utf-8").hex())
+            print(f"round {round_}: submitted (check code {result.get('code', 0)})")
+        if not args.every:
+            return 0
+        time.sleep(args.every)
+
+
 def _cmd_validators(args: argparse.Namespace) -> int:
     """The validator report: the application's view of the set (``/validators``), with the network
     prefix each validator's declared CometBFT node is seen from (``net_info``). Off the ledger: a
@@ -641,6 +677,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the node's CometBFT RPC address")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     p.set_defaults(func=_cmd_validators)
+
+    p = sub.add_parser("beacon-relay", help="relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5)")
+    p.add_argument("--rpc", default="http://127.0.0.1:26657", help="a node's CometBFT RPC address")
+    p.add_argument("--every", type=float, default=0, help="keep relaying, every this many seconds")
+    p.set_defaults(func=_cmd_beacon_relay)
 
     args = parser.parse_args(argv)
     return args.func(args)

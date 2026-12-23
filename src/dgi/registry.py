@@ -3211,6 +3211,13 @@ class LocalRegistry:
                                                                                   genesis=genesis,
                                                                                   time_source=time_source)
         self.machine: StateMachine = self.orderer.app.machine
+        if orderer is not None and genesis is not None:
+            held = orderer.app.genesis
+            for name in ("chain_id", "checker_operators", "beacon"):
+                if getattr(held, name) != getattr(genesis, name):
+                    # Running the orderer's rules while the caller asked for others would pass
+                    # unseen, such as a drand network run as a stand-in one (ADR 0009).
+                    raise ValueError(f"the orderer's genesis differs from the one asked for, in {name}")
         # Where heights pass by themselves, a full payload prepared for the next block can land
         # later and no longer match: the requests are sent instead (§11.2; ADR 0007 §19).
         self.requests = bool(getattr(self.orderer, "requests_only", False))
