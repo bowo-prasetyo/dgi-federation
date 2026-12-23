@@ -1684,6 +1684,7 @@ class StateMachine(ValidatorRules, NodeRules):
         if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
             raise RegistryError("invalid node proof of possession")
         self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
+        self.not_a_node_key(body["operator_public_key"])
         if body["node_public_key"] in self.state.node_keys:
             raise RegistryError("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
         if hash_value(body["model"]) != body["model_provenance_id"]:
@@ -2071,6 +2072,7 @@ class StateMachine(ValidatorRules, NodeRules):
                                                    body, payload["requester_signature"]):
             raise RegistryError("invalid requester signature")
         self._not_a_validator_key(rkey)
+        self.not_a_node_key(rkey)
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
@@ -2218,6 +2220,7 @@ class StateMachine(ValidatorRules, NodeRules):
                 payload["checker_signature"]):
             raise RegistryError("invalid checker signature")
         self._not_a_validator_key(body["checker_public_key"], okey)
+        self.not_a_node_key(body["checker_public_key"], okey)
 
         def commit() -> None:
             self.state.operators.setdefault(op, okey)
@@ -2352,6 +2355,7 @@ class StateMachine(ValidatorRules, NodeRules):
                                                    body, payload["supplier_signature"]):
             raise RegistryError("invalid supplier signature")
         self._not_a_validator_key(skey)
+        self.not_a_node_key(skey)
 
         def commit() -> None:
             self.state.suppliers.setdefault(sid, skey)

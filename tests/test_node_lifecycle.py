@@ -35,6 +35,7 @@ from dgi.registry import (
     GENESIS_HASH,
     build_activation,
     build_registration,
+    build_requester_registration,
     build_withdrawal_request,
 )
 from dgi.snapshot import Restorer, make_snapshot, restore_state
@@ -114,6 +115,19 @@ def test_a_rotation_replaces_the_key_and_the_old_key_is_never_used_again():
     reuse = build_registration(NET, spec, c.okeys[0], key("node-key-1"))
     c.refused("registerNode", reuse, "never used again")
     c.refused("rotateKey", c.rotate(nid, key("node-key-1")), "never used again")
+
+
+def test_a_former_node_key_is_no_operator_or_requester_key():
+    c = Nodes()
+    nid = c.node(1)
+    c.ok(("rotateKey", c.rotate(nid, key("node-key-1b"))))
+    former = key("node-key-1")
+    spec = NodeSpec(node_id="n-9", operator_id="op-new", role="hypothesis", model=ModelProvenance("m", "fam", "mock"),
+                    runtime=RuntimeProvenance("rt", "1"))
+    c.refused("registerNode", build_registration(NET, spec, former, key("node-key-9")), "used for nothing else")
+    request = build_requester_registration(NET, requester_id="req-1", requester_key=former, operator_id="op-0",
+                                           operator_key=c.okeys[0])
+    c.refused("registerRequester", request, "used for nothing else")
 
 
 def test_a_rotation_needs_the_operator_and_the_new_key():

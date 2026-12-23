@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
-  - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; not yet built). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
+  - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; its build, §36.9, proposed). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
   - §35, Amendment 18: state sync (accepted 2026-12-22, as a design; its build, §35.9, accepted, with a hardening addendum accepted 2026-12-23). Snapshots cut by the state tree's level-one subtrees and checked against the app hash; the last block's hash sealed into the app hash; a restored node keeps its snapshot as its store's base, with the trusted app hash;
   - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; its build, §34.9, accepted). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
   - §33, Amendment 16: what holds a finished workflow (accepted 2026-12-22, as a design; its build, §33.8, accepted). It adds `registerSupplier`, limits a calibration set's tasks and hold to its own operator's requesters, caps open sets per operator, and lets no schedule entry hold a workflow; it changes §31.3 item 3 and §31.8 item 13;
@@ -2935,7 +2935,7 @@ Tests, in `tests/test_state_sync.py`: `::test_a_chunk_index_outside_the_snapshot
 
 ## 36. Amendment 19: the node lifecycle, and finality on the record
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the four decisions of §36.8. Proposed 2026-12-23. Nothing is built yet. It answers the owner's review of Phase 2 on 2026-12-23: of the specification's Phase 2 deliverables (v0.4, Phase 2), key rotation, capability revocation, and suspension, reinstatement and exit are built for validators (Amendment 17) but not for the nodes that do the work, and every checkpoint still states a finality it does not have. It settles §8's "key rotation, suspension, reinstatement and exit" for nodes. The owner's decisions are set out in §36.8.
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the four decisions of §36.8. Proposed 2026-12-23. Its build is recorded in §36.9 (proposed). It answers the owner's review of Phase 2 on 2026-12-23: of the specification's Phase 2 deliverables (v0.4, Phase 2), key rotation, capability revocation, and suspension, reinstatement and exit are built for validators (Amendment 17) but not for the nodes that do the work, and every checkpoint still states a finality it does not have. It settles §8's "key rotation, suspension, reinstatement and exit" for nodes. The owner's decisions are set out in §36.8.
 
 ### 36.1 Context
 
@@ -3036,3 +3036,46 @@ The owner took the recommended answer to each, on 2026-12-23.
 2. **How a suspension by the validators ends.** Recommended: **by itself at a height the proposal names, at most `node_suspension_max` (100,000) heights on**, or sooner by an approved reinstatement; longer only by a new approved suspension. The alternative is no expiry, against the specification's §11.8.
 3. **Who signs a key rotation.** Recommended: **the operator, with the new key's proof of possession**. The alternatives are the current node key with the new key's proof, as the specification's §8.6 has it, which fails when the node key has leaked; or both, which needs the node key to be intact.
 4. **What a capability is, for now.** Recommended: **the role grants**, issued by the selection protocol, with `revokeCapability` revoking one; a general capability system in Phase 3. The alternative is a standing capability record per node, with its own grant and revocation operations, now.
+
+### 36.9 Build record
+
+- **Status:** **Proposed** (2026-12-23), with the build, for the owner to accept.
+
+**What is built**
+
+1. **The node lifecycle** (`src/dgi/nodes.py`, mixed into the state machine as `NodeRules`, as Amendment 17's `ValidatorRules` is). A node record keeps `suspensions` (by authority, `operator` or `validators`, each with `reason_hash`, `from` and `until`), `key_history` (each key with the height from which it held), `operator_version`, `validators_version` and `exited_at`. The stored status is `Registered`, `Active` or `Exited`; `Suspended` is read against the height: an `Active` node with an operator's suspension, or a validators' one whose `until` is still ahead (§36.3 items 1 and 4). `node_status` gives it, and `is_active`, `sender_key`, new pools, checkpoint participants, `no_answer` withdrawals and the draws all read it.
+2. **The operations** `rotateKey`, `suspendNode`, `reinstateNode`, `revokeCapability` and `exitNode`, with a builder each. The operator's own operations name the node's `operator_version`, which each bumps; the validators' proposals name its `validators_version`, checked when proposed and again when applied, and bumped on apply. Neither side can block the other's operation by changing the node (item 9). Each raises `authorization_epoch` when it changes the node, and each is in `ONE_TIME_KEYS`.
+3. **Approval.** The validators' suspensions, reinstatements and revocations are proposals in `validator_proposals`, with the subjects `node:<id>` and `grant:<id>`, approved by `approveValidatorChange` and applied at the end of the block by `_apply_proposal`, which passes them to `_apply_node_proposal`. A proposal that no longer holds when approved (the node exited, the grant closed, `until` passed, the version moved on) is dropped unapplied.
+4. **Keys are never used again.** The state's new collection `node_keys` maps every key a node has held to the node. A registration or rotation with a key in it is refused; a rotation's new key must also be no operator, requester, supplier, checker or validator key, and carry its proof of possession. `check_indexes` checks that `node_keys` holds exactly the keys of every node's `key_history`.
+5. **Revocation.** A workflow's new field `authority_revoked` lists the grants the validators revoked. `_check_grant` refuses a checkpoint on one, and the `revoked` withdrawal requires it.
+6. **Withdrawals the ledger signs.** `recordWithdrawal` takes the reasons `suspended`, `exited` and `revoked`, with `signer_kind` `ledger`, an empty signer and no signature; the state machine checks the node's status or the grant's revocation, and recomputes the replacement, which excludes the operator.
+7. **Draws skip nodes that are not Active.** `selection.draw`, `replacement` and `corroborator` take `excluded_nodes`, the frozen pool's nodes that are not Active at the draw's height. They keep their place in the rankings, so the order of the others does not change, and are not drawn. The result names them as `inactive_nodes` only when there are some, so draws without them, and their hashes, are unchanged.
+8. **Finality on the record.** `FINALITY_STATUS` is `finalized`; nodes write it. The parameter `local_mock_finality` (default false) accepts `local_mock` for re-reading a ledger written before this amendment. `node_suspension_max` (100,000) is a parameter, checked by `check_params` with the others.
+9. **The `/node` query.** The CometBFT adapter answers `/node` (data: the node's id) with its operator, key, status at the next height, suspensions, `key_history` and `exited_at`; `LocalNet.node` reads it.
+
+**Additions and departures, for the owner to decide**
+
+10. **Two versions per node.** §36.3 names no replay key for the node operations. One version for both authorities would let an operator stall an approved suspension by changing its node between proposal and approval. The operator's operations carry `operator_version`; the validators' carry `validators_version`, which only an applied proposal changes.
+11. **A revoked grant stays `active` in `grant_status`, listed in `authority_revoked`.** §36.3 item 5 has it `revoked` at the end of its block. It is unusable from then, as the design asks, but it stays the role's active grant until the `revoked` withdrawal moves the role on, since a withdrawal closes the active grant and draws the replacement. Marking it `revoked` at once would leave the role with no grant to withdraw.
+12. **Withdrawals for `suspended`, `exited` and `revoked` are not liveness events.** They follow an authority's act, not the node's silence. They are counted in the workflow's withdrawals and the operator's withdrawal count, not in the node's liveness record.
+13. **A suspended node's answer is still published.** `publishAnswer` is unsigned and only reveals an answer whose hash a checkpoint committed before the suspension. Refusing it would hide what is already on the ledger, against §36.3 item 4's "a suspension undoes nothing already committed", and would count against the operator's reveal record. §36.3 items 1 and 4 say a suspended node publishes no answer; this departs from them.
+14. **Former node keys are refused for operators, requesters, checkers and suppliers too.** §36.3 item 1 asks this; before, nothing kept a requester or supplier key apart from a node key.
+
+**Tests**
+
+| Check (§36.5) | Test | Result |
+|---|---|---|
+| 1: rotation | `tests/test_node_lifecycle.py::test_a_rotation_replaces_the_key_and_the_old_key_is_never_used_again`, `::test_a_rotation_needs_the_operator_and_the_new_key`, `::test_a_former_node_key_is_no_operator_or_requester_key`, `::test_a_suspended_or_registered_node_may_rotate_but_an_exited_one_may_not`, `::test_after_a_rotation_only_the_new_key_signs` | passes |
+| 2: suspension by the operator | `::test_an_operator_suspends_its_own_node_at_once_and_lifts_it`, `::test_only_an_active_node_is_suspended`, `::test_a_suspended_node_signs_nothing_and_its_roles_move_on` | passes |
+| 3: suspension by the validators | `::test_a_suspension_by_the_validators_needs_more_than_two_thirds_and_ends_by_itself`, `::test_the_validators_extend_or_lift_their_suspension`, `::test_a_node_suspended_by_both_is_active_only_once_both_have_ended`, `::test_only_an_active_validator_s_operator_proposes`, `::test_an_operator_cannot_block_the_validators_by_changing_its_node` | passes |
+| 4: revocation | `::test_the_validators_revoke_one_grant` | passes |
+| 5: exit | `::test_a_node_exits_from_any_status_for_good`, `::test_an_exit_is_signed_by_the_operator_and_keeps_the_validators_suspension`, `::test_an_exited_node_s_roles_move_on` | passes |
+| 6: draws | `::test_a_replacement_never_draws_a_node_that_is_not_active` (the node the draw would take is suspended; every validator draws the same) | passes |
+| 7: finality | `::test_a_checkpoint_states_finalized_and_names_a_committed_height`, `::test_a_ledger_written_before_amendment_19_is_re_read_under_its_flag`; `tests/test_registry.py` runs under the flag | passes |
+| 8: on CometBFT | `tests/test_cometbft_nodes.py::test_rotation_suspensions_and_an_exit_with_a_workflow_running` | passes |
+| 9: state sync | `::test_a_snapshot_with_suspended_rotated_and_exited_nodes_restores_the_same_state`; `tests/test_state_sync.py::test_every_collection_round_trips_with_its_types` with the new fields | passes |
+| 10 | the whole suite, CI's mock runs, the mock comparison against `main` | item 15 |
+
+**The whole suite**
+
+15. SUITE-PLACEHOLDER

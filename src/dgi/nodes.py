@@ -190,6 +190,12 @@ class NodeRules:
         self.touched["nodes"].add(rec.node_id)
         self.state.authorization_epoch += 1
 
+    def not_a_node_key(self, *keys: str) -> None:
+        """A key a node has held is used for nothing else, ever (§36.3 item 1)."""
+        for key in keys:
+            if key in self.state.node_keys:
+                raise _error("this key has been a node's key: it is used for nothing else (ADR 0007 §36.3 item 1)")
+
     def node_key_free(self, key: str) -> None:
         """A key never used by a node, and no operator, validator, checker, requester or supplier key
         (§36.3 item 1)."""
