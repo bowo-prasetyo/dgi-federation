@@ -506,17 +506,84 @@ def test_a_registry_refuses_an_orderer_whose_genesis_differs_from_the_one_asked_
     assert LocalRegistry("net-x", orderer=drand, genesis=Genesis("net-x", beacon=tb.chain)).machine.beacon == tb.chain
 
 
-def test_relayable_rounds_are_the_stood_uses_unrecorded_rounds():
-    from types import SimpleNamespace
+def test_the_relay_index_follows_standing_recording_and_release(cfg):
+    """``beacon_relayable`` counts each stood use's unrecorded round (§9 item 33)."""
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    assert relayable_rounds(f.m.state) == [] and f.m.state.beacon_relayable == {}  # not stood
+    f.tick()
+    assert relayable_rounds(f.m.state) == [r] and f.m.state.beacon_relayable == {r: 1}
+    f.m.check_indexes()
+    f.relay(r)
+    assert relayable_rounds(f.m.state) == [] and f.m.state.beacon_relayable == {}
+    f.m.check_indexes()
 
-    state = SimpleNamespace(
-        beacon_uses={"draw:a": {"namings": [[1, 0, 10], [2, 0, 12]], "stood_at": 3},
-                     "points:b": {"namings": [[4, 0, 15]], "stood_at": None},
-                     "points:c": {"namings": [[5, 0, 9]], "stood_at": 6},
-                     "draw:d": {"namings": [[5, 0, 12]], "stood_at": 6},
-                     "draw:e": {"namings": [[5, 0, 7]], "stood_at": 6}},
-        drand_rounds={7: {}})
-    assert relayable_rounds(state) == [9, 12]
+
+def test_the_relay_index_drops_a_released_use(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    f.tick()
+    assert f.m.state.beacon_relayable == {r: 1}
+    f.m.release_use("draw", f.wid)  # as the unassigned window's end does
+    assert f.m.state.beacon_relayable == {} and f.m.state.beacon_wanted == {}
+    f.m.check_indexes()
+
+
+def test_forcing_takes_the_lowest_rounds_and_role_of_agrees(cfg):
+    from dgi.consensus import beacon_round_key
+
+    f = DrandFlow(cfg, number_task(), register=False)
+    m = f.m
+    m.state.beacon_wanted.update({50: 1, 40: 1, 60: 1, 30: 1})
+    m.state.drand_rounds[40] = {"value": "00" * 32, "height": 1}
+    room = m.params.g_max - len(m._deadline_roles(m._exec_height()))
+    lowest = m._forceable_rounds(m._exec_height())
+    assert lowest == [30, 50, 60][:room]
+    for r in (30, 40, 50, 60, 70):
+        role = m.role_of("beaconRound", {"network_id": f.net, "source": DRAND, "round": r, "signature": "00"})
+        assert (role is not None) == (r in lowest)
+        if role is not None:
+            assert role[0] == beacon_round_key(r)
+
+
+def test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    tb = test_beacon()
+    good = {"round": 5, "signature": tb.sign(5)}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            import json as _json
+
+            self.send_response(200)
+            self.end_headers()
+            if self.server.mode == "long":
+                self.wfile.write(b'{"pad": "' + b"x" * 100_000 + b'"}')
+            elif self.server.mode == "slow":
+                for b in _json.dumps(good).encode():
+                    self.wfile.write(bytes([b]))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            else:
+                self.wfile.write(_json.dumps(good).encode())
+
+        def log_message(self, *args):
+            pass
+
+    servers = {}
+    for mode in ("long", "slow", "good"):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv.mode = mode
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers[mode] = f"http://127.0.0.1:{srv.server_address[1]}"
+    assert HttpRelay(tb.chain, (servers["long"],))(5) is None
+    assert HttpRelay(tb.chain, (servers["slow"],), timeout=1.0)(5) is None  # about 6 s in all
+    assert HttpRelay(tb.chain, (servers["slow"],), timeout=30.0)(5) == tb.sign(5)  # slow, but in time
+    assert HttpRelay(tb.chain, (servers["long"], servers["slow"], servers["good"]), timeout=1.0)(5) == tb.sign(5)
 
 
 def test_a_validator_relays_r_star_after_the_requester_stops(cfg):

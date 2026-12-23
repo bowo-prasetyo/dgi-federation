@@ -184,21 +184,45 @@ class HttpRelay:
     before it is used, so a relay can withhold a round but not forge one."""
 
     RELAYS = ("https://api.drand.sh", "https://drand.cloudflare.com", "https://api2.drand.sh")
+    # A round's JSON is about 200 bytes. A longer reply, or one that takes longer than ``timeout`` in
+    # all, is a relay's failure, and the next relay is tried (ADR 0009 §9 item 35).
+    MAX_REPLY_BYTES = 4096
 
     def __init__(self, chain: DrandChain, relays: tuple[str, ...] = RELAYS, timeout: float = 5.0) -> None:
         self.chain, self.relays, self.timeout = chain, relays, timeout
 
-    def __call__(self, round_: int) -> str | None:
-        import json
+    def _fetch(self, url: str) -> bytes | None:
+        """The reply's body, or None if it is longer than ``MAX_REPLY_BYTES``, takes longer than
+        ``timeout`` in all, or fails."""
         import urllib.error
         import urllib.request
 
+        deadline = time.monotonic() + self.timeout
+        body = b""
+        try:
+            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                while True:
+                    if time.monotonic() > deadline:
+                        return None
+                    chunk = resp.read1(1024)  # returns what has arrived, not a full 1024 bytes
+                    if not chunk:
+                        return body
+                    body += chunk
+                    if len(body) > self.MAX_REPLY_BYTES:
+                        return None
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+
+    def __call__(self, round_: int) -> str | None:
+        import json
+
         for relay in self.relays:
-            url = f"{relay.rstrip('/')}/{self.chain.chain_hash}/public/{round_}"
+            raw = self._fetch(f"{relay.rstrip('/')}/{self.chain.chain_hash}/public/{round_}")
+            if raw is None:
+                continue
             try:
-                with urllib.request.urlopen(url, timeout=self.timeout) as resp:
-                    body = json.loads(resp.read())
-            except (urllib.error.URLError, OSError, ValueError):
+                body = json.loads(raw)
+            except ValueError:
                 continue
             if not isinstance(body, dict):
                 continue
@@ -219,9 +243,9 @@ def relays_from_env() -> tuple[str, ...]:
 
 def relayable_rounds(state: Any) -> list[int]:
     """The rounds that a use waits on and nobody has recorded: each stood use's named round, lowest
-    first (ADR 0009 §3 item 5). Anyone may relay them; liveness needs one relayer, not the requester."""
-    return sorted({use["namings"][-1][2] for use in state.beacon_uses.values()
-                   if use["stood_at"] is not None} - set(state.drand_rounds))
+    first (ADR 0009 §3 item 5). Anyone may relay them; liveness needs one relayer, not the requester.
+    Read from the state's index of them, so the cost follows distinct rounds, not uses (§9 item 33)."""
+    return sorted(state.beacon_relayable)
 
 
 class RoundRelay:
@@ -341,6 +365,19 @@ class BeaconRules:
         self.state.beacon_unchecked[key] = naming[0]
         self._want(naming[2], 1)
 
+    def _relayable(self, use: dict[str, Any], delta: int) -> None:
+        """Count a stood use in, or out of, the index of rounds to relay, unless its round is recorded."""
+        if use["stood_at"] is None:
+            return
+        r = use["namings"][-1][2]
+        if r in self.state.drand_rounds:
+            return
+        n = self.state.beacon_relayable.get(r, 0) + delta
+        if n:
+            self.state.beacon_relayable[r] = n
+        else:
+            del self.state.beacon_relayable[r]
+
     def release_use(self, kind: str, workflow_id: str) -> None:
         """The use is done, or its workflow ended: its round is no longer wanted for it."""
         key = use_key(kind, workflow_id)
@@ -348,6 +385,7 @@ class BeaconRules:
         if use is None:
             return
         self.state.beacon_unchecked.pop(key, None)
+        self._relayable(use, -1)
         self._want(use["namings"][-1][2], -1)
 
     def _check_namings(self, height: int) -> None:
@@ -373,6 +411,7 @@ class BeaconRules:
             elif t + skew <= self.beacon.due_ms(last[2]):
                 use["stood_at"], use["stood_time_ms"] = height, t
                 self.state.beacon_unchecked[key] = height
+                self._relayable(use, 1)
                 if use["kind"] == DRAW:  # the assignment window counts from here (§3 item 4)
                     self._schedule(height + self.params.assignment_window,  # type: ignore[attr-defined]
                                    "assignment", use["workflow_id"])
@@ -430,6 +469,7 @@ class BeaconRules:
         def commit() -> None:
             self.state.drand_rounds[round_] = {"value": value(payload["signature"]),
                                                "height": self._exec_height()}  # type: ignore[attr-defined]
+            self.state.beacon_relayable.pop(round_, None)
         return commit
 
     def check_beacon(self) -> None:
@@ -450,6 +490,13 @@ class BeaconRules:
                 raise RuntimeError(f"beacon use {key}'s unchecked height is not its last naming's or standing's")
         if want != dict(self.state.beacon_wanted):
             raise RuntimeError("beacon_wanted does not count the uses' rounds")
+        relay: dict[int, int] = {}
+        for use in self.state.beacon_uses.values():
+            r = use["namings"][-1][2]
+            if use["stood_at"] is not None and r not in self.state.drand_rounds:
+                relay[r] = relay.get(r, 0) + 1
+        if relay != dict(self.state.beacon_relayable):
+            raise RuntimeError("beacon_relayable does not count the stood uses' unrecorded rounds")
         if set(self.state.beacon_unchecked) - set(self.state.beacon_uses):
             raise RuntimeError("an unchecked beacon use does not exist")
         if set(self.state.drand_rounds) - set(want):

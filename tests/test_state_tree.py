@@ -99,6 +99,7 @@ def populated() -> RegistryState:
     s.beacon_unchecked["points:wf-2"] = 6
     s.beacon_wanted.update({7: 1, 11: 1})
     s.drand_rounds[7] = {"value": "ab" * 32, "height": 5}
+    s.beacon_relayable[13] = 2
     s.nodes["node-3"].status, s.nodes["node-3"].exited_at = "Exited", 6
     s.workflows["wf-1"].authority_revoked = ["g-1"]
     return s

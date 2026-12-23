@@ -3073,7 +3073,7 @@ The owner took the recommended answer to each, on 2026-12-23.
 | 5: exit | `::test_a_node_exits_from_any_status_for_good`, `::test_an_exit_is_signed_by_the_operator_and_keeps_the_validators_suspension`, `::test_an_exited_node_s_roles_move_on` | passes |
 | 6: draws | `::test_a_replacement_never_draws_a_node_that_is_not_active` (the node the draw would take is suspended; every validator draws the same) | passes |
 | 7: finality | `::test_a_checkpoint_states_finalized_and_names_a_committed_height`, `::test_a_ledger_written_before_amendment_19_is_re_read_under_its_flag`; `tests/test_registry.py` runs under the flag | passes |
-| 8: on CometBFT | `tests/test_cometbft_nodes.py::test_rotation_suspensions_and_an_exit_with_a_workflow_running` | passes |
+| 8: on CometBFT | `tests/test_cometbft_nodes.py::test_rotation_suspensions_and_an_exit_with_a_workflow_running` | passes, in local full-suite runs; CI's CometBFT job did not list the file until ADR 0009 §9 item 36 |
 | 9: state sync | `::test_a_snapshot_with_suspended_rotated_and_exited_nodes_restores_the_same_state`; `tests/test_state_sync.py::test_every_collection_round_trips_with_its_types` with the new fields | passes |
 | 10 | the whole suite, CI's mock runs, the mock comparison against `main` | item 15 |
 
