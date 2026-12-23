@@ -433,14 +433,14 @@ class SimulatedNetwork:
         if self.directory is not None:
             shutil.rmtree(self.directory / f"validator-{i}", ignore_errors=True)
         v = self._open(i)
-        refused = v.app.offer_snapshot(encode_metadata(meta), height, app_hash)
+        refused = v.app.offer_snapshot(encode_metadata(meta), height, app_hash, len(chunks))
         if refused is not None:
             raise RecoveryError(f"the snapshot was refused: {refused}")
         for index, chunk in enumerate(chunks):
             status, _, _ = v.app.apply_snapshot_chunk(index, chunk, f"validator-{source}")
             if status != "accept":
                 raise RecoveryError(f"chunk {index} was refused")
-        v.engine.set_base(encode_metadata(meta), [])
+        v.engine.set_base(encode_metadata(meta), [], app_hash)
         self.validators[i] = v
         return v
 

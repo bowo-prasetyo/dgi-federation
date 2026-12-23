@@ -33,6 +33,7 @@ from dgi.snapshot import (
     MAX_CHUNK_BYTES,
     MAX_METADATA_BYTES,
     Restorer,
+    SnapshotError,
     SnapshotStore,
     encode_metadata,
     make_snapshot,
@@ -391,6 +392,103 @@ def test_a_damaged_base_snapshot_stops_the_restart(run, replayed, tmp_path):
     with pytest.raises(RecoveryError, match="base snapshot"):
         _app(net, path).load()
 
+
+
+def _stored_base(net, path, meta, chunks, trusted):
+    _offer(_app(net, path), meta, chunks, trusted)
+    return sqlite3.connect(path)
+
+
+@pytest.mark.parametrize("change", ["extra chunk", "missing chunk"])
+def test_a_base_with_another_number_of_chunks_stops_the_restart(run, replayed, tmp_path, change):
+    net, _ = run
+    h = max(replayed)
+    info, _, (meta, chunks), _ = replayed[h]
+    path = tmp_path / "application.sqlite"
+    db = _stored_base(net, path, meta, chunks, info[1])
+    with db:
+        if change == "extra chunk":
+            db.execute("INSERT INTO base VALUES (?, ?)", (len(chunks) + 1, b"[]"))
+        else:
+            db.execute("DELETE FROM base WHERE idx = ?", (len(chunks),))
+    db.close()
+    with pytest.raises(RecoveryError, match=f"holds {len(chunks) + (1 if change == 'extra chunk' else -1)} chunks"):
+        _app(net, path).load()
+
+
+def test_the_trusted_app_hash_is_kept_with_the_base_and_checked_on_restart(run, replayed, tmp_path):
+    """The base keeps the app hash it was accepted against (§35.9 addendum, item 24); a restart
+    refuses a base whose metadata no longer seals to it, or a store that lost it."""
+    net, _ = run
+    heights = sorted(replayed)
+    h, other = heights[-1], heights[-2]
+    info, _, (meta, chunks), _ = replayed[h]
+    path = tmp_path / "application.sqlite"
+    db = _stored_base(net, path, meta, chunks, info[1])
+    assert db.execute("SELECT height, app_hash FROM trusted").fetchall() == [(h, info[1])]
+    with db:
+        db.execute("UPDATE trusted SET app_hash = ?", (replayed[other][0][1],))
+    db.close()
+    with pytest.raises(RecoveryError, match="does not seal to the trusted app hash"):
+        _app(net, path).load()
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("DELETE FROM trusted")
+    db.close()
+    with pytest.raises(RecoveryError, match="no trusted app hash"):
+        _app(net, path).load()
+
+
+def test_a_base_swapped_for_another_valid_snapshot_stops_the_restart(run, replayed, tmp_path):
+    """Another snapshot of the same chain, whole and self-consistent, put in the base's place:
+    its metadata does not seal to the trusted app hash, so the restart stops."""
+    net, _ = run
+    heights = sorted(replayed)
+    h, other = heights[-1], heights[-2]
+    info, _, (meta, chunks), _ = replayed[h]
+    _, _, (meta2, chunks2), _ = replayed[other]
+    meta2 = dict(meta2, height=h)  # it must still parse for the base's height
+    path = tmp_path / "application.sqlite"
+    db = _stored_base(net, path, meta, chunks, info[1])
+    with db:
+        db.execute("DELETE FROM base")
+        db.executemany("INSERT INTO base VALUES (?, ?)",
+                       [(0, encode_metadata(meta2)), *((i + 1, c) for i, c in enumerate(chunks2))])
+    db.close()
+    with pytest.raises(RecoveryError, match="does not seal to the trusted app hash"):
+        _app(net, path).load()
+
+
+@pytest.mark.parametrize("index", [-1, "total", "after total", 2**32 - 1])
+def test_a_chunk_index_outside_the_snapshot_drops_it_and_the_node_runs_on(last, index):
+    net, info, meta, chunks = last
+    app = _app(net)
+    assert app.offer_snapshot(encode_metadata(meta), meta["height"], info[1]) is None
+    i = {"total": len(chunks), "after total": len(chunks) + 7}.get(index, index)
+    assert app.apply_snapshot_chunk(i, b"[]", "p") == ("reject", [], [])
+    with pytest.raises(SnapshotError, match="is not one of the snapshot's"):
+        Restorer(meta).apply(i, b"[]")
+    _offer(app, meta, chunks, info[1])  # offered again, it restores
+    assert app.info() == info
+
+
+def test_a_restorer_that_is_done_refuses_another_chunk(last):
+    _, _, meta, chunks = last
+    r = Restorer(meta)
+    for i, c in enumerate(chunks):
+        r.apply(i, c)
+    assert r.done
+    with pytest.raises(SnapshotError, match="is not one of the snapshot's"):
+        r.apply(len(chunks), b"[]")
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_a_snapshot_offered_with_another_chunk_count_is_refused(last, delta):
+    net, info, meta, chunks = last
+    app = _app(net)
+    reason = app.offer_snapshot(encode_metadata(meta), meta["height"], info[1], len(chunks) + delta)
+    assert "offered with" in reason
+    assert app.offer_snapshot(encode_metadata(meta), meta["height"], info[1], len(chunks)) is None
 
 # -- §35.5 item 6: recovery with a restored validator --------------------------------------------------
 

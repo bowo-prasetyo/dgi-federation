@@ -501,7 +501,7 @@ class AbciApplication:
         elif len(snap.metadata) == 0 or snap_hash_mismatch(snap):
             result, why = abci.ResponseOfferSnapshot.REJECT, "its hash is not its metadata's"
         else:
-            why = self.app.offer_snapshot(snap.metadata, snap.height, hash_text(r.app_hash))
+            why = self.app.offer_snapshot(snap.metadata, snap.height, hash_text(r.app_hash), snap.chunks)
             result = abci.ResponseOfferSnapshot.ACCEPT if why is None else abci.ResponseOfferSnapshot.REJECT
         self.log("offer_snapshot", height=snap.height, accepted=why is None, reason=why)
         return abci.Response(offer_snapshot=abci.ResponseOfferSnapshot(result=result))

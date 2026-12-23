@@ -2782,7 +2782,7 @@ The replays of `.github/scripts/replay.sh` were not run again: this build change
 
 ## 35. Amendment 18: state sync
 
-- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (accepted). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (accepted), with a hardening addendum (accepted). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
 
 ### 35.1 Context
 
@@ -2915,3 +2915,16 @@ The owner took the recommended answer to each, on 2026-12-22.
 
 19. **The suite:** 1,243 tests, none skipped. The first full run had 2 failures, the two settlement tests fixed in item 20; it passed 1,241. CI's mock-run step passes: the mock runs on four CometBFT validators equal the single-validator orderer's. The mock comparison against `main` (0ff6fbd): the experiment is identical; the evaluation differs only in the runtime provenance id, as the software changed, and the ledger's head hash. Ruff: 53 findings, as on `main`.
 20. **Tests changed.** The callers of `StateHasher.app_hash` and `full` in `test_orderer`, `test_state_tree` and `test_settlement` pass a block hash.
+
+**Addendum: hardening after review** (**Accepted** 2026-12-23, by the owner, as written. Proposed 2026-12-23.)
+
+The owner reviewed the build on 2026-12-23 and raised two findings. The first was that an out-of-range chunk index could end the application process. That proved not to happen over ABCI: `Restorer.apply` refused any index but the next one, and the snapshot was dropped while the node ran on. Near it, though, a restart from a store holding more chunks than its metadata lists stopped with a bare `IndexError`. The second was that the trusted app hash a snapshot was accepted against is not kept beside it, so a restart checks the base only against itself. A swapped base is still caught by CometBFT, which compares the app hash `Info` reports with its own state at the handshake and checks every later header against the application's hashes. On the owner's request, four changes:
+
+21. **A chunk index outside the snapshot is refused by name.** `Restorer.apply` refuses any index outside 0 to the chunk count less one before anything else. Over ABCI the snapshot is dropped (`REJECT_SNAPSHOT`), as before.
+22. **The offered chunk count must be the metadata's.** `OfferSnapshot` refuses a snapshot whose `chunks` differs from the sum of its metadata's counts. A peer that names a wrong count is refused before any chunk is fetched, not when the restore times out.
+23. **A restart requires exactly the metadata's chunks.** `_load_base` refuses a base with more or fewer chunk rows than its metadata lists. Every failure to restore the base is a `RecoveryError` naming the base snapshot.
+24. **The trusted app hash is kept with the base.** The store has a `trusted` table, holding the height and the app hash the light client verified, written in the same transaction as the snapshot. A restart refuses a base whose metadata does not seal to it, or a store that has no trusted hash. Stores written by the build before this change have no `trusted` row and do not restart; there are none outside tests. This guards against a fault, or a cut-short write, that stored a base other than the one accepted. It is no defence against someone who can write the store, who can change the trusted row too; that holds equally for the stored blocks of a node that replayed from the genesis. CometBFT's own checks remain the guard there.
+
+Tests, in `tests/test_state_sync.py`: `::test_a_chunk_index_outside_the_snapshot_drops_it_and_the_node_runs_on` (−1, the chunk count, beyond it, 2³²−1), `::test_a_restorer_that_is_done_refuses_another_chunk`, `::test_a_snapshot_offered_with_another_chunk_count_is_refused` (one fewer, one more), `::test_a_base_with_another_number_of_chunks_stops_the_restart` (an extra chunk, a missing one), `::test_the_trusted_app_hash_is_kept_with_the_base_and_checked_on_restart` and `::test_a_base_swapped_for_another_valid_snapshot_stops_the_restart`. `tests/test_cometbft_state_sync.py` passes with CometBFT's chunk count checked.
+
+25. **The suite:** 1,254 tests (11 new), all pass, the CometBFT tests included. Ruff finds nothing in the changed files, and as many findings in all as on `main`.
