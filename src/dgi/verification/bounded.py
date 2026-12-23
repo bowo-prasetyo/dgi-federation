@@ -389,11 +389,12 @@ def compare(f: Node, g: Node, *, beacon: Beacon | None, points: int = POINTS,
                       steps=steps.count)
 
 
-def log2_epsilon(degree_bound: int, points: int, domain_bits: int = DOMAIN_BITS) -> float:
-    """The error bound of an ``identity_test`` equality: log2 eps = t (log2 D - 64). For reports,
-    outside consensus: the state stores D and t, never this float."""
+def log2_epsilon(degree_bound: int, points: int, domain_bits: int = DOMAIN_BITS, candidates: int = 1) -> float:
+    """The error bound of an ``identity_test`` equality: log2 eps = t (log2 D - 64), plus log2 k when its
+    round had k candidates (ADR 0009 Amendment 1: the bound is k eps). For reports, outside consensus:
+    the state stores D, t and k, never this float."""
     import math
-    return points * (math.log2(degree_bound) - domain_bits)
+    return math.log2(candidates) + points * (math.log2(degree_bound) - domain_bits)
 
 
 # ---------------------------------------------------------------------------

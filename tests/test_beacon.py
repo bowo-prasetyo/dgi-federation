@@ -578,6 +578,122 @@ def test_one_validator_with_a_relay_is_enough_on_a_network(cfg):
     assert len({v.app.info()[1] for v in net.validators}) == 1
 
 
+# -- Amendment 1: candidate rounds (§10.5) -------------------------------------------------------------
+
+def stood_then(f, kind, confirm_at_ms):
+    """Register (for a draw) and let the naming stand at the next block; then make the confirming
+    block at ``confirm_at_ms``. Returns the use's last round."""
+    r = f.named(kind)
+    f.tick()
+    assert f.use(kind)["stood_at"] is not None and f.use(kind)["candidates"] is None
+    f.now = confirm_at_ms
+    f.reg.advance(1)
+    return r
+
+
+def test_a_use_that_stands_at_once_has_one_candidate(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    h = f.reg.height
+    f.tick()
+    f.tick()
+    use = f.use("draw")
+    assert use["stood_at"] == h + 1 and use["confirmed_time_ms"] == f.now and use["candidates"] == 1
+    assert f.reg.height not in f.m.state.beacon_unchecked.values()
+    f.relay(use["namings"][-1][2])
+    full = f.reg.prepare_role_assignment(f.wid)
+    assert full["seed"]["candidates"] == 1 and full["seed"]["confirmed_time_ms"] == use["confirmed_time_ms"]
+
+
+def test_a_renamed_use_has_a_candidate_per_naming(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    f.now = f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms + 1  # too late: renamed
+    f.reg.advance(1)
+    assert len(f.use("draw")["namings"]) == 2
+    f.tick()  # the new naming stands
+    f.tick()  # and is confirmed
+    assert f.use("draw")["candidates"] == 2
+
+
+def test_a_narrow_standing_adds_a_candidate_and_the_boundary_is_exact(cfg):
+    for late, k in ((0, 1), (1, 2)):
+        f = DrandFlow(cfg, number_task(), register=False)
+        f.reg.register_workflow(f.registration())
+        r = f.named("draw")
+        # t_{h+2} + skew == due(r): block h+1 was shown committed skew before r was due; one ms later, not.
+        stood_then(f, "draw", f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms + late)
+        assert f.use("draw")["candidates"] == k
+
+
+def test_a_round_recorded_before_its_use_is_confirmed_waits_one_block(cfg):
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    f.relay(f.named("draw"))  # recorded in the block in which the naming stands
+    assert f.use("draw")["stood_at"] is not None and f.use("draw")["candidates"] is None
+    with pytest.raises(RegistryError, match="not available yet"):
+        f.reg.prepare_role_assignment(f.wid)
+    f.tick()
+    assert f.reg.prepare_role_assignment(f.wid)["seed"]["candidates"] == 1
+
+
+def test_an_identity_test_with_two_candidates_records_and_reports_k_epsilon(cfg):
+    import math
+
+    from dgi.registry import settlement_report
+    from dgi.verification.bounded import log2_epsilon
+
+    f = DrandFlow(cfg, expression_task()).contribute().publish()
+    f.reveal()
+    r = f.named("points")
+    stood_then(f, "points", f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms + 1)  # narrow: k = 2
+    f.relay(r)
+    outs = f.cr["outcomes"]
+    assert outs and all(o["method"] == "identity_test" and o["candidates"] == 2 for o in outs.values())
+    assert f.cr["beacon"]["candidates"] == 2
+    o = next(iter(outs.values()))
+    assert log2_epsilon(o["degree_bound"], o["points"], candidates=2) == \
+        1 + log2_epsilon(o["degree_bound"], o["points"])
+    report = settlement_report(f.reg)
+    eps = [log2_epsilon(x["degree_bound"], x["points"], candidates=2) for x in outs.values()]
+    assert report["sum_epsilon_log2"] == pytest.approx(math.log2(sum(2 ** e for e in eps)))
+    assert report["beacon"]["identity_tests_with_candidates_over_1"] == len(outs)
+    assert report["beacon"]["draws_with_candidates_over_1"] == 0
+    assert "stall consensus" in report["beacon"]["assumption"] and "partial" in report["beacon"]["assumption"]
+
+
+def test_a_draw_with_two_candidates_is_counted_in_the_report(cfg):
+    from dgi.registry import settlement_report
+
+    f = DrandFlow(cfg, expression_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    r = f.named("draw")
+    stood_then(f, "draw", f.tb.chain.due_ms(r) - f.m.params.beacon_skew_ms + 1)
+    f.relay(r)
+    f.reg.record_role_assignment(f.reg.prepare_role_assignment(f.wid))
+    assert f.reg.workflow(f.wid).assignment["seed"]["candidates"] == 2
+    f.contribute().publish()
+    f.reveal()
+    f.tick()
+    f.tick()
+    f.relay(f.named("points"))
+    report = settlement_report(f.reg)
+    assert report["beacon"]["draws_with_candidates_over_1"] == 1
+    assert report["beacon"]["identity_tests_with_candidates_over_1"] == 0
+
+
+def test_a_drand_genesis_needs_two_blocks_and_the_skew_within_the_margin():
+    from dgi.consensus import Genesis
+
+    tb = test_beacon()
+    slow = ConsensusParams(block_interval_ms=5000)  # 2 * 5000 + 5000 == 15000: refused
+    with pytest.raises(GenesisError, match="2 \\* block_interval_ms"):
+        Genesis("n", params=slow, beacon=tb.chain)
+    Genesis("n", params=slow)  # a stand-in genesis is unchanged
+    Genesis("n", params=ConsensusParams(block_interval_ms=4999), beacon=tb.chain)
+
+
 # -- check 7: a named round is forced like a role's operation ------------------------------------------
 
 def drand_network(cfg):
@@ -659,6 +775,7 @@ def test_a_settlement_report_names_drand_rounds_and_the_assumption(cfg):
     report = settlement_report(f.reg)
     assert report["identity_tests"] >= 1 and report["sum_epsilon_log2"] < -100
     assert report["beacon"] == {"source": "drand", "rounds": {f.tb.chain.chain_hash: [f.cr["beacon"]["round"]]},
+                                "identity_tests_with_candidates_over_1": 0, "draws_with_candidates_over_1": 0,
                                 "assumption": DRAND_ASSUMPTION}
 
 
