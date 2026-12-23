@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
-  - §36, Amendment 19: the node lifecycle, and finality on the record (proposed 2026-12-23). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
+  - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; not yet built). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
   - §35, Amendment 18: state sync (accepted 2026-12-22, as a design; its build, §35.9, accepted, with a hardening addendum accepted 2026-12-23). Snapshots cut by the state tree's level-one subtrees and checked against the app hash; the last block's hash sealed into the app hash; a restored node keeps its snapshot as its store's base, with the trusted app hash;
   - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; its build, §34.9, accepted). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
   - §33, Amendment 16: what holds a finished workflow (accepted 2026-12-22, as a design; its build, §33.8, accepted). It adds `registerSupplier`, limits a calibration set's tasks and hold to its own operator's requesters, caps open sets per operator, and lets no schedule entry hold a workflow; it changes §31.3 item 3 and §31.8 item 13;
@@ -2935,7 +2935,7 @@ Tests, in `tests/test_state_sync.py`: `::test_a_chunk_index_outside_the_snapshot
 
 ## 36. Amendment 19: the node lifecycle, and finality on the record
 
-- **Status:** **Proposed** (2026-12-23). Nothing is built. It answers the owner's review of Phase 2 on 2026-12-23: of the specification's Phase 2 deliverables (v0.4, Phase 2), key rotation, capability revocation, and suspension, reinstatement and exit are built for validators (Amendment 17) but not for the nodes that do the work, and every checkpoint still states a finality it does not have. It settles §8's "key rotation, suspension, reinstatement and exit" for nodes. The owner's decisions are set out in §36.8.
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the four decisions of §36.8. Proposed 2026-12-23. Nothing is built yet. It answers the owner's review of Phase 2 on 2026-12-23: of the specification's Phase 2 deliverables (v0.4, Phase 2), key rotation, capability revocation, and suspension, reinstatement and exit are built for validators (Amendment 17) but not for the nodes that do the work, and every checkpoint still states a finality it does not have. It settles §8's "key rotation, suspension, reinstatement and exit" for nodes. The owner's decisions are set out in §36.8.
 
 ### 36.1 Context
 
@@ -3029,6 +3029,8 @@ The specification gives a node a lifecycle (§8.4): `Unregistered → Registered
 5. **Evidence of node misbehaviour** that the state machine can check, and what it should trigger.
 
 ### 36.8 The owner's decisions
+
+The owner took the recommended answer to each, on 2026-12-23.
 
 1. **Who may suspend a node.** Recommended: **its operator, at once, and the validators, by more than two thirds of the power** (§36.3 items 2 and 4). The alternatives are a genesis-named security authority, or a third of the power (§36.6).
 2. **How a suspension by the validators ends.** Recommended: **by itself at a height the proposal names, at most `node_suspension_max` (100,000) heights on**, or sooner by an approved reinstatement; longer only by a new approved suspension. The alternative is no expiry, against the specification's §11.8.
