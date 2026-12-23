@@ -52,6 +52,7 @@ the operation's position, and the Phase 1 log still shows the full payload.
 from __future__ import annotations
 
 import bisect
+import heapq
 import json
 import os
 import re
@@ -257,6 +258,9 @@ class RegistryState:
     beacon_uses: dict[str, dict[str, Any]] = field(default_factory=dict)
     beacon_unchecked: dict[str, int] = field(default_factory=dict)
     beacon_wanted: dict[int, int] = field(default_factory=dict)
+    # The rounds anyone may relay: for each round not yet recorded, how many uses whose naming stood
+    # name it (ADR 0009 §9 item 33). Read by relayers, so their cost follows distinct rounds, not uses.
+    beacon_relayable: dict[int, int] = field(default_factory=dict)
     drand_rounds: dict[int, dict[str, Any]] = field(default_factory=dict)
     issuer_sequence: int = 0  # grants issued by the selection protocol
     records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
@@ -374,6 +378,7 @@ COLLECTIONS = (
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
+    "beacon_relayable",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -1493,7 +1498,15 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
             return None
         if operation == "beaconRound":
             round_ = payload["round"]
-            if round_ not in self._forceable_rounds(self._exec_height()):
+            wanted, recorded = self.state.beacon_wanted, self.state.drand_rounds
+            if self.beacon is None or round_ not in wanted or round_ in recorded:
+                return None
+            # Its rank among the rounds that may be forced; the open roles are counted only for a
+            # round that could fit under G_max, at most G_max times a block (ADR 0009 §9 item 34).
+            rank = sum(1 for r in wanted if r < round_ and r not in recorded)
+            if rank >= self.params.g_max:
+                return None
+            if rank >= self.params.g_max - len(self._deadline_roles(self._exec_height())):
                 return None
             return beacon_round_key(round_), BEACON_ROUND_ORDER
         if operation == "publishAnswer":
@@ -1560,7 +1573,9 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         if roles is None:
             roles = len(self._deadline_roles(height))
         room = max(self.params.g_max - roles, 0)
-        return sorted(r for r in self.state.beacon_wanted if r not in self.state.drand_rounds)[:room]
+        # The lowest ``room`` without sorting them all (ADR 0009 §9 item 34). There is at most one
+        # distinct round per naming block, so this follows the rounds outstanding, not the uses.
+        return heapq.nsmallest(room, (r for r in self.state.beacon_wanted if r not in self.state.drand_rounds))
 
     # -- public queries ------------------------------------------------------
     @property

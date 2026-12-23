@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) are Proposed. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -303,6 +303,24 @@ The owner took the recommended answer to each, on 2026-12-23.
 | C | `::test_relayable_rounds_are_the_stood_uses_unrecorded_rounds`, `::test_a_validator_relays_r_star_after_the_requester_stops`, `::test_a_relay_keeps_only_rounds_that_verify`, `::test_one_validator_with_a_relay_is_enough_on_a_network`; on CometBFT, `test_a_draw_names_its_round_from_header_times_and_uses_the_verified_round` (nobody submits the round: the validators fetch it from a local stand-in for drand's relays and record it) and `::test_beacon_relay_relays_for_validators_that_reach_no_relay` | passes |
 
 32. **The suite:** 1,327 tests (10 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (0044227): the experiment is identical; the evaluation differs only in the runtime provenance id and the hashes that follow from it. Ruff finds nothing new in the changed files.
+
+**Further fixes to the build (2026-12-23)**
+
+- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend. Three issues found by the owner's review after Amendment 1 was merged. One adds a state collection (item 33); none changes what the state machine accepts or refuses.
+
+33. **Relaying read every outstanding use** (finding A). `relayable_rounds` walked all beacon uses, up to two per workflow, and validators' relay threads call it every second. A stalled settlement queue can hold thousands of uses. The state now keeps `beacon_relayable`: for each round not yet recorded, how many uses whose naming stood name it. It is updated when a naming stands, when its round is recorded and when a use is released. `check_indexes` checks it against the uses, and it is a state collection, so it is in the app hash and in snapshots. `relayable_rounds` reads it, so its cost follows distinct rounds, not uses. There is at most one distinct round per naming block, so outstanding rounds grow only while rounds go unrecorded: during a drand outage, by at most one per period (3 s).
+34. **Forcing sorted every outstanding round** (finding A). `_forceable_rounds` sorted all wanted, unrecorded rounds to take the lowest few, and `role_of` called it for each `beaconRound` in a block, counting the open roles each time. Now `_forceable_rounds` takes the lowest with `heapq.nsmallest`, and `role_of` ranks the round among the wanted, unrecorded rounds and counts the open roles only for a round that could fit under G_max. The rounds forced are unchanged. A cap on outstanding uses (a refusal of new registrations above a limit) was considered and left out by the owner.
+35. **A relay's reply had no size or time limit** (finding B). `HttpRelay` read a reply whole, and its timeout bounded each socket read, not the request. It now reads at most 4,096 bytes, as data arrives, and gives up on a request that takes longer than its timeout in all. Either counts as that relay's failure, and the next relay is tried. A round's JSON is about 200 bytes.
+36. **The CometBFT beacon tests did not run in CI** (finding C). Tests that need a CometBFT binary skip themselves where `DGI_COMETBFT_BIN` is unset, and only the CometBFT job sets it, running the files it lists by name. `tests/test_cometbft_beacon.py` was not listed, so the tests of items 21 and 27 had run only in local full-suite runs. Neither was `tests/test_cometbft_nodes.py`, from Amendment 19 (ADR 0007 §36). Both are now listed. `tests/test_ci_lists.py` fails if any test that names the binary is missing from the job's list; on the old `ci.yml` it fails naming exactly these two files.
+37. **Tests.**
+
+| Finding | Test | Result |
+|---|---|---|
+| A | `tests/test_beacon.py::test_the_relay_index_follows_standing_recording_and_release`, `::test_the_relay_index_drops_a_released_use`, `::test_forcing_takes_the_lowest_rounds_and_role_of_agrees`; `tests/test_state_tree.py` and `tests/test_state_sync.py` with the new collection filled | passes |
+| B | `tests/test_beacon.py::test_a_relay_reply_that_is_too_long_or_too_slow_is_a_failure` | passes |
+| C | `tests/test_ci_lists.py::test_the_cometbft_job_runs_every_test_that_needs_the_binary`; CI on this change runs both files | passes locally; CI below |
+
+38. **The suite:** 1,338 tests (4 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (a2eb7a0): the experiment is identical; the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
 
 ## 10. Amendment 1: candidate rounds and the identity test's bound
 
