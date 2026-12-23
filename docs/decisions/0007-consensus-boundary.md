@@ -3078,4 +3078,4 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 **The whole suite**
 
-15. SUITE-PLACEHOLDER
+15. **The suite:** 1,280 tests (22 new), all pass, none skipped, the CometBFT tests included. No existing test needed more than two changes: `tests/test_registry.py` writes `local_mock` checkpoints and now runs under `local_mock_finality`, and `tests/test_state_tree.py`'s populated state fills the new fields, so that the round trip of §35.5 item 1 covers them. The mock comparison against `main` (2ae561d): the experiment is identical; the evaluation differs only in the runtime provenance id, as the software changed, and the ledger's head hash. The finality label is not in either output. Ruff finds nothing in the changed files.
