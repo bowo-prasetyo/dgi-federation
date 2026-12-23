@@ -63,6 +63,7 @@ from . import acceptance, calibration, records, schemas, selection
 from .canonical import content_hash, hash_value
 from .consensus import ConsensusParams, answer_role_key, role_key
 from .keys import KeyPair, verify
+from .nodes import LEDGER_REASONS, NodeRules
 from .provenance import NodeSpec, provenance_differences
 from .statetree import (
     RecordsDict,
@@ -83,7 +84,10 @@ from .verification import (
 )
 
 GENESIS_HASH = "sha256:" + "0" * 64
-FINALITY_STATUS = "local_mock"
+# A checkpoint names a committed height, final under §6.1 (Amendment 19, §36.3 item 8). Ledgers written
+# before it said "local_mock", accepted only under ``ConsensusParams.local_mock_finality``.
+FINALITY_STATUS = "finalized"
+LEGACY_FINALITY_STATUS = "local_mock"
 GRANT_TTL = 10_000  # ledger heights a role grant stays valid (protocol-defined expiry, ADR 0001 §5)
 MAX_SEED_DELAY = 16
 # Why a role moved on without the holder's contribution (ADR 0004). Each is a liveness
@@ -94,7 +98,7 @@ MAX_SEED_DELAY = 16
 #   missed_deadline  anyone, unsigned: the registry checks it against its own height (the
 #                    grant expired with nothing recorded). A requester's claim that a node
 #                    was unavailable is no longer accepted: it could swap a role holder.
-WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline")
+WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline", "suspended", "exited", "revoked")
 # Commit and reveal (ADR 0007 §7, §11.3 to §11.5). A salt shorter than this is refused: a check
 # on mistakes, not on entropy (§11.5.1 item 6).
 MIN_SALT_HEX = 32  # 128 bits
@@ -132,7 +136,7 @@ class NodeRecord:
     node_id: str
     operator_id: str
     public_key: str
-    status: str  # Registered | Active
+    status: str  # Registered | Active | Exited; Suspended is read against the height (Amendment 19, dgi.nodes)
     model: dict[str, Any]
     model_provenance_id: str
     runtime: dict[str, Any]
@@ -144,6 +148,15 @@ class NodeRecord:
     # Kinds of task the node declares it can handle. None: registered before
     # capabilities were declared, read as every kind.
     capabilities: list[str] | None = None
+    # The lifecycle (Amendment 19, §36.3): suspensions in force or not yet lifted, by authority
+    # ("operator", "validators") -> {"reason_hash", "from", "until"}; every key the node has held,
+    # [height from which it held, key]; the versions its operator's and the validators' operations
+    # name, each the next; the height of its exit.
+    suspensions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    key_history: list[list[Any]] = field(default_factory=list)
+    operator_version: int = 0
+    validators_version: int = 0
+    exited_at: int | None = None
 
     @property
     def declared_capabilities(self) -> list[str]:
@@ -200,6 +213,9 @@ class WorkflowState:
     # it retires (Amendment 16, §33.3 item 5).
     checkpoint_ids: list[str] = field(default_factory=list)
     ended_at: int | None = None
+    # Grants the validators revoked (Amendment 19, §36.3 item 5): never usable again; each role moves
+    # on by a withdrawal the ledger signs.
+    authority_revoked: list[str] = field(default_factory=list)
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -216,6 +232,8 @@ class RegistryState:
     authorization_epoch: int = 0
     operators: dict[str, str] = field(default_factory=dict)  # operator_id -> public key
     nodes: dict[str, NodeRecord] = field(default_factory=dict)
+    # Every key a node has held -> the node (Amendment 19, §36.3 item 1): never used again.
+    node_keys: dict[str, str] = field(default_factory=dict)
     checkpoints: dict[str, dict[str, Any]] = field(default_factory=dict)
     signer_sequences: dict[str, int] = field(default_factory=dict)
     requesters: dict[str, str] = field(default_factory=dict)  # requester_id -> public key
@@ -342,7 +360,7 @@ COLLECTIONS = (
     "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
-    "validator_affiliations",
+    "validator_affiliations", "node_keys",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
@@ -395,7 +413,7 @@ def build_activation(network_id: str, node_id: str, operator_key: KeyPair) -> di
 
 
 def build_provenance_update(network_id: str, spec: NodeSpec, operator_key: KeyPair,
-                            current: "NodeRecord") -> dict[str, Any]:
+                            current: NodeRecord) -> dict[str, Any]:
     """Operator-signed record that a node now runs under new provenance."""
     model, runtime = spec.model.to_dict(), spec.runtime.to_dict()
     changed = provenance_differences(current.model, model, "model") + \
@@ -655,6 +673,12 @@ ONE_TIME_KEYS: dict[str, str] = {
     "rotateValidatorKey": "the validator's last change; the new key, never used again",
     "exitValidator": "the validator's status, active or suspended to exited, one way",
     "declareAffiliation": "the operator's affiliation version, which must be the next",
+    "rotateKey": "the node's operator version, which must be the next; the new key, never used again",
+    "suspendNode": "the node's operator version, or for the validators the open proposal and, once applied, the "
+                   "node's validators version, each the next",
+    "reinstateNode": "as suspendNode",
+    "revokeCapability": "the open proposal, then the grant, revoked once",
+    "exitNode": "the node's status, to Exited, one way",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # Operations that may carry only their request (§11.2), and the fields of the request.
@@ -736,7 +760,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules):
+class StateMachine(ValidatorRules, NodeRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -1349,6 +1373,7 @@ class StateMachine(ValidatorRules):
             "attestChecks": self._validate_attestation,
             "missedSynthesis": self._validate_missed_synthesis,
             **self._validator_handlers(),
+            **self._node_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -1356,7 +1381,8 @@ class StateMachine(ValidatorRules):
         changed. The app hash rehashes only those (:class:`dgi.orderer.StateHasher`); a test
         compares it with a full hash after every block of the suite."""
         body = payload.get("body") if isinstance(payload.get("body"), dict) else {}
-        if operation in ("registerNode", "activateNode", "updateProvenance"):
+        if operation in ("registerNode", "activateNode", "updateProvenance", "rotateKey", "exitNode") or \
+                operation in ("suspendNode", "reinstateNode") and body.get("authority") == "operator":
             self.touched["nodes"].add(body["node_id"])
         elif operation == "recordCheckpoint":
             self.touched["workflows"].add(payload["workflow"]["workflow_id"])
@@ -1462,8 +1488,8 @@ class StateMachine(ValidatorRules):
         return self.node(node_id).public_key
 
     def is_active(self, node_id: str) -> bool:
-        rec = self.state.nodes.get(node_id)
-        return rec is not None and rec.status == "Active"
+        """Active at the executing height: neither suspended nor exited (Amendment 19)."""
+        return self.node_status(node_id) == "Active"
 
     def next_sequence(self, signer: str) -> int:
         return self.state.signer_sequences.get(signer, 0) + 1
@@ -1540,6 +1566,7 @@ class StateMachine(ValidatorRules):
                 if kind == "reveal" and (len(extra) != 1 or extra[0] not in state.operators):
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         self.check_validators()  # Amendment 17
+        self.check_nodes()  # Amendment 19
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
         if sorted(state.beacons) != list(range(state.beacon_head, state.beacon_next)):
@@ -1580,7 +1607,8 @@ class StateMachine(ValidatorRules):
         if seed is None:
             raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
                                 f"{wf.height + wf.body['seed_delay']})")
-        result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements)
+        result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements,
+                                self.inactive_nodes(e["node_id"] for e in wf.pool))
         body = {
             "network_id": self.network_id,
             "workflow_id": workflow_id,
@@ -1605,10 +1633,11 @@ class StateMachine(ValidatorRules):
         excluded = wf.withdrawn_operators | {self._operator_of(wf, body)}
         if body["role"] == selection.CORROBORATION:
             result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                            wf.current, excluded)
+                                            wf.current, excluded, self.inactive_nodes(e["node_id"] for e in wf.pool))
         else:
             result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                           wf.current, body["role"], excluded)
+                                           wf.current, body["role"], excluded,
+                                           self.inactive_nodes(e["node_id"] for e in wf.pool))
         new = next((a for a in result["assignments"] if a["role"] == body["role"]), None)
         proof = hash_value({"request": request, "result": result})
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
@@ -1624,7 +1653,8 @@ class StateMachine(ValidatorRules):
         if wf.assignment is None:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
         result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                        wf.current, wf.withdrawn_operators)
+                                        wf.current, wf.withdrawn_operators,
+                                        self.inactive_nodes(e["node_id"] for e in wf.pool))
         body = {"network_id": self.network_id, "workflow_id": workflow_id, "contents": dict(contents),
                 "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
@@ -1654,6 +1684,8 @@ class StateMachine(ValidatorRules):
         if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
             raise RegistryError("invalid node proof of possession")
         self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
+        if body["node_public_key"] in self.state.node_keys:
+            raise RegistryError("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
         if hash_value(body["model"]) != body["model_provenance_id"]:
             raise RegistryError("model_provenance_id does not match model record")
         if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
@@ -1676,7 +1708,9 @@ class StateMachine(ValidatorRules):
                                      "model_provenance_id": body["model_provenance_id"],
                                      "runtime_provenance_id": body["runtime_provenance_id"],
                                      "changed_fields": []}],
+                key_history=[[self._exec_height(), body["node_public_key"]]],
             )
+            self.state.node_keys[body["node_public_key"]] = node_id
             self.state.authorization_epoch += 1
 
         return commit
@@ -1766,8 +1800,10 @@ class StateMachine(ValidatorRules):
                 raise RegistryError(f"parent {parent_id} sequence is not lower than child sequence")
 
         auth = cp["authorization"]
-        if auth["finality_status"] != FINALITY_STATUS:
-            raise RegistryError("local registry only accepts finality_status 'local_mock'")
+        if auth["finality_status"] != FINALITY_STATUS and not (
+                self.params.local_mock_finality and auth["finality_status"] == LEGACY_FINALITY_STATUS):
+            raise RegistryError(f"a checkpoint's finality_status is {FINALITY_STATUS!r}: it names a committed height "
+                                "(ADR 0007 §36.3 item 8)")
         if auth["authorization_epoch"] > self.state.authorization_epoch or auth["ledger_height"] > self.state.height:
             raise RegistryError("checkpoint references a future authorization state")
 
@@ -1776,7 +1812,7 @@ class StateMachine(ValidatorRules):
             raise RegistryError("duplicate participant")
         for p in cp["participants"]:
             rec = self.state.nodes.get(p["node_id"])
-            if rec is None or rec.status != "Active":
+            if rec is None or self.node_status(p["node_id"]) != "Active":
                 raise RegistryError(f"participant {p['node_id']} is not an Active node")
             if p["model_provenance_id"] != rec.model_provenance_id or p["runtime_provenance_id"] != rec.runtime_provenance_id:
                 raise RegistryError(f"participant {p['node_id']} provenance differs from its current "
@@ -1840,6 +1876,8 @@ class StateMachine(ValidatorRules):
             raise RegistryError(f"grant {grant_id} allows {grant['capability']['action']}, not contribute:{p['role']}")
         if status != "active":
             raise RegistryError(f"grant {grant_id} is {status}")
+        if grant_id in wf.authority_revoked:
+            raise RegistryError(f"grant {grant_id} was revoked by the validators (ADR 0007 §36.3 item 5)")
         height = self._exec_height()
         if not grant["constraints"]["valid_from"] <= height <= grant["constraints"]["expires_at"]:
             raise RegistryError(f"grant {grant_id} is not valid at height {height}")
@@ -1907,7 +1945,7 @@ class StateMachine(ValidatorRules):
             "capabilities": rec.declared_capabilities,
             "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
             "contribution_records": json.loads(json.dumps(contributions.get(rec.node_id, {}))),
-        } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if rec.status == "Active"]
+        } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if self.is_active(rec.node_id)]
         if requirements["mode"] in selection.PAIRED_MODES:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
@@ -2722,7 +2760,8 @@ class StateMachine(ValidatorRules):
             raise RegistryError("the role was already contributed (or its grant revoked or closed); it cannot be "
                                 "withdrawn")
         signers = {"withdrawn": ("operator", operator), "no_answer": ("node", body["node_id"]),
-                   "missed_deadline": ("ledger", "")}
+                   "missed_deadline": ("ledger", ""), "suspended": ("ledger", ""), "exited": ("ledger", ""),
+                   "revoked": ("ledger", "")}
         if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
             raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' by the node itself; "
                                 "'missed_deadline' by no one (signer_kind 'ledger', empty signer_id), as the "
@@ -2733,7 +2772,13 @@ class StateMachine(ValidatorRules):
                 raise RegistryError(f"the deadline has not passed: the role is open until height {expires}")
             if payload["signature"] != "":
                 raise RegistryError("a missed deadline carries no signature")
+        elif body["reason"] in LEDGER_REASONS:  # Amendment 19, §36.3 items 4 to 6
+            self.ledger_withdrawal_allowed(wf, body["reason"], body["node_id"], grant_id)
+            if payload["signature"] != "":
+                raise RegistryError(f"a {body['reason']!r} withdrawal is signed by the ledger: no signature")
         else:
+            if body["reason"] == "no_answer" and not self.is_active(body["node_id"]):
+                raise RegistryError(f"node {body['node_id']} is not Active: it signs nothing (ADR 0007 §36.3 item 1)")
             key = self.state.operators[operator] if body["reason"] == "withdrawn" \
                 else self.state.nodes[body["node_id"]].public_key
             if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
@@ -2753,7 +2798,8 @@ class StateMachine(ValidatorRules):
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
                                    "height": self._exec_height(), "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
-            records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
+            if body["reason"] not in LEDGER_REASONS:  # an authority's act, not silence (Amendment 19, §36.9)
+                records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
             if body["role"] == selection.CORROBORATION:
                 # No third solver left is not too few participants: the agreed answer is simply not
                 # corroborated, and the workflow still records its synthesis (ADR 0005).

@@ -117,6 +117,12 @@ class ConsensusParams:
     max_operator_power_permille: int = 250
     min_validator_operators: int = 4
     validator_proposal_window: int = 10000
+    # A node suspension by the validators ends by itself at most this many heights after it is proposed
+    # (Amendment 19, §36.3 items 4 and 9):
+    node_suspension_max: int = 100000
+    # Checkpoints saying finality_status "local_mock" are accepted only when re-reading a ledger written
+    # before Amendment 19 (§36.3 item 8); no network sets it:
+    local_mock_finality: bool = False
 
     @property
     def max_extension_bytes(self) -> int:
@@ -167,10 +173,12 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "registration_window", "workflow_retention", "max_retirements_per_block",
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
-                 "validator_proposal_window"):
+                 "validator_proposal_window", "node_suspension_max"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
+    if type(params.local_mock_finality) is not bool:
+        raise GenesisError("local_mock_finality must be true or false (ADR 0007 §36.3 item 8)")
     if type(params.checkpoints_without_grant) is not bool:
         raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:

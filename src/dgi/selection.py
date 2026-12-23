@@ -34,11 +34,12 @@ Phase 1 limits, stated rather than hidden:
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fractions import Fraction
 from math import comb
 from types import SimpleNamespace
-from typing import Any, Iterable
+from typing import Any
 
 from . import diversity
 
@@ -273,7 +274,7 @@ def reviewer_eligible(entry: dict[str, Any], requirements: dict[str, Any]) -> bo
     """
     rules = requirements["reviewer_eligibility"]
     rec = entry.get("review_records", {}).get(requirements["task_kind"], {})
-    get = lambda k: rec.get(k, 0)  # noqa: E731
+    get = lambda k: rec.get(k, 0)
     wrong_seen = get("correct_rejections") + get("missed_errors") + get("unclear_on_wrong")
     right_seen = get("false_rejections") + get("correct_accepts") + get("unclear_on_right")
     checks = ((wrong_seen, get("missed_errors") + get("unclear_on_wrong"), rules["max_missed_permille"]),
@@ -624,12 +625,24 @@ def _notes(assignment: dict[str, dict[str, Any]] | None) -> list[str]:
             + "; ".join(ind["reasons"]) + "): the outcome can be at most 'supported'"]
 
 
-def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any]) -> dict[str, Any]:
-    """Compute the role assignment for a workflow. Pure and deterministic."""
+def _skip(pool: list[dict[str, Any]], excluded_nodes: frozenset[str], result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Leave out the nodes of the frozen pool that are no longer Active (ADR 0007 §36.3 item 7). The
+    result names them only when there are some, so draws without them are unchanged."""
+    skipped = sorted(e["node_id"] for e in pool if e["node_id"] in excluded_nodes)
+    if skipped:
+        result["inactive_nodes"] = skipped
+    return [e for e in pool if e["node_id"] not in excluded_nodes]
+
+
+def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
+         excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Compute the role assignment for a workflow. Pure and deterministic. ``excluded_nodes``: nodes
+    of the pool that are no longer Active, which keep their place in the rankings but are not drawn."""
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
+    pool = _skip(pool, excluded_nodes, result)
     # The liveness gate first, so that F's minimum pool and re-admission count only nodes
     # that can be drawn (ADR 0004).
     pool = _gate(pool, requirements, result)
@@ -721,7 +734,8 @@ def _finish(result: dict[str, Any], chosen: dict[str, dict[str, Any]] | None, br
 
 
 def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
-                current: list[dict[str, str]], role: str, excluded_operators: set[str]) -> dict[str, Any]:
+                current: list[dict[str, str]], role: str, excluded_operators: set[str],
+                excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Deterministic replacement for ``role`` (ADR 0001 §4.3).
 
     The next operator in the role's ranking that satisfies the constraints given
@@ -735,6 +749,7 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     # The current holders keep their roles even if the gate would leave them out now.
     by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
     fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
+    pool = _skip(pool, excluded_nodes, result)
     pool, _ = _annotate(_gate(pool, requirements, result), requirements)
     if requirements["mode"] == "fixed":
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
@@ -753,7 +768,8 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
 
 
 def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
-                 current: list[dict[str, str]], excluded_operators: set[str]) -> dict[str, Any]:
+                 current: list[dict[str, str]], excluded_operators: set[str],
+                 excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
     """The third independent solver for an agreed answer (ADR 0005). Pure and deterministic.
 
     The draw's own ranking for the role ``corroboration``, over operators that hold no role in
@@ -767,6 +783,7 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
                               "weakened": [], "unmet": []}
     by_id = {e["node_id"]: e for e in pool}
     holders = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] in ROLES}
+    pool = _skip(pool, excluded_nodes, result)
     pool, _ = _annotate(_gate(pool, requirements, result), requirements)
     taken = {a["operator_id"] for a in current} | set(excluded_operators)
     kind = requirements["task_kind"]
