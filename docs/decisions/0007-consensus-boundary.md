@@ -2782,7 +2782,7 @@ The replays of `.github/scripts/replay.sh` were not run again: this build change
 
 ## 35. Amendment 18: state sync
 
-- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (accepted), with a hardening addendum (proposed). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
+- **Status:** **Accepted** (2026-12-22), by the owner, as a design, as written, with the recommended answers to the four decisions of §35.8. Proposed 2026-12-22. Its build is recorded in §35.9 (accepted), with a hardening addendum (accepted). It answers the owner's finding A of 2026-12-22: state synchronization is not implemented (§31.7 item 2, §34.7 item 1). A validator admitted under Amendment 17 must today replay every block from the genesis before it can vote. The owner's decisions are set out in §35.8.
 
 ### 35.1 Context
 
@@ -2916,7 +2916,7 @@ The owner took the recommended answer to each, on 2026-12-22.
 19. **The suite:** 1,243 tests, none skipped. The first full run had 2 failures, the two settlement tests fixed in item 20; it passed 1,241. CI's mock-run step passes: the mock runs on four CometBFT validators equal the single-validator orderer's. The mock comparison against `main` (0ff6fbd): the experiment is identical; the evaluation differs only in the runtime provenance id, as the software changed, and the ledger's head hash. Ruff: 53 findings, as on `main`.
 20. **Tests changed.** The callers of `StateHasher.app_hash` and `full` in `test_orderer`, `test_state_tree` and `test_settlement` pass a block hash.
 
-**Addendum: hardening after review** (Proposed 2026-12-23)
+**Addendum: hardening after review** (**Accepted** 2026-12-23, by the owner, as written. Proposed 2026-12-23.)
 
 The owner reviewed the build on 2026-12-23 and raised two findings. The first was that an out-of-range chunk index could end the application process. That proved not to happen over ABCI: `Restorer.apply` refused any index but the next one, and the snapshot was dropped while the node ran on. Near it, though, a restart from a store holding more chunks than its metadata lists stopped with a bare `IndexError`. The second was that the trusted app hash a snapshot was accepted against is not kept beside it, so a restart checks the base only against itself. A swapped base is still caught by CometBFT, which compares the app hash `Info` reports with its own state at the handshake and checks every later header against the application's hashes. On the owner's request, four changes:
 
