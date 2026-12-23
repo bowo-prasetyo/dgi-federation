@@ -459,6 +459,46 @@ def test_a_base_swapped_for_another_valid_snapshot_stops_the_restart(run, replay
         _app(net, path).load()
 
 
+
+@pytest.mark.parametrize("later_blocks", [0, 2])
+def test_a_trusted_app_hash_without_its_base_stops_the_restart(run, replayed, tmp_path, later_blocks):
+    """The snapshot rows lost, the trusted row kept (§35.9 item 26): the store refuses to open,
+    whether or not blocks followed the restore, and does not start from the genesis."""
+    net, blocks = run
+    h = sorted(replayed)[len(replayed) // 2]
+    info, _, (meta, chunks), _ = replayed[h]
+    path = tmp_path / "application.sqlite"
+    app = _app(net, path)
+    _offer(app, meta, chunks, info[1])
+    for record in blocks[h:h + later_blocks]:
+        _apply(app, record)
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("DELETE FROM base")
+    db.close()
+    with pytest.raises(RecoveryError, match="base snapshot is missing"):
+        _app(net, path)
+
+
+def test_a_trusted_app_hash_on_an_otherwise_empty_store_stops_it(run, tmp_path):
+    net, _ = run
+    path = tmp_path / "application.sqlite"
+    _app(net, path)
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("INSERT INTO trusted VALUES (?, ?)", (5, "sha256:" + "55" * 32))
+    db.close()
+    with pytest.raises(RecoveryError, match="base snapshot is missing"):
+        _app(net, path)
+
+
+def test_an_in_memory_store_with_a_trusted_hash_and_no_base_does_not_load(run):
+    net, _ = run
+    app = _app(net)
+    app.store._memory_trusted = (5, "sha256:" + "55" * 32)
+    with pytest.raises(RecoveryError, match="base snapshot is missing"):
+        app.load()
+
 @pytest.mark.parametrize("index", [-1, "total", "after total", 2**32 - 1])
 def test_a_chunk_index_outside_the_snapshot_drops_it_and_the_node_runs_on(last, index):
     net, info, meta, chunks = last
