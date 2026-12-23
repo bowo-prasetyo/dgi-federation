@@ -167,6 +167,7 @@ That skips the 20 code tasks. To include them, use `configs/ollama-code.example.
 What the protocol relies on outside this repository, and for what (spec §16.2 items 11 and 14):
 
 - **drand `quicknet`**, the randomness beacon of a network whose genesis names it ([ADR 0009](docs/decisions/0009-randomness-beacon.md)). Role draws and the identity test's points take its rounds. Their unpredictability rests on drand's threshold of independent members and on BLS signatures on BLS12-381: a collusion of that threshold could know rounds early. The genesis names the chain, and every record that uses a round names the chain hash and the round. Local and mock networks, and every run in this README, use the stand-in beacon instead, which anyone who knows its seed can predict.
+- **drand's HTTP relays** (`api.drand.sh`, `drand.cloudflare.com`, `api2.drand.sh`, or those `DGI_DRAND_RELAYS` names), from which validators, runners and `dgi beacon-relay` fetch the rounds a drand network waits on. A relay can withhold a round but not forge one: every round is verified against the genesis's key. Settlement needs one honest validator or relayer that can reach a relay.
 - **`py-arkworks-bls12381`** (pinned), which verifies drand rounds in the state machine; `py_ecc` checks it in the tests.
 - **CometBFT v0.40.1**, for ordering on more than one validator (ADR 0007).
 

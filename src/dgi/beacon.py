@@ -15,7 +15,11 @@ SHA-256(S).
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -196,10 +200,93 @@ class HttpRelay:
                     body = json.loads(resp.read())
             except (urllib.error.URLError, OSError, ValueError):
                 continue
-            sig = body.get("signature") if isinstance(body, dict) else None
+            if not isinstance(body, dict):
+                continue
+            sig = body.get("signature")
             if body.get("round") == round_ and isinstance(sig, str) and self.chain.verify(round_, sig):
                 return sig
         return None
+
+
+RELAYS_ENV = "DGI_DRAND_RELAYS"
+
+
+def relays_from_env() -> tuple[str, ...]:
+    """The relays named by ``DGI_DRAND_RELAYS`` (comma-separated URLs), else drand's own."""
+    named = tuple(r.strip() for r in os.environ.get(RELAYS_ENV, "").split(",") if r.strip())
+    return named or HttpRelay.RELAYS
+
+
+def relayable_rounds(state: Any) -> list[int]:
+    """The rounds that a use waits on and nobody has recorded: each stood use's named round, lowest
+    first (ADR 0009 §3 item 5). Anyone may relay them; liveness needs one relayer, not the requester."""
+    return sorted({use["namings"][-1][2] for use in state.beacon_uses.values()
+                   if use["stood_at"] is not None} - set(state.drand_rounds))
+
+
+class RoundRelay:
+    """A validator's own relay of the rounds its network waits on (ADR 0009 §3 item 5).
+
+    A background thread fetches each relayable round once it is due and keeps its verified signature;
+    a proposer adds the ones it holds to its block (:meth:`operations`). Fetching is outside the state
+    machine and choosing a proposal's operations is the proposer's own choice, so nothing deterministic
+    depends on it; each round is still verified when its block is applied."""
+
+    def __init__(self, chain: DrandChain, source: Callable[[int], str | None],
+                 clock_ms: Callable[[], int] | None = None) -> None:
+        self.chain, self.source = chain, source
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self._held: dict[int, str] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def held(self) -> dict[int, str]:
+        with self._lock:
+            return dict(self._held)
+
+    def refresh(self, rounds: list[int]) -> None:
+        """Fetch those of ``rounds`` that are due and not yet held. A source error is a round not yet
+        fetched: the next refresh tries again."""
+        now = self.clock_ms()
+        held = self.held()
+        for r in rounds:
+            if r in held or self.chain.due_ms(r) > now:
+                continue
+            try:
+                sig = self.source(r)
+            except Exception:  # noqa: BLE001 (a relay's failure is a round not yet fetched)
+                sig = None
+            if sig is not None and self.chain.verify(r, sig):
+                with self._lock:
+                    self._held[r] = sig
+
+    def operations(self, network_id: str, state: Any) -> list[str]:
+        """The ``beaconRound`` operations for the held rounds the state still waits on, lowest first;
+        rounds it no longer waits on are dropped."""
+        from .orderer import encode_operation
+
+        wanted = set(relayable_rounds(state))
+        with self._lock:
+            self._held = {r: s for r, s in self._held.items() if r in wanted}
+            held = sorted(self._held.items())
+        return [encode_operation(network_id, "beaconRound", build_round(network_id, r, s)) for r, s in held]
+
+    def start(self, pending: Callable[[], list[int]], interval: float = 1.0) -> None:
+        """Refresh from ``pending()`` every ``interval`` seconds, in a daemon thread, until :meth:`stop`."""
+        def run() -> None:
+            while not self._stop.is_set():
+                try:
+                    self.refresh(pending())
+                except Exception:  # noqa: BLE001, S110 (the relay must not stop the node)
+                    pass
+                self._stop.wait(interval)
+
+        self._thread = threading.Thread(target=run, name="drand-relay", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 def build_round(network_id: str, round_: int, signature: str) -> dict[str, Any]:

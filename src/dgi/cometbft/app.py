@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import environment
-from ..beacon import BeaconError, DrandChain
+from ..beacon import BeaconError, DrandChain, relayable_rounds
 from ..consensus import (
     ConsensusParams,
     Genesis,
@@ -476,7 +476,8 @@ class AbciApplication:
     def query(self, req: Any) -> Any:
         """Read-only views of committed state, as JSON. ``/state``: the height, app hash and the
         registry's head hash. ``/workflow`` (data: its id): its registration height, seed delay,
-        outcome, and for each role held now, the holder, its grant and its deadline. ``/node`` (data:
+        outcome, and for each role held now, the holder, its grant and its deadline. ``/beacon``: on a drand network, its chain and the rounds
+        waited on and not recorded (ADR 0009 §3 item 5). ``/node`` (data:
         its id): its operator, key, status at the next height, suspensions and exit (Amendment 19)."""
         height, app_hash = self.app.info()
         if req.query.path == "/state":
@@ -484,6 +485,9 @@ class AbciApplication:
             value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
         elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
             value = self.app.query(lambda m: validator_report(m.state, m.params, m.state.height))
+        elif req.query.path == "/beacon":  # the rounds waited on, for any relayer (ADR 0009 §3 item 5)
+            value = self.app.query(lambda m: None if m.beacon is None else {
+                "network_id": m.network_id, "chain": m.beacon.to_dict(), "rounds": relayable_rounds(m.state)})
         elif req.query.path == "/node":
             value = self.app.query(lambda m: _node_view(m, req.query.data.decode("utf-8")))
             if value is None:
@@ -617,6 +621,10 @@ def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path, snapshot_i
     check_environment(cmt_genesis)
     check_node_config(cmt_config, genesis.params)
     app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep)
+    if genesis.beacon is not None:  # relay the rounds the network waits on (ADR 0009 §3 item 5)
+        from ..beacon import HttpRelay, relays_from_env
+
+        app.app.start_beacon_relay(HttpRelay(genesis.beacon, relays_from_env()))
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", port))

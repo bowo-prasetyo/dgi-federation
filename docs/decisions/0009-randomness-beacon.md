@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), are Proposed. **Amendment 1** (§10: candidate rounds and the identity test's bound) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -274,3 +274,91 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 23. **Cost**, on the build machine, while the suite ran: verifying a round takes 2.6 ms with `py_arkworks_bls12381` and 0.49 s with `py_ecc`. A recorded round adds about 92 bytes to the state (its value and height), a waiting use about 140 (its namings, with height, time and round each), and a `beaconRound` operation is about 170 bytes.
 24. **The suite:** 1,317 tests (37 new), all pass, none skipped, the CometBFT tests included. One existing test changed: `tests/test_state_tree.py`'s populated state fills the new collections, so that the round trip of ADR 0007 §35.5 item 1 covers them. The mock comparison against `main` (1e08866): the experiment is identical; the evaluation differs only in the runtime provenance id, as the software changed, and the ledger's head hash. Ruff finds nothing new in the changed files (`src/dgi/config.py`'s unsorted imports were there before).
+
+**Fixes to the build, found after acceptance (2026-12-23)**
+
+- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend. Three defects in the startup and relaying paths, found by the owner's review of the merged build. None changes the state machine's rules, the genesis's form or any hash.
+
+25. **The runner was given no beacon source** (finding A). `build_federation(beacon=...)` named the chain in the genesis but left `Workflow.beacon_source` unset, so a drand workflow stopped at its draw with "needs … a beacon source". Only the tests set it. Now `build_federation` sets it to `HttpRelay(beacon)` whenever a beacon is given. A new `beacon_source` argument names another source, such as a test beacon. `DGI_DRAND_RELAYS` (comma-separated URLs) replaces drand's own relays, for runners, validators and `dgi beacon-relay` alike.
+26. **`DGI_ORDERER=cometbft` dropped the beacon** (finding B). `start_network_orderer` took no beacon, so its validators' genesis named the stand-in. `LocalRegistry` then ran the orderer's state machine and never compared it with the genesis it was given. A federation asked for drand therefore ran as a stand-in network, without saying so. Now:
+    - `start_network_orderer(..., beacon=)` passes the chain into `LocalNet`'s genesis;
+    - `LocalRegistry` refuses, at startup, an orderer whose genesis differs from the one it was given in network id, checker operators or beacon. Consensus parameters are left out of the comparison: the CometBFT orderer sets its own block interval and vote extensions.
+27. **Liveness rested on the requester** (finding C). §3 item 5 says validators' and runners' nodes relay rounds. The build relayed only from the runner, and only for the workflow it was running. A requester that revealed and then stopped therefore left r\* unrecorded. Settlement is in queue order (Amendment 9), so every workflow behind it waited too. The queue's order is unchanged: drand publishes rounds in order, so a missing earlier round means nobody relayed it, not that it does not exist yet. The relaying is fixed instead, so that one relayer is enough and the requester is not needed:
+    - **The rounds waited on.** `relayable_rounds(state)` is each stood use's named round not yet recorded, lowest first. Rounds of namings that have not stood are left out: they may yet be renamed.
+    - **Validators.** On a drand network each validator's application runs a `RoundRelay`. A background thread fetches each round waited on once it is due, from `HttpRelay`, verifies it and keeps it. A proposer adds the rounds it holds to its block, after the forced operations and within the size limit. Fetching happens outside the state machine, and which operations a proposal carries is the proposer's own choice, within what forcing requires, so nothing deterministic depends on the network. Each round is still verified when its block is applied. A round the state no longer waits on is dropped from the relay. The CometBFT application starts the relay at startup.
+    - **The runner** relays every round waited on, not only its own workflow's. A round recorded meanwhile by a validator is skipped.
+    - **Anyone else.** `dgi beacon-relay --rpc <node>` asks a node for its chain and the rounds waited on (the new ABCI query `/beacon`), fetches them, verifies them and submits them. With `--every <seconds>` it keeps running.
+
+    One honest validator that can reach a drand relay is now enough for every named round to be recorded, as forcing already made one honest proposer enough to include a submitted round. A drand outage still stalls settlement until drand recovers (§7 item 1).
+28. **The single-validator orderer starts no relay thread.** Its only validator is the runner's own process, which relays (item 27). `Application.start_beacon_relay` is there for any orderer that wants one.
+29. **A relay's malformed answer is skipped.** `HttpRelay` read a reply that was JSON but not an object as an error and stopped; it now tries the next relay.
+30. **The CometBFT tests compare app hashes at a common height.** The original test of check 8 compared each validator's latest app hash, which can differ while a validator is one block behind. A first run of the new test failed this way. The tests now compare the app hash in the next block's header at the lowest height every validator has committed, as `tests/test_cometbft.py` does.
+31. **Tests.**
+
+| Finding | Test | Result |
+|---|---|---|
+| A | `tests/test_beacon.py::test_build_federation_gives_the_runner_a_beacon_source`, `::test_the_relays_can_be_named_by_the_environment`, `::test_a_workflow_runs_on_drand_from_build_federation_alone` | passes |
+| B | `::test_a_registry_refuses_an_orderer_whose_genesis_differs_from_the_one_asked_for`; `tests/test_cometbft_beacon.py::test_the_cometbft_orderer_starts_on_the_drand_genesis_asked_for` | passes |
+| C | `::test_relayable_rounds_are_the_stood_uses_unrecorded_rounds`, `::test_a_validator_relays_r_star_after_the_requester_stops`, `::test_a_relay_keeps_only_rounds_that_verify`, `::test_one_validator_with_a_relay_is_enough_on_a_network`; on CometBFT, `test_a_draw_names_its_round_from_header_times_and_uses_the_verified_round` (nobody submits the round: the validators fetch it from a local stand-in for drand's relays and record it) and `::test_beacon_relay_relays_for_validators_that_reach_no_relay` | passes |
+
+32. **The suite:** 1,327 tests (10 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (0044227): the experiment is identical; the evaluation differs only in the runtime provenance id and the hashes that follow from it. Ruff finds nothing new in the changed files.
+
+## 10. Amendment 1: candidate rounds and the identity test's bound
+
+- **Status:** **Proposed** (2026-12-23), for the owner to accept or amend, with one decision (item 6). Not built.
+- **Changes:** §3 items 3, 4 and 10, §4, §5; ADR 0007 §11.5.1 items 6 and 8 (notes only); `DRAND_ASSUMPTION`.
+
+### 10.1 What was found
+
+The owner's review of the merged build (finding D). §4 leaves one case open: a coalition that can stall consensus at a boundary can choose between two rounds. The bound the record states does not account for that choice:
+
+- ADR 0007 §11.5.1 item 5's bound, ε = (D / 2⁶⁴)ᵗ, holds if the points are independent of the answer (item 6 there).
+- In §4's boundary case, a coalition sees r_h's value and then decides whether r_h stands or a new round is named. The points are then chosen *after* a candidate's value is known, which item 6 does not allow for.
+- `DRAND_ASSUMPTION`, which every settlement report carries, names drand's threshold, a third of the voting power and BLS. It does not name this choice, or the partial synchrony that §4 rests on.
+
+The same choice applies to role draws, which name their round by the same rule.
+
+### 10.2 The bound with candidates
+
+**Candidate rounds.** Call a use's *candidates* the rounds its final round could have been chosen from. Every round it named is one. Each was named after the use's choices were fixed (the reveal, or the registration), so each was unpublished when the answer, the reference and the decision to reveal became final (§3 item 3).
+
+**Claim.** If a use had k candidates, the probability that a wrong answer passes its identity test is at most **k · ε**, whatever rule picks the final round from among them, the coalition's included.
+
+**Why.** The answer f and the reference g are fixed before any candidate is published. For each candidate c, let E_c be the event that f − g vanishes at c's points. Each E_c has probability at most ε over c's value (ADR 0007 §11.5.1 item 5). Whatever round is chosen, a wrong answer passes only if E_c holds for the chosen c, so only if some E_c holds. By the union bound, P(some E_c) ≤ k · ε. This needs no independence between candidates, and no limit on how the coalition chooses.
+
+With k = 1 the bound is ε, as now. With k = 2, D = 4 and t = 2, it is 2 · 2⁻¹²⁴ = 2⁻¹²³. A coalition gains one candidate per stall, and each stall shows in the block times, so k grows only as the ledger shows misbehaviour, about `beacon_margin − beacon_skew` (10 s) of delay each time. For draws the same holds: the probability of any event over the draw is at most k times its probability for one uniform draw.
+
+### 10.3 Counting candidates
+
+k is counted from the ledger, conservatively, so that a choice that could have been made is never left out:
+
+- **Each naming is a candidate.** A naming that did not stand was replaced, and a coalition may have caused that after seeing its round.
+- **A narrow standing adds one.** Under §3 item 3, a naming stands at h+1 if t_{h+1} + `beacon_skew` ≤ due(r_h). But t_{h+1} is set from block h's precommits, which come before h+1 is proposed. If block h+1 was committed only after r_h was due, the proposer of h+1 could see r_h and still choose the precommits that made it stand, or make it fail. Block h+2's time, t_{h+2}, marks when h+1 was committed, by the same honest clocks. So the standing is **narrow** if t_{h+2} + `beacon_skew` > due(r_h): the ledger cannot show that h+1 was committed `beacon_skew` before r_h was due. A narrow standing counts r_h's replacement, which the coalition could have forced instead, as one more candidate.
+- **So k = (number of namings) + (1 if the naming stood narrowly).** Honest operation gives k = 1 (item 5).
+
+Renamings caused by honest slowness count too. The count is an upper bound on the coalition's choices, not evidence of misbehaviour.
+
+### 10.4 Decision
+
+1. **The use records t_{h+2}.** At the end of the block after the one where its naming stood, a use records that block's time as `confirmed_time_ms` and its count of candidates as `candidates`. Until then the use is not ready (§3 item 6): a round recorded early waits one block more. Neither the draw's assignment window nor any deadline changes, since both count from the height at which the naming stood.
+2. **Records carry k.** The assignment's `seed` and the settlement's r\* record add `confirmed_time_ms` and `candidates`. Each `identity_test` outcome records `candidates`, and its stored bound becomes log₂(k · ε) = log₂ k + t · (log₂ D − 64).
+3. **Reports sum k · ε.** The settlement report's `sum_epsilon_log2` (ADR 0007 §11.5.1 item 8) becomes log₂ Σ kᵢ · εᵢ. The report also gives the number of identity tests with k > 1 and of draws with k > 1, so a reader can find them.
+4. **The stated assumption.** `DRAND_ASSUMPTION` becomes: "the points were unknown when the answers were fixed unless a threshold of drand's members colluded to know a round early; a coalition able to stall consensus could choose among the candidate rounds each record counts, and the stated bound covers that choice; honest validators commit within beacon_margin_ms − beacon_skew_ms of a block's time (partial synchrony); a coalition with a third or more of the voting power is not covered; BLS on BLS12-381 is assumed secure". §4 and ADR 0007 §11.5.1 items 6 and 8 gain notes pointing here.
+5. **A parameter check, so that honest operation gives k = 1.** A standing is narrow only if two blocks take more than `beacon_margin − beacon_skew`. `check_params` refuses a drand genesis with **2 · `block_interval_ms` + `beacon_skew_ms` ≥ `beacon_margin_ms`**. At the defaults (1,000, 5,000 and 15,000) this holds with 8 s to spare; it refuses a block interval of 5 s or more unless the margin grows with it.
+6. **For the owner: what a use with k > 1 does.**
+   - **(a) Report k · ε (recommended).** The test settles as now; its record and the report carry the larger bound. The bound stays rigorous, and for any realistic k it is still far below any other risk in the system. Honest operation never produces k > 1, and attestation would spend checkers' work on a case that only misbehaviour causes.
+   - **(b) Leave it to attestation.** An equality found by the identity test with k > 1 does not settle; it falls back to attestation, as `high_stakes` workflows do (ADR 0007 §11.5 item 2). A difference still settles, since a point where the answers differ is a proof. Draws are unaffected: a draw with k > 1 is still used, with k recorded. This makes the identity test's guarantee exactly ε wherever it settles, at the cost of checkers' work whenever a stall happens near a boundary.
+
+### 10.5 Checks, fixed before the build
+
+1. **Counting.** A use that stands at once, with t_{h+2} well before due(r_h), records k = 1. A use renamed once and then standing records k = 2. A narrow standing (t_{h+2} + skew > due(r_h)) adds one. The boundary is exact.
+2. **Waiting one block.** A use whose round is recorded before t_{h+2} is known is not ready; it is ready at the end of block h+2.
+3. **The bound.** An identity test with k candidates records log₂ k + t · (log₂ D − 64); the report's sum and its counts of k > 1 match the records. Under option (b), an equality with k > 1 falls back to attestation and a difference settles.
+4. **The parameter check** refuses 2 · interval + skew ≥ margin on a drand genesis only; stand-in genesis files are unchanged.
+5. **Nothing else changes.** Stand-in networks, their hashes and the mock runs are unchanged; the whole suite passes.
+
+### 10.6 What it does not settle
+
+- **A coalition with a third or more of the voting power** can stall without limit and so make k as large as it likes; each stall shows on the ledger and the bound grows with it, but nothing else stops it. That is the same limit as every other liveness and fairness property of ADR 0007.
+- **Clock drift beyond `beacon_skew`** among honest validators, or between them and drand, is still assumed away (§4).
+- **drand's members colluding** is unchanged (§3 item 8).

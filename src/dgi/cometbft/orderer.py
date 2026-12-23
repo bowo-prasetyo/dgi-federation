@@ -493,14 +493,16 @@ atexit.register(_at_exit)
 
 def start_network_orderer(network_id: str, view_path: Path | None = None, *, clock: bool = False,
                           validators: int = 4,
-                          checker_operators: tuple[tuple[str, str], ...] = ()) -> NetworkOrderer:
+                          checker_operators: tuple[tuple[str, str], ...] = (),
+                          beacon: Any = None) -> NetworkOrderer:
     """Start ``validators`` local CometBFT validators for one federation and return their orderer.
 
     One network runs at a time: starting one first stops the last, after checking that its
     validators agree with what its follower served; so does the end of the process. The block
     interval is ``DGI_COMETBFT_BLOCK_INTERVAL_MS`` (100 ms by default), and the directories go
     under ``DGI_COMETBFT_DIR`` (a temporary directory by default), removed unless
-    ``DGI_COMETBFT_KEEP`` is set."""
+    ``DGI_COMETBFT_KEEP`` is set. ``beacon``: a drand chain the genesis names (ADR 0009), else the
+    stand-in."""
     from .app import load_genesis
 
     _stop_current()
@@ -511,7 +513,7 @@ def start_network_orderer(network_id: str, view_path: Path | None = None, *, clo
     directory = Path(tempfile.mkdtemp(prefix="dgi-cometbft-", dir=base or None))
     params = ConsensusParams(vote_extensions=True, block_interval_ms=interval)
     net = LocalNet(directory / "net", network_id, n=validators, params=params,
-                   checker_operators=checker_operators).init()
+                   checker_operators=checker_operators, beacon=beacon).init()
     try:
         net.start()
         net.wait_ready()

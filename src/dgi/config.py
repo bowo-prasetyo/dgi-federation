@@ -291,7 +291,7 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
                      accept_provenance_change: bool = False, run_label: str = "",
                      clock: bool = False,
                      checker_operators: tuple[tuple[str, str], ...] | None = None,
-                     beacon: Any = None, time_source: Any = None) -> Federation:
+                     beacon: Any = None, time_source: Any = None, beacon_source: Any = None) -> Federation:
     """Assemble the federation.
 
     A node whose provenance (declared or derived) differs from its registered
@@ -325,7 +325,8 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
         if state_dir is not None:
             raise ValueError("DGI_ORDERER=cometbft keeps no ledger between runs: give no state directory")
         from .cometbft.orderer import start_network_orderer
-        orderer = start_network_orderer(cfg.network_id, clock=clock, checker_operators=checker_operators)
+        orderer = start_network_orderer(cfg.network_id, clock=clock, checker_operators=checker_operators,
+                                        beacon=beacon)
     elif kind != "single":
         raise ValueError(f"DGI_ORDERER must be single or cometbft, not {kind!r}")
     # ``beacon``: a drand network's chain information (ADR 0009), with ``time_source`` the in-process
@@ -387,5 +388,11 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
     workflow = Workflow(registry, store, nodes, requester, cfg.selection,
                         allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
                         run_label=run_label, checkers=checkers)
+    if beacon is not None:
+        # The runner relays the rounds its network waits on (ADR 0009 §3 item 5): from drand's relays
+        # unless ``beacon_source`` names another source, such as a test beacon.
+        from .beacon import HttpRelay, relays_from_env
+
+        workflow.beacon_source = beacon_source if beacon_source is not None else HttpRelay(beacon, relays_from_env())
     operator_keys = {name.removeprefix("operator-"): k for name, k in keys.items() if name.startswith("operator-")}
     return Federation(cfg, registry, store, bus, nodes, built, workflow, requester, operator_keys)
