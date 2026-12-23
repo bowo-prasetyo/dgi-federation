@@ -4,7 +4,9 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
-  - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; not yet built). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
+  - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; not yet built). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
+  - §35, Amendment 18: state sync (accepted 2026-12-22, as a design; its build, §35.9, accepted, with a hardening addendum accepted 2026-12-23). Snapshots cut by the state tree's level-one subtrees and checked against the app hash; the last block's hash sealed into the app hash; a restored node keeps its snapshot as its store's base, with the trusted app hash;
+  - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; its build, §34.9, accepted). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
   - §33, Amendment 16: what holds a finished workflow (accepted 2026-12-22, as a design; its build, §33.8, accepted). It adds `registerSupplier`, limits a calibration set's tasks and hold to its own operator's requesters, caps open sets per operator, and lets no schedule entry hold a workflow; it changes §31.3 item 3 and §31.8 item 13;
   - §32, Amendment 15: beacon rounds, task hashes and checkpoints without a grant (accepted 2026-12-21, as a design; its build, §32.8, accepted 2026-12-22). It adds a role assignment deadline, prunes beacon rounds, keys first registrations by a prefix, and refuses checkpoints without a grant except when re-reading old ledgers; it changes §31.8 item 10;
   - §31, Amendment 14: finished workflows leave the state (accepted 2026-12-21, as a design; its build, §31.8, accepted 2026-12-21). It answers §28.5 item 1 for workflows, changes the workflow registration and `registerWorkflow`'s one-time key (§30.2), and adds a reveal deadline to calibration commitments;
@@ -2930,3 +2932,107 @@ Tests, in `tests/test_state_sync.py`: `::test_a_chunk_index_outside_the_snapshot
 25. **The suite:** 1,254 tests (11 new), all pass, the CometBFT tests included. Ruff finds nothing in the changed files, and as many findings in all as on `main`.
 
 26. **A trusted app hash without its base is refused** (**Accepted** 2026-12-23, by the owner, as written. Proposed 2026-12-23.) The owner found that a store whose snapshot rows were lost, but whose trusted row was kept, restarted silently from the genesis when no block had followed the restore; with later blocks it stopped, but on a height gap that hid the cause. The base and its trusted app hash are written in one transaction, so one without the other is a damaged store. `BlockStore` now refuses to open a file that keeps a trusted app hash and no base, for the application and the engine store alike, and `_load_base` makes the same check for a store in memory. Tests, in `tests/test_state_sync.py`: `::test_a_trusted_app_hash_without_its_base_stops_the_restart` (no later block, two later blocks), `::test_a_trusted_app_hash_on_an_otherwise_empty_store_stops_it` and `::test_an_in_memory_store_with_a_trusted_hash_and_no_base_does_not_load`. The suite: 1,258 tests (4 new), all pass, the CometBFT tests included.
+
+## 36. Amendment 19: the node lifecycle, and finality on the record
+
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the four decisions of §36.8. Proposed 2026-12-23. Nothing is built yet. It answers the owner's review of Phase 2 on 2026-12-23: of the specification's Phase 2 deliverables (v0.4, Phase 2), key rotation, capability revocation, and suspension, reinstatement and exit are built for validators (Amendment 17) but not for the nodes that do the work, and every checkpoint still states a finality it does not have. It settles §8's "key rotation, suspension, reinstatement and exit" for nodes. The owner's decisions are set out in §36.8.
+
+### 36.1 Context
+
+The specification gives a node a lifecycle (§8.4): `Unregistered → Registered → Active → Suspended → Active`, with `Exited` terminal for the node's identity. It names nine operations (§8.5) and who may call each (§8.6). Three are built: `registerNode`, `activateNode` and `recordCheckpoint`, with `updateProvenance` beside them. Capability grants exist as the role grants the selection protocol issues (ADR 0001 §5), checked on every checkpoint. §6.2 of this ADR already places the missing operations in the strict class: final when their block commits, and in effect from their position in the block. Amendment 17 built the same lifecycle for validators, with approval by more than two thirds of the power; this amendment reuses that approval rather than adding a new authority.
+
+### 36.2 What was found
+
+1. **A node cannot change its key.** `NodeRecord.public_key` is set at registration and never changes (`src/dgi/registry.py`). A node whose key leaks can only be abandoned, and it cannot be abandoned on the ledger either (item 3).
+2. **A node cannot be suspended.** Its status is `Registered` or `Active`, and nothing moves it back. A node that misbehaves, or whose operator believes it compromised, stays in every pool drawn after it, and keeps its open roles.
+3. **A node cannot leave.** There is no exit. A node that stops answering is moved off each of its roles one at a time, as its deadlines pass (ADR 0004), and stays in later pools.
+4. **No one but the node and its operator can revoke a grant.** A grant is revoked only by `recordWithdrawal`, signed by the node's operator, by the node, or by the ledger when the deadline passes. The specification's narrower measure, revoking one capability (§11.7), has no operation.
+5. **A replacement can be drawn from a node that is no longer Active.** A workflow's pool is frozen at registration (`WorkflowState.pool`), and `selection.replacement` excludes operators whose role moved on, not nodes whose status changed. Today no node can leave `Active`, so this cannot happen yet; with suspension and exit it would.
+6. **Every checkpoint says `finality_status: "local_mock"`.** The node writes it (`src/dgi/node.py`), the schema allows only it, and the state machine refuses anything else. Since step 1 (§13), every registry runs behind an orderer that commits blocks, the single-validator orderer or CometBFT. A checkpoint's `ledger_height` can only name a committed height, since the state machine refuses one above the last committed height (`state.height`, which a block's own height replaces only at its end). That height is final under §6.1, so the label is wrong in every record.
+
+### 36.3 Decision
+
+1. **The lifecycle.** A node's status is `Registered`, `Active`, `Suspended` or `Exited`. `Suspended` is entered only from `Active`, and holds while any suspension of item 4 is in force. `Exited` is entered from any of the other three, and is terminal: the node's id and every key it has used are never used again, by any node, operator, validator, checker, requester or supplier. Only an `Active` node is drawn, signs a checkpoint, publishes an answer, or authenticates a message through the registry (`sender_key`).
+
+2. **Seven operations.** Each takes effect from its position in its block (§6.2), and each that changes what a node may do raises `authorization_epoch`, as `activateNode` does.
+
+   | Operation | Signed by | Approval | Prior status | What it does |
+   |---|---|---|---|---|
+   | `rotateKey` | the node's operator, and the new key (proof of possession) | no | Registered, Active or Suspended | replaces the node's key (item 3) |
+   | `suspendNode`, by the operator | the node's operator | no | Active, or already Suspended | suspends the node until its operator reinstates it |
+   | `suspendNode`, by the validators | any active validator's operator | yes | Active, or already Suspended | suspends the node until a height (item 4) |
+   | `reinstateNode`, by the operator | the node's operator | no | Suspended by its operator | lifts the operator's own suspension |
+   | `reinstateNode`, by the validators | any active validator's operator | yes | Suspended by the validators | lifts the validators' suspension before it expires |
+   | `revokeCapability` | any active validator's operator | yes | a grant that is active | revokes one role grant (item 5) |
+   | `exitNode` | the node's operator | no | Registered, Active or Suspended | the node leaves (item 6) |
+
+   **Approval** is Amendment 17's: a proposal is applied at the end of the block in which approvals, `approveValidatorChange` over its id, pass two thirds of the active validators' power at that height, and expires after `validator_proposal_window` heights (§34.3 item 4). A proposal names its node, or its grant, and carries `reason_hash`, the hash of an incident record kept off the ledger (spec §11): the ledger holds the reference, not the evidence. The operator's own operations need no approval: they restrict only the operator's own node, except `reinstateNode`, which lifts only what the operator itself imposed.
+
+3. **Key rotation.** `rotateKey` carries the new key and its proof of possession, signed by the operator (owner's decision 3). From its position in the block, the node's checkpoints, answers and withdrawals are checked against the new key, and a signature by the old key is refused, even on a checkpoint signed before the rotation and included after it: the node signs again. The record keeps `key_history`, each key with the height from which it held, so a checkpoint recorded earlier can still be checked off the ledger against the key it was signed with. Rotation changes neither status nor provenance. It is allowed while suspended, since a suspected leak is a reason to do both.
+
+4. **Suspension.** A node holds at most two suspensions at once, one by its operator and one by the validators, each recorded with its `reason_hash`, the height it began, and how it ends.
+   - **By the operator:** in force until the operator's `reinstateNode`. It does not expire. It is the fast path for a leaked key or a broken node: one signed operation, no approval.
+   - **By the validators:** in force until a height `until`, which the proposal names and which may be at most `node_suspension_max` heights after the proposal is applied (owner's decision 2). At `until` it ends with no operation: the specification's rule that emergency authority expires by itself (§11.8). The status is read against the height, so no queue is processed at block end. To keep a node suspended longer, the validators approve a new suspension, which replaces the old one's `until`; to end it sooner, they approve a `reinstateNode`. The operator cannot lift it.
+   - **While suspended,** the node is in no new pool, is skipped by every replacement and corroboration draw (item 7), signs no checkpoint and publishes no answer. What it did before stays on the ledger: a suspension undoes nothing already committed.
+   - **Its open roles move on.** Anyone may submit `recordWithdrawal` with the new reason `suspended`, signed by the ledger (`signer_kind` `ledger`, as for `missed_deadline`), for each role the node holds; the state machine checks the node's status and recomputes the replacement. The node's operator is excluded from the rest of the workflow, as for every role that moves on (ADR 0004). Until it is recorded, the role is held but cannot be used, and its deadline runs as before. One withdrawal per role keeps each operation's cost bounded (Amendment 12): no operation revokes an unbounded number of grants at once.
+
+5. **Capabilities are the role grants** (owner's decision 4). The selection protocol is the issuer: `roleAssignment`, replacements and corroboration draws are `grantCapability`, recomputed by every validator, and no separate operation is added. `revokeCapability` revokes one grant, for the narrower case of the specification's §11.7, where the node keeps its other roles. Once approved, the grant is `revoked` at the end of its block; the role then moves on by `recordWithdrawal` with the reason `revoked`, signed by the ledger, as in item 4. A node or its operator gives up a grant as before, with `recordWithdrawal`. A general capability system, with subjects, resources, actions and scopes enforced at gateways, is Phase 3's (§36.7 item 3).
+
+6. **Exit.** `exitNode` is voluntary and signed only by the operator (spec §11.7: an involuntary restriction is never recorded as an exit). It is accepted whatever the node's suspensions, since no one can be made to stay; the record keeps the suspensions in force when it exited, so an exit under suspension reads as one. The node's open roles move on by `recordWithdrawal` with the reason `exited`, signed by the ledger. An exited node stays in `nodes`, with its status, `key_history`, `exited_at` and its last suspensions, and without its model and runtime records: its id and keys must stay known for item 1.
+
+7. **Draws skip nodes that are not Active.** New pools already take only `Active` nodes. Replacement and corroboration draws read the frozen pool, and now also skip any node that is not `Active` at the height of the draw. The draws stay deterministic: every validator reads the same status at the same position.
+
+8. **Finality on the record.** A checkpoint's `authorization.finality_status` is `finalized`. Its `ledger_height` stays at most the last committed height, as today, so the label is true of every checkpoint the state machine accepts. The node reads both from the committed state. The state machine refuses `local_mock` from now on, with one exception: a ledger written before this amendment is re-read under a flag, as Amendment 15 did for checkpoints without a grant (§32.3 item 4). The schema allows both values, and the record says which applied.
+
+9. **A parameter, in the genesis** (as §34.3 item 10):
+
+   | Parameter | Default | Why |
+   |---|---|---|
+   | `node_suspension_max` | 100,000 | Owner's decision 2. Ten times a role grant (`GRANT_TTL`): long enough for a review by hand, short enough that a suspension the validators forget ends by itself. |
+
+### 36.4 What it proves, and what it does not
+
+- **Proved by the ledger:** who suspended, reinstated or revoked, under what approval, from what position, and until when; that no suspended or exited node was drawn, signed a checkpoint or published an answer after that position; which key signed each checkpoint, and that it was the node's key at that height; that an exit was signed by the operator, and whether the node was suspended when it left.
+- **Not proved:** that a suspension or revocation was justified. The ledger holds the hash of the incident record, and the approval of more than two thirds of the power, not the evidence. A coalition with that power can suspend an honest node, for at most `node_suspension_max` heights at a time.
+- **Not covered:** a message from a suspended node that a peer accepts before it sees the suspension's block. Revocation reaching gateways without waiting for finality (spec §8.9) is Phase 3's.
+- **Unchanged:** a leaked operator key. The operator signs rotations, suspensions and exits for all its nodes, so whoever holds it can rotate a node's key to their own, or make it exit. Operator keys have no rotation yet (§36.7 item 1).
+
+### 36.5 Checks, fixed before the build
+
+1. **Rotation:** the new key signs from the rotation's position; a checkpoint, answer or withdrawal signed by the old key is refused after it, in the same block too; the old key is refused for any new node, operator or validator; a rotation without the new key's proof, or by another operator, is refused; `key_history` names the key that held at each height, and every recorded checkpoint verifies against it.
+2. **Suspension by the operator:** in force from its position; the node's checkpoints and answers are refused after it; it is in no new pool and in no replacement or corroboration draw; each of its open roles moves on by a `suspended` withdrawal, which is refused while the node is Active, and whose replacement excludes the operator; the operator's `reinstateNode` returns it to Active.
+3. **Suspension by the validators:** a proposal whose `until` is past `node_suspension_max` is refused; one approved by two thirds of the power or less is not applied; one approved by more is applied in that block; the node is Active again at `until`, with no operation; a second approved suspension extends it; an approved `reinstateNode` ends it sooner; the operator's `reinstateNode` does not; with both suspensions in force, the node is Active only once both have ended.
+4. **Revocation:** an approved `revokeCapability` revokes the one grant; the node's checkpoint on that grant is refused after it; its other roles are untouched; the role moves on by a `revoked` withdrawal.
+5. **Exit:** from Registered, Active and Suspended; terminal; the node's id and keys are refused for any later registration; its roles move on by `exited` withdrawals; an exit under a validators' suspension keeps that suspension in the record; an exit signed by anyone but the operator is refused.
+6. **Draws:** a replacement in a workflow whose frozen pool holds a suspended or exited node never draws it, and every validator draws the same.
+7. **Finality on the record:** a checkpoint with `local_mock` is refused; one whose `ledger_height` is the height of its own block is still refused; a re-read of a ledger written before this amendment, under the flag, accepts both.
+8. **On CometBFT,** with the workflows running on four validators: an operator suspends its own node, and its roles move on; the validators suspend another by approval, it is reinstated at `until`; a third node rotates its key mid-workflow, and its next checkpoint is signed with the new key; a fourth exits.
+9. **State sync:** a snapshot taken with nodes suspended, rotated and exited restores the same state (§35.5 item 1).
+10. **The whole suite, CI's mock runs and the replays** are unchanged, apart from the hashes and the finality label.
+
+### 36.6 Considered and not chosen
+
+- **Rotation signed by the current node key** (the specification's §8.6). It fails exactly when rotation is needed: a leaked node key lets the holder rotate the node to a key of their own, and locks the operator out. The operator's signature with the new key's proof is the safer default; the owner may require both (§36.8 decision 3).
+- **Suspension without expiry.** The specification requires emergency authority to expire by itself (§11.8). A suspension the validators forget would otherwise last for ever, which is permanent exclusion without the process the specification reserves for it.
+- **A genesis-named security authority** for suspension and revocation, with its own keys and threshold. It is faster than approval by the validators' operators, but it is a new root of trust, and who holds it is a governance decision (Phase 5). Amendment 17's approval is built and already trusted with the validator set.
+- **Suspension by a third of the power.** Easier to apply in an emergency, but a third of the power could then suspend any node, and could not be outvoted before `until`. The operator's own suspension already covers the urgent case.
+- **Moving every open role in the suspending operation.** It revokes and redraws as many grants as the node holds, in one operation, against Amendment 12. One withdrawal per role, by anyone, keeps each operation bounded, and the deadline still moves a role nobody withdraws.
+- **Automatic suspension on evidence**, as Amendment 17 does for a double-signing validator. No form of node misbehaviour is yet defined that the state machine can check from the ledger alone.
+- **A general capability system now.** Grants with subjects, resources, actions and scopes matter where gateways enforce them, which is Phase 3. Today the ledger's capabilities are role grants, and those are what this amendment revokes.
+
+### 36.7 What it does not settle
+
+1. **Operator keys.** An operator key cannot be rotated, and it controls all the operator's nodes (§36.4). It needs its own operation, and a rule for who may approve it when the old key is lost.
+2. **Permanent exclusion.** The specification allows it only under a constitutional procedure (§11.7). Suspension here always ends.
+3. **Capability enforcement and revocation at gateways** (spec §8.9, §10): Phase 3.
+4. **Declared capabilities.** A node's declared task kinds are fixed at registration. Changing them, or revoking one, is left open.
+5. **Evidence of node misbehaviour** that the state machine can check, and what it should trigger.
+
+### 36.8 The owner's decisions
+
+The owner took the recommended answer to each, on 2026-12-23.
+
+1. **Who may suspend a node.** Recommended: **its operator, at once, and the validators, by more than two thirds of the power** (§36.3 items 2 and 4). The alternatives are a genesis-named security authority, or a third of the power (§36.6).
+2. **How a suspension by the validators ends.** Recommended: **by itself at a height the proposal names, at most `node_suspension_max` (100,000) heights on**, or sooner by an approved reinstatement; longer only by a new approved suspension. The alternative is no expiry, against the specification's §11.8.
+3. **Who signs a key rotation.** Recommended: **the operator, with the new key's proof of possession**. The alternatives are the current node key with the new key's proof, as the specification's §8.6 has it, which fails when the node key has leaked; or both, which needs the node key to be intact.
+4. **What a capability is, for now.** Recommended: **the role grants**, issued by the selection protocol, with `revokeCapability` revoking one; a general capability system in Phase 3. The alternative is a standing capability record per node, with its own grant and revocation operations, now.
