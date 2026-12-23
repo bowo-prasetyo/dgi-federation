@@ -192,26 +192,49 @@ class HttpRelay:
         self.chain, self.relays, self.timeout = chain, relays, timeout
 
     def _fetch(self, url: str) -> bytes | None:
-        """The reply's body, or None if it is longer than ``MAX_REPLY_BYTES``, takes longer than
-        ``timeout`` in all, or fails."""
+        """The reply's body, or None if it is longer than ``MAX_REPLY_BYTES``, is not complete within
+        ``timeout`` of the call, or fails. The bound is strict for the caller, connecting, TLS, DNS
+        and every read included: the request runs in a daemon thread that the caller waits for no
+        longer than ``timeout`` (ADR 0009 §9 item 39). An abandoned request stops at its next socket
+        step, whose timeout is the time left, or when DNS answers."""
+        deadline = time.monotonic() + self.timeout
+        out: dict[str, bytes | None] = {}
+        worker = threading.Thread(target=self._read, args=(url, deadline, out), name="drand-relay-fetch",
+                                  daemon=True)
+        worker.start()
+        worker.join(max(deadline - time.monotonic(), 0))
+        if worker.is_alive():
+            return None
+        return out.get("body")
+
+    def _read(self, url: str, deadline: float, out: dict[str, bytes | None]) -> None:
         import urllib.error
         import urllib.request
 
-        deadline = time.monotonic() + self.timeout
+        def left() -> float:
+            return deadline - time.monotonic()
+
         body = b""
         try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+            if left() <= 0:
+                return
+            with urllib.request.urlopen(url, timeout=left()) as resp:
+                sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
                 while True:
-                    if time.monotonic() > deadline:
-                        return None
+                    remaining = left()
+                    if remaining <= 0:
+                        return
+                    if sock is not None:
+                        sock.settimeout(remaining)  # no read blocks past the deadline
                     chunk = resp.read1(1024)  # returns what has arrived, not a full 1024 bytes
                     if not chunk:
-                        return body
+                        out["body"] = body
+                        return
                     body += chunk
                     if len(body) > self.MAX_REPLY_BYTES:
-                        return None
+                        return
         except (urllib.error.URLError, OSError, ValueError):
-            return None
+            return
 
     def __call__(self, round_: int) -> str | None:
         import json
