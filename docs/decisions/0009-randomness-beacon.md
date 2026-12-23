@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Proposed** (2026-12-23). Not built. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. Not built yet. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -192,6 +192,8 @@ This ADR chooses one.
 5. **A change of beacon.** Moving a running network from drand to design (a), or to another drand network, needs a new genesis or an upgrade procedure. Neither exists yet.
 
 ## 8. The owner's decisions
+
+The owner took the recommended answer to each, on 2026-12-23.
 
 1. **Which design.** Recommended: **(b), drand, with the round named by the block time** (§3). The alternative is (a), the validators' threshold beacon (§6), which keeps the trust in the federation but needs a key generation redone at every change of the set.
 2. **Which drand network.** Recommended: **`quicknet`**, with 3 s unchained rounds. The alternative is the default network, with 30 s chained rounds.
