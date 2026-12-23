@@ -222,6 +222,8 @@ class Restorer:
     def apply(self, index: int, raw: bytes) -> None:
         """Check chunk ``index`` (chunks arrive in order). A ChunkError names the subtree to fetch
         again; the restorer is then back at that subtree's first chunk."""
+        if not 0 <= index < self.total:
+            raise SnapshotError(f"chunk {index} is not one of the snapshot's {self.total}")
         if index != self.next:
             raise SnapshotError(f"chunk {index} out of order: {self.next} expected")
         i, j = self._where[index]

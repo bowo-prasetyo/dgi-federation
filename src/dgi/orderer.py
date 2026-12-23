@@ -233,6 +233,7 @@ class BlockStore:
         self.path, self.network_id, self.kind = path, network_id, kind
         self._memory: list[dict[str, Any]] = []
         self._memory_base: tuple[bytes, list[bytes]] | None = None
+        self._memory_trusted: tuple[int, str] | None = None
         self._base_height = 0
         if path is None:
             return
@@ -243,6 +244,8 @@ class BlockStore:
             # A node restored from a snapshot (Amendment 18, §35.3 item 7): row 0 its metadata, row i
             # its chunk i - 1. Its blocks start at the snapshot's height + 1.
             db.execute("CREATE TABLE IF NOT EXISTS base (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+            # The app hash the light client verified for that snapshot's height, kept apart from it.
+            db.execute("CREATE TABLE IF NOT EXISTS trusted (height INTEGER PRIMARY KEY, app_hash TEXT NOT NULL)")
             meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
             want = {"app_version": str(APP_VERSION), "kind": kind, "network_id": network_id}
             if not meta:
@@ -273,19 +276,35 @@ class BlockStore:
             return None
         return bytes(rows[0][1]), [bytes(r[1]) for r in rows[1:]]
 
-    def set_base(self, metadata: bytes, chunks: list[bytes]) -> None:
-        """Start an empty store from a snapshot, in one transaction."""
-        if self.last_height() or self.base() is not None:
+    def trusted(self) -> tuple[int, str] | None:
+        """The height and app hash the base snapshot was accepted against, if the store has a base."""
+        if self.path is None:
+            return self._memory_trusted
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT height, app_hash FROM trusted").fetchall()
+        finally:
+            db.close()
+        if len(rows) > 1:
+            raise RecoveryError(f"{self.kind} store holds {len(rows)} trusted app hashes, not one")
+        return (rows[0][0], rows[0][1]) if rows else None
+
+    def set_base(self, metadata: bytes, chunks: list[bytes], trusted_app_hash: str) -> None:
+        """Start an empty store from a snapshot, with the app hash it was accepted against, in one
+        transaction."""
+        if self.last_height() or self.base() is not None or self.trusted() is not None:
             raise RecoveryError(f"{self.kind} store: a snapshot is the base only of an empty store")
         height = json.loads(metadata)["height"]
         if self.path is None:
             self._memory_base = (metadata, list(chunks))
+            self._memory_trusted = (height, trusted_app_hash)
         else:
             db = self._connect()
             try:
                 with db:
                     db.executemany("INSERT INTO base VALUES (?, ?)",
                                    [(0, metadata), *((i + 1, c) for i, c in enumerate(chunks))])
+                    db.execute("INSERT INTO trusted VALUES (?, ?)", (height, trusted_app_hash))
             finally:
                 db.close()
         self._base_height = height
@@ -416,12 +435,13 @@ class StateHasher:
 @dataclass
 class _Restoring:
     """A snapshot being restored: its metadata as sent and parsed, its checker, the chunks
-    accepted so far and who sent each."""
+    accepted so far, who sent each, and the trusted app hash it was accepted against."""
     raw: bytes
     meta: dict[str, Any]
     restorer: Restorer
     chunks: list[bytes]
     senders: dict[int, str]
+    trusted: str
 
 
 class Application:
@@ -754,9 +774,10 @@ class Application:
                 self.snapshots.save(height, encode_metadata(meta), chunks)
             return meta, chunks
 
-    def offer_snapshot(self, metadata: bytes, height: int, app_hash: str) -> str | None:
+    def offer_snapshot(self, metadata: bytes, height: int, app_hash: str, chunks: int | None = None) -> str | None:
         """Accept a snapshot to restore, or say why not (§35.3 item 3): only into an empty node,
-        and only one whose metadata seals to ``app_hash``, the app hash the light client verified."""
+        and only one whose metadata seals to ``app_hash``, the app hash the light client verified.
+        ``chunks``, the chunk count the snapshot was offered with, must be the metadata's."""
         with self.lock:
             self._running()
             self._restoring = None
@@ -769,10 +790,12 @@ class Application:
                                       height=height)
             except SnapshotError as e:
                 return str(e)
+            if chunks is not None and chunks != sum(meta["chunks"]):
+                return f"the snapshot was offered with {chunks} chunks, its metadata lists {sum(meta['chunks'])}"
             sealed = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
             if sealed != app_hash:
                 return "the snapshot does not seal to the trusted app hash"
-            self._restoring = _Restoring(metadata, meta, Restorer(meta), [], {})
+            self._restoring = _Restoring(metadata, meta, Restorer(meta), [], {}, app_hash)
             return None
 
     def apply_snapshot_chunk(self, index: int, chunk: bytes, sender: str = "") -> tuple[str, list[int], list[str]]:
@@ -803,7 +826,7 @@ class Application:
                 self._install(r.meta, r.restorer.leaves)
             except SnapshotError:
                 return "reject", [], []
-            self.store.set_base(r.raw, r.chunks)
+            self.store.set_base(r.raw, r.chunks, r.trusted)
             return "accept", [], []
 
     def _install(self, meta: dict[str, Any], leaves: list[tuple[str, Any, Any]]) -> None:
@@ -831,13 +854,21 @@ class Application:
             return
         raw, chunks = base
         try:
+            trusted = self.store.trusted()
+            if trusted is None:
+                raise SnapshotError("the store keeps no trusted app hash for it")
+            if trusted[0] != self.store.base_height:
+                raise SnapshotError(f"its trusted app hash is of height {trusted[0]}, not {self.store.base_height}")
             meta = parse_metadata(raw, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
                                   height=self.store.base_height)
+            sealed = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
+            if sealed != trusted[1]:
+                raise SnapshotError("its metadata does not seal to the trusted app hash")
             restorer = Restorer(meta)
+            if len(chunks) != restorer.total:
+                raise SnapshotError(f"the store holds {len(chunks)} chunks, its metadata lists {restorer.total}")
             for i, c in enumerate(chunks):
                 restorer.apply(i, c)
-            if not restorer.done:
-                raise SnapshotError("chunks are missing")
             self._install(meta, restorer.leaves)
         except SnapshotError as e:
             raise RecoveryError(f"the store's base snapshot does not restore: {e}") from None
