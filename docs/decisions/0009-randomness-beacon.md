@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -306,7 +306,7 @@ The owner took the recommended answer to each, on 2026-12-23.
 
 ## 10. Amendment 1: candidate rounds and the identity test's bound
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as written, with **option (a)** of item 6: a use with k > 1 settles as now, and its record and the report carry the bound k · ε. Proposed 2026-12-23. **Built** 2026-12-23; its build record (§10.7) is Proposed.
+- **Status:** **Accepted** (2026-12-23), by the owner, as written, with **option (a)** of item 6: a use with k > 1 settles as now, and its record and the report carry the bound k · ε. Proposed 2026-12-23. **Built** 2026-12-23; its build record (§10.7) was accepted on 2026-12-23.
 - **Changes:** §3 items 3, 4 and 10, §4, §5; ADR 0007 §11.5.1 items 6 and 8 (notes only); `DRAND_ASSUMPTION`.
 
 ### 10.1 What was found
@@ -366,7 +366,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ### 10.7 Build record
 
-- **Status:** **Proposed** (2026-12-23), with the build, for the owner to accept or amend.
+- **Status:** **Accepted** (2026-12-23), by the owner, as written. Proposed 2026-12-23, with the build.
 
 1. **Confirmation** (§10.4 item 1). A use now holds `confirmed_time_ms` and `candidates`, both None until it is confirmed. `beacon_unchecked` keeps a use until it is confirmed, with its last naming's height while it has not stood and the height at which it stood afterwards. At the end of the block after the standing, `_check_namings` records that block's time and k = the number of namings, plus one if that time + `beacon_skew` > due(r). `ready_round` returns a round only once its use is confirmed. `check_beacon` checks the new invariant: a use is unchecked exactly when it is not confirmed, and it is confirmed only after it stood. The assignment window and every deadline still count from the height at which the naming stood.
 2. **Records** (§10.4 item 2). The assignment's `seed` and the workflow's r\* record carry `confirmed_time_ms` and `candidates`. An `identity_test` outcome on a drand round carries `candidates`. The state stores D, t and k; `bounded.log2_epsilon(D, t, candidates=k)` gives log₂ k + t · (log₂ D − 64) for reports.
