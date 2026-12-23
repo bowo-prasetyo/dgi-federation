@@ -336,7 +336,8 @@ class BeaconRules:
         key = use_key(kind, workflow_id)
         naming = self._name(self._exec_height(), self._block_time())  # type: ignore[attr-defined]
         self.state.beacon_uses[key] = {"kind": kind, "workflow_id": workflow_id, "namings": [naming],
-                                       "stood_at": None, "stood_time_ms": None}
+                                       "stood_at": None, "stood_time_ms": None,
+                                       "confirmed_time_ms": None, "candidates": None}
         self.state.beacon_unchecked[key] = naming[0]
         self._want(naming[2], 1)
 
@@ -352,19 +353,26 @@ class BeaconRules:
     def _check_namings(self, height: int) -> None:
         """At the end of block ``height``: each naming made in the block before stands if that block
         was committed at least ``beacon_skew`` before its round was due (by this block's time);
-        otherwise the use names again, here (§3 item 3)."""
+        otherwise the use names again, here (§3 item 3). A use that stood in the block before is
+        confirmed here: this block's time shows whether that block was committed ``beacon_skew``
+        before the round was due; if not, the standing was narrow and counts one more candidate
+        round (Amendment 1, §10.3). A use stays in ``beacon_unchecked`` until it is confirmed."""
         if self.beacon is None or not self.state.beacon_unchecked:
             return
         t = self._block_time()
         skew = self.params.beacon_skew_ms  # type: ignore[attr-defined]
         for key in sorted(self.state.beacon_unchecked):
+            if self.state.beacon_unchecked[key] >= height:
+                continue  # named, or stood, in this block: checked in the next
             use = dict(self.state.beacon_uses[key])
             last = use["namings"][-1]
-            if last[0] >= height:
-                continue  # named in this block: checked in the next
-            if t + skew <= self.beacon.due_ms(last[2]):
-                use["stood_at"], use["stood_time_ms"] = height, t
+            if use["stood_at"] is not None:
+                narrow = t + skew > self.beacon.due_ms(last[2])
+                use["confirmed_time_ms"], use["candidates"] = t, len(use["namings"]) + int(narrow)
                 del self.state.beacon_unchecked[key]
+            elif t + skew <= self.beacon.due_ms(last[2]):
+                use["stood_at"], use["stood_time_ms"] = height, t
+                self.state.beacon_unchecked[key] = height
                 if use["kind"] == DRAW:  # the assignment window counts from here (§3 item 4)
                     self._schedule(height + self.params.assignment_window,  # type: ignore[attr-defined]
                                    "assignment", use["workflow_id"])
@@ -377,9 +385,10 @@ class BeaconRules:
             self.state.beacon_uses[key] = use
 
     def ready_round(self, kind: str, workflow_id: str) -> dict[str, Any] | None:
-        """The use's round, once its naming stood and the round is recorded; otherwise None."""
+        """The use's round, once its naming stood and was confirmed (Amendment 1) and the round is
+        recorded; otherwise None."""
         use = self.state.beacon_uses.get(use_key(kind, workflow_id))
-        if use is None or use["stood_at"] is None:
+        if use is None or use["candidates"] is None:
             return None
         round_ = use["namings"][-1][2]
         rec = self.state.drand_rounds.get(round_)
@@ -388,7 +397,8 @@ class BeaconRules:
         assert self.beacon is not None
         return {"source": DRAND, "chain_hash": self.beacon.chain_hash, "round": round_, "height": rec["height"],
                 "value": rec["value"], "namings": [list(n) for n in use["namings"]], "stood_at": use["stood_at"],
-                "stood_time_ms": use["stood_time_ms"]}
+                "stood_time_ms": use["stood_time_ms"], "confirmed_time_ms": use["confirmed_time_ms"],
+                "candidates": use["candidates"]}
 
     def draw_stood_at(self, workflow_id: str) -> int | None:
         """The height at which a workflow's draw round stood; None while it has not (or the draw is
@@ -431,10 +441,13 @@ class BeaconRules:
                 raise RuntimeError(f"beacon use {key} is malformed")
             r = use["namings"][-1][2]
             want[r] = want.get(r, 0) + 1
-            if (use["stood_at"] is None) != (key in self.state.beacon_unchecked):
-                raise RuntimeError(f"beacon use {key} is unchecked exactly when it has not stood")
-            if key in self.state.beacon_unchecked and self.state.beacon_unchecked[key] != use["namings"][-1][0]:
-                raise RuntimeError(f"beacon use {key}'s unchecked height is not its last naming's")
+            if (use["candidates"] is None) != (key in self.state.beacon_unchecked):
+                raise RuntimeError(f"beacon use {key} is unchecked exactly when it is not confirmed")
+            if use["candidates"] is not None and use["stood_at"] is None:
+                raise RuntimeError(f"beacon use {key} is confirmed but has not stood")
+            expected = use["namings"][-1][0] if use["stood_at"] is None else use["stood_at"]
+            if key in self.state.beacon_unchecked and self.state.beacon_unchecked[key] != expected:
+                raise RuntimeError(f"beacon use {key}'s unchecked height is not its last naming's or standing's")
         if want != dict(self.state.beacon_wanted):
             raise RuntimeError("beacon_wanted does not count the uses' rounds")
         if set(self.state.beacon_unchecked) - set(self.state.beacon_uses):

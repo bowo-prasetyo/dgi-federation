@@ -250,7 +250,8 @@ class RegistryState:
     beacon_seed: str | None = None  # fixed by the first beacon round
     # On a drand network (ADR 0009 §3 items 3 to 5): each waiting use of beacon randomness, by
     # "<kind>:<workflow_id>" -> {"kind", "workflow_id", "namings": [[height, time_ms, round], ...],
-    # "stood_at"}; the uses whose last naming has not stood yet, with that naming's height; how many uses
+    # "stood_at", "stood_time_ms", "confirmed_time_ms", "candidates"}; the uses not yet confirmed
+    # (Amendment 1), with their last naming's height, or the height at which it stood; how many uses
     # name each round now; and the recorded rounds, by round -> {"value", "height"}, kept while a use
     # names them.
     beacon_uses: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -1233,8 +1234,11 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
             if found is None:
                 cr["attest_roles"].append(role)
             else:
-                cr["outcomes"][role] = {"result": check_result_dict(found.result), **found.settlement(),
-                                        "settled_at": height}
+                outcome = {"result": check_result_dict(found.result), **found.settlement(), "settled_at": height}
+                if outcome.get("method") == bounded.IDENTITY_TEST and cr.get("beacon") is not None:
+                    # The bound is k times eps over the round's k candidates (ADR 0009 Amendment 1).
+                    outcome["candidates"] = cr["beacon"]["candidates"]
+                cr["outcomes"][role] = outcome
         self.touched["workflows"].add(wf.workflow_id)
         return budget - len(roles)
 
@@ -3046,6 +3050,7 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
     outcomes = dict.fromkeys(kinds, 0)
     by_type: dict[str, dict[str, int]] = {}
     epsilons = []
+    over_one = 0  # identity tests whose round had more than one candidate (ADR 0009 Amendment 1)
     rounds: dict[str, set[int]] = {}  # drand chain hash -> the rounds r* of identity tests (ADR 0009 §3 item 7)
     for wf in chosen:
         for o in wf.checks["outcomes"].values():
@@ -3053,7 +3058,9 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
                 kind = "attested"
             elif o["method"] == bounded.IDENTITY_TEST:
                 kind = "recomputed_identity_test"
-                epsilons.append(bounded.log2_epsilon(o["degree_bound"], o["points"]))
+                k = o.get("candidates", 1)
+                epsilons.append(bounded.log2_epsilon(o["degree_bound"], o["points"], candidates=k))
+                over_one += k > 1
                 r = wf.checks.get("beacon")
                 if r is not None:
                     rounds.setdefault(r["chain_hash"], set()).add(r["round"])
@@ -3074,14 +3081,21 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
         "identity_tests": len(epsilons),
         "sum_epsilon_log2": None if top is None else top + math.log2(sum(2 ** (e - top) for e in epsilons)),
         **({"beacon": {"source": "drand", "rounds": {h: sorted(rs) for h, rs in sorted(rounds.items())},
+                       "identity_tests_with_candidates_over_1": over_one,
+                       "draws_with_candidates_over_1": sum(
+                           1 for wf in chosen if wf.assignment is not None
+                           and (wf.assignment.get("seed") or {}).get("candidates", 1) > 1),
                        "assumption": DRAND_ASSUMPTION}} if rounds else {}),
     }
 
 
-# What an identity test on a drand round rests on (ADR 0009 §3 items 7 and 8; ADR 0007 §11.5.1 item 6).
+# What an identity test on a drand round rests on (ADR 0009 §3 items 7 and 8, Amendment 1; ADR 0007 §11.5.1 item 6).
 DRAND_ASSUMPTION = ("the points were unknown when the answers were fixed unless a threshold of drand's members "
-                    "colluded to know the round early, or a coalition with a third or more of the voting power "
-                    "chose the round; BLS on BLS12-381 is assumed secure")
+                    "colluded to know a round early; a coalition able to stall consensus could choose among the "
+                    "candidate rounds each record counts, and the stated bound covers that choice; honest "
+                    "validators commit within beacon_margin_ms - beacon_skew_ms of a block's time (partial "
+                    "synchrony); a coalition with a third or more of the voting power is not covered; BLS on "
+                    "BLS12-381 is assumed secure")
 
 
 _SEALED_TASK_KEYS = {"task_id", "kind", "prompt", "answer_format", "verifier", "reference"}

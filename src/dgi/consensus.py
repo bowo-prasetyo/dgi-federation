@@ -325,6 +325,11 @@ class Genesis:
         if any(not isinstance(v.power, int) or isinstance(v.power, bool) or v.power < 1 for v in self.validators):
             raise GenesisError("voting power must be a positive integer")
         check_params(self.params, len(self.validators))
+        if self.beacon is not None and 2 * self.params.block_interval_ms + self.params.beacon_skew_ms >= \
+                self.params.beacon_margin_ms:
+            # Honest operation then names each round with one candidate (ADR 0009 Amendment 1, §10.4 item 5).
+            raise GenesisError("on a drand network, 2 * block_interval_ms + beacon_skew_ms must be below "
+                               "beacon_margin_ms (ADR 0009 Amendment 1)")
         check_checker_operators(self.checker_operators)
         check_validator_operators(self.validators, self.validator_operators)
 
