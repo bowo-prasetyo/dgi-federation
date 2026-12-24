@@ -1,0 +1,283 @@
+"""The registry's state types (ADR 0007 §3): the nodes, the workflows and the whole state the state
+machine of :mod:`dgi.registry` applies operations to, with the tracking that lets the app hash rehash
+only what a block changed (Amendment 11). Moved here from :mod:`dgi.registry`, which re-exports them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+from typing import Any
+
+from . import selection
+from .statetree import (
+    RecordsDict,
+    TrackedDict,
+    TrackedList,
+    TrackedSet,
+    collection_leaves,
+)
+
+GENESIS_HASH = "sha256:" + "0" * 64
+
+
+@dataclass
+class NodeRecord:
+    node_id: str
+    operator_id: str
+    public_key: str
+    status: str  # Registered | Active | Exited; Suspended is read against the height (Amendment 19, dgi.nodes)
+    model: dict[str, Any]
+    model_provenance_id: str
+    runtime: dict[str, Any]
+    runtime_provenance_id: str
+    infrastructure: list[str]
+    provenance_version: int = 1
+    # One entry per version: {"version", "height", "model_provenance_id", "runtime_provenance_id", "changed_fields"}
+    provenance_history: list[dict[str, Any]] = field(default_factory=list)
+    # Kinds of task the node declares it can handle. None: registered before
+    # capabilities were declared, read as every kind.
+    capabilities: list[str] | None = None
+    # The lifecycle (Amendment 19, §36.3): suspensions in force or not yet lifted, by authority
+    # ("operator", "validators") -> {"reason_hash", "from", "until"}; every key the node has held,
+    # [height from which it held, key]; the versions its operator's and the validators' operations
+    # name, each the next; the height of its exit.
+    suspensions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    key_history: list[list[Any]] = field(default_factory=list)
+    operator_version: int = 0
+    validators_version: int = 0
+    exited_at: int | None = None
+
+    @property
+    def declared_capabilities(self) -> list[str]:
+        return list(self.capabilities) if self.capabilities is not None else list(selection.TASK_KINDS)
+
+
+@dataclass
+class WorkflowState:
+    """A registered workflow and everything the ledger records about its roles."""
+
+    workflow_id: str
+    height: int  # h: the pool is frozen here
+    body: dict[str, Any]
+    pool: list[dict[str, Any]]
+    pool_hash: str
+    assignment: dict[str, Any] | None = None  # the roleAssignment payload
+    outcome: str | None = None  # assigned | assigned_weaker | insufficient | unassigned (Amendment 15)
+    current: list[dict[str, str]] = field(default_factory=list)  # role holders now, after replacements
+    weakened: list[str] = field(default_factory=list)
+    withdrawn_operators: set[str] = field(default_factory=set)
+    withdrawals: list[dict[str, Any]] = field(default_factory=list)
+    grants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # grant_id -> active | used | revoked | closed (its workflow ended, ADR 0007 §15). A grant past
+    # its expiry keeps its status: expiry is read from its constraints.
+    grant_status: dict[str, str] = field(default_factory=dict)
+    contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
+    syntheses: list[dict[str, Any]] = field(default_factory=list)
+    # The operation ids of the syntheses recorded, the one-time key of ``recordSynthesis`` (Amendment 13).
+    synthesis_ids: set[str] = field(default_factory=set)
+    calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
+    corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
+    sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
+    # Commit and reveal (ADR 0007 §7, §11.5.2), for a workflow with a real check; None otherwise:
+    #   closed_at        h_close, the block after which no role of the workflow is open (§11.3)
+    #   answer_deadline  the height at which an answer not on the ledger is recorded missed
+    #   answer_roles     role -> grant_id, node_id, content_hash: the solving roles that contributed
+    #   answers          role -> {"text", "height"}: published, or carried in the reveal
+    #   missed           the roles whose answer was recorded missed at the answer deadline
+    #   settled_at       the settlement height (§11.4 item 1)
+    #   reveal_deadline  settled_at + the reveal window: the first height at which it is missed
+    #   revealed         {"height", "checks", "salt"} once revealed
+    #   missed_reveal    True once ``missedReveal`` is applied: the workflow ends with no status
+    # and settlement (§11.5.2 items 2 to 4):
+    #   outcomes         role -> {"result": the check result, "settled_by", "settled_at", ...}: final
+    #   attest_roles     the roles whose check the bounded comparison did not settle, fixed at the
+    #                    end of the reveal's block; their outcomes are attested
+    #   attestations     [{"checker_id", "operator_id", "outcomes", "height"}], each kept
+    #   outcomes_settled_at  the block in which the last outcome settled: records update in it
+    #   synthesis_deadline   outcomes_settled_at + the synthesis window
+    #   missed_synthesis     once ``missedSynthesis`` is applied: {"height", "status", ...}
+    checks: dict[str, Any] | None = None
+    # Retirement (Amendment 14, §31): the ids of the workflow's checkpoints, which leave the state with
+    # it; and the height at which it ended (None while it runs). The schedule may still name it after
+    # it retires (Amendment 16, §33.3 item 5).
+    checkpoint_ids: list[str] = field(default_factory=list)
+    ended_at: int | None = None
+    # Grants the validators revoked (Amendment 19, §36.3 item 5): never usable again; each role moves
+    # on by a withdrawal the ledger signs.
+    authority_revoked: list[str] = field(default_factory=list)
+
+    @property
+    def requirements(self) -> dict[str, Any]:
+        return self.body["requirements"]
+
+    def holder(self, role: str) -> dict[str, str] | None:
+        return next((a for a in self.current if a["role"] == role), None)
+
+
+@dataclass
+class RegistryState:
+    height: int = 0
+    head_hash: str = GENESIS_HASH
+    authorization_epoch: int = 0
+    operators: dict[str, str] = field(default_factory=dict)  # operator_id -> public key
+    nodes: dict[str, NodeRecord] = field(default_factory=dict)
+    # Every key a node has held -> the node (Amendment 19, §36.3 item 1): never used again.
+    node_keys: dict[str, str] = field(default_factory=dict)
+    checkpoints: dict[str, dict[str, Any]] = field(default_factory=dict)
+    signer_sequences: dict[str, int] = field(default_factory=dict)
+    requesters: dict[str, str] = field(default_factory=dict)  # requester_id -> public key
+    workflows: dict[str, WorkflowState] = field(default_factory=dict)
+    # Beacon rounds kept, by round: {"round", "height", "value"}. Rounds no workflow can read again are
+    # pruned from the oldest (Amendment 15, §32.3 item 2): the kept ones are beacon_head..beacon_next - 1.
+    beacons: dict[int, dict[str, Any]] = field(default_factory=dict)
+    beacon_head: int = 1  # the lowest round kept
+    beacon_next: int = 1  # the next round's number
+    beacon_pruned_height: int = 0  # the height of the last round pruned, 0 if none
+    beacon_seed: str | None = None  # fixed by the first beacon round
+    # On a drand network (ADR 0009 §3 items 3 to 5): each waiting use of beacon randomness, by
+    # "<kind>:<workflow_id>" -> {"kind", "workflow_id", "namings": [[height, time_ms, round], ...],
+    # "stood_at", "stood_time_ms", "confirmed_time_ms", "candidates"}; the uses not yet confirmed
+    # (Amendment 1), with their last naming's height, or the height at which it stood; how many uses
+    # name each round now; and the recorded rounds, by round -> {"value", "height"}, kept while a use
+    # names them.
+    beacon_uses: dict[str, dict[str, Any]] = field(default_factory=dict)
+    beacon_unchecked: dict[str, int] = field(default_factory=dict)
+    beacon_wanted: dict[int, int] = field(default_factory=dict)
+    # The rounds anyone may relay: for each round not yet recorded, how many uses whose naming stood
+    # name it (ADR 0009 §9 item 33). Read by relayers, so their cost follows distinct rounds, not uses.
+    beacon_relayable: dict[int, int] = field(default_factory=dict)
+    drand_rounds: dict[int, dict[str, Any]] = field(default_factory=dict)
+    issuer_sequence: int = 0  # grants issued by the selection protocol
+    records: dict[str, Any] = field(default_factory=dict)  # see dgi.records
+    withdrawals_by_operator: dict[str, int] = field(default_factory=dict)
+    calibration_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # set_id -> commit and reveal
+    suppliers: dict[str, str] = field(default_factory=dict)  # supplier_id -> public key
+    # Grants of open roles (ADR 0007 §10.6.3 item 11): issued, neither used, revoked nor closed.
+    # grant_id -> workflow_id. After block h is committed, no grant here expires at or before h
+    # (Amendment 4, §15.2 item 5).
+    open_grants: dict[str, str] = field(default_factory=dict)
+    # Commit and reveal (ADR 0007 §7, §11.4, §11.5.2).
+    requester_operators: dict[str, str] = field(default_factory=dict)  # requester_id -> operator_id
+    supplier_operators: dict[str, str] = field(default_factory=dict)  # supplier_id -> operator_id (Amendment 16)
+    # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals}
+    reveal_records: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Workflows with a real check whose roles are not all closed yet, and those with answers pending.
+    unclosed: dict[str, None] = field(default_factory=dict)
+    answer_pending: dict[str, None] = field(default_factory=dict)
+    # height -> [[kind, workflow_id]]: what the state machine does at that height with no operation
+    # ("answers": record missed answers; "reveal": count a reveal deadline passed).
+    schedule: dict[str, list[list[str]]] = field(default_factory=dict)
+    # Checkers (Amendment 8): checker_id -> {"operator_id", "public_key", "environment"}.
+    checkers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # operator_id -> missed syntheses of its requesters' workflows (§11.5.2 item 4).
+    missed_syntheses: dict[str, int] = field(default_factory=dict)
+    # Revealed workflows whose bounded comparisons have not all run, in reveal order: reveal
+    # height, then position in the block (Amendment 9). At most ``max_comparisons_per_block``
+    # comparisons run at the end of each block, from the front. A map from position to workflow,
+    # the front at ``settlement_head`` and the next free position at ``settlement_tail``, so a
+    # block changes only the entries it adds and removes (Amendment 11).
+    settlement_queue: dict[int, str] = field(default_factory=dict)
+    settlement_head: int = 0
+    settlement_tail: int = 0
+    # Indexes, kept by the operations that record what they index, so that no operation scans a
+    # collection that grows with the ledger's history (Amendment 12). They are state, in the tree.
+    # workflow_id -> {"<role>/<node_id>" of a checkpoint's first participant -> the first such
+    # checkpoint's id}, for every recorded checkpoint, whether or not its workflow is registered.
+    checkpoints_by_workflow: dict[str, dict[str, str]] = field(default_factory=dict)
+    # task_hash -> the ids of the workflows registered for that task, in registration order.
+    workflows_by_task: dict[str, list[str]] = field(default_factory=dict)
+    # task_hash -> the height at which a workflow for that task was first registered. Never removed:
+    # a calibration reveal refuses a task that ran before its commitment, whether or not that
+    # workflow has retired (Amendment 14, §31.8).
+    task_first_registered: dict[str, int] = field(default_factory=dict)
+    # Finished workflows waiting to retire, in the order they ended (Amendment 14, §31.3 item 4): a
+    # map from position to workflow, as the settlement queue is.
+    retire_queue: dict[int, str] = field(default_factory=dict)
+    retire_head: int = 0
+    retire_tail: int = 0
+    # Calibration sets committed and neither revealed nor missed, by their supplier's operator:
+    # operator_id -> {set_id -> commit height} (§31.3 item 5, Amendment 16 §33.3 item 3).
+    calibration_open: dict[str, dict[str, int]] = field(default_factory=dict)
+    # The validator set (Amendment 17, §34.3 item 1): consensus key -> {"operator_id", "status",
+    # "powers": [[from_height, power], ...], "last_change", "address", "missed"}. Empty when the genesis
+    # names no validator operators: the set is then the genesis's, fixed.
+    validators: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
+    validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # operator_id -> its declared affiliation {"group", "version", "region", "provider", "p2p_id"} (§34.3 item 6).
+    validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
+    # Every collection field is held in a tracked container that logs (path, key) of each entry it
+    # writes, or hands out to be changed in place, to ``changes``; the app hash rehashes only those
+    # (``dgi.statetree``). The four keyed maps are changed in place without a read through the map,
+    # so their in-place changes are logged by ``StateMachine.touched`` instead.
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "changes", set())
+        for name in COLLECTIONS:
+            setattr(self, name, getattr(self, name))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        changes = self.__dict__.get("changes")
+        if name in COLLECTIONS and changes is not None:
+            old = self.__dict__.get(name)
+            value = _track(name, value, changes)
+            for coll in (old, value):
+                if coll is not None:
+                    changes.update((p, k) for p, k, _ in collection_leaves(name, coll))
+        object.__setattr__(self, name, value)
+
+    def leaves(self) -> Any:
+        """Every leaf of the state tree: (path, key, value)."""
+        for name in COLLECTIONS:
+            yield from collection_leaves(name, getattr(self, name))
+
+    def scalars(self) -> dict[str, Any]:
+        """The fields that are not collections, committed directly by the app hash."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in COLLECTIONS}
+
+    def enqueue(self, workflow_id: str) -> None:
+        """Add a revealed workflow at the back of the settlement queue."""
+        self.settlement_queue[self.settlement_tail] = workflow_id
+        self.settlement_tail += 1
+
+    def queued(self) -> list[str]:
+        """The settlement queue, front first."""
+        return [self.settlement_queue[i] for i in range(self.settlement_head, self.settlement_tail)]
+
+    def enqueue_retirement(self, workflow_id: str) -> None:
+        """Add a finished workflow at the back of the retirement queue (Amendment 14)."""
+        self.retire_queue[self.retire_tail] = workflow_id
+        self.retire_tail += 1
+
+    def retiring(self) -> list[str]:
+        """The retirement queue, front first."""
+        return [self.retire_queue[i] for i in range(self.retire_head, self.retire_tail)]
+
+
+# The collection fields of the state, each a part of the state tree (Amendment 11).
+COLLECTIONS = (
+    "operators", "nodes", "checkpoints", "signer_sequences", "requesters", "workflows",
+    "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
+    "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
+    "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
+    "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
+    "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
+    "beacon_relayable",
+)
+# Maps whose values are changed in place without a read through the map: their in-place changes are
+# logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).
+KEYED = ("nodes", "workflows", "calibration_sets", "checkpoints")
+
+
+def _track(name: str, value: Any, changes: set) -> Any:
+    if name == "records":
+        return value if isinstance(value, RecordsDict) and value.log is changes else RecordsDict(name, changes, value)
+    if isinstance(value, (set, frozenset)):
+        return value if isinstance(value, TrackedSet) and value.log is changes else TrackedSet(name, changes, value)
+    if isinstance(value, list):
+        return value if isinstance(value, TrackedList) and value.log is changes else TrackedList(name, changes, value)
+    if isinstance(value, dict):
+        if isinstance(value, TrackedDict) and value.log is changes and value.path == name:
+            return value
+        return TrackedDict(name, changes, value, track_reads=name not in KEYED)
+    raise TypeError(f"state field {name} must be a collection")
