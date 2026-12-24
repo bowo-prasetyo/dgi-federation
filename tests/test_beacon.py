@@ -1244,3 +1244,87 @@ def test_a_relay_pass_ends_within_its_budget_when_relays_stall():
     assert relay.refresh([5, 6, 7], budget_s=0.4) == 1
     assert time.monotonic() - start < 0.8
     assert HttpRelay(tb.chain, urls, timeout=1.0)(5, deadline=time.monotonic()) is None  # none tried
+
+
+def test_the_relay_command_resubmits_a_round_the_node_did_not_accept(monkeypatch, capsys):
+    """§11.12: a round counts as submitted only once the node accepted it. A CheckTx refusal and a
+    full mempool (an RPC error, with an HTTP error status) leave it to the next pass, and a full
+    mempool ends the pass; "already in cache" means it is in the mempool; a failed ``/beacon`` read
+    with ``--every`` is tried again, not fatal."""
+    import base64
+    import json as _json
+    import urllib.parse
+    from http.server import BaseHTTPRequestHandler
+
+    from dgi.cli import main
+
+    tb = TestBeacon(b"relay-retry", genesis_time=int(time.time()) - 86400)
+    answers = iter(["refuse", "full", "ok", "cache", "ok", "ok"])
+    sent = []
+    queries = {"n": 0}
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_GET(self):
+            r = int(self.path.rsplit("/", 1)[1])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(_json.dumps({"round": r, "signature": tb.sign(r)}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    class Node(BaseHTTPRequestHandler):
+        def reply(self, body, status=200):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(_json.dumps(body).encode())
+
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path)
+            if url.path == "/abci_query":
+                queries["n"] += 1
+                if queries["n"] == 3:
+                    return self.reply({"error": {"code": -32603, "message": "Internal error"}}, 500)
+                view = {"network_id": "net", "chain": tb.chain.to_dict(), "rounds": [100, 101, 102, 103],
+                        "rounds_total": 4, "max_beacon_rounds_per_block": 2, "backlog": {}}
+                return self.reply({"result": {"response": {"value": base64.b64encode(_json.dumps(view).encode()).decode()}}})
+            tx = bytes.fromhex(urllib.parse.parse_qs(url.query)["tx"][0][2:]).decode()
+            answer = next(answers)
+            sent.append((_json.loads(tx)["payload"]["round"], answer))
+            if answer == "refuse":
+                return self.reply({"result": {"code": 1, "log": "refused for now"}})
+            if answer == "full":
+                return self.reply({"error": {"code": -32603, "message": "Internal error",
+                                             "data": "error on broadcastTxSync: mempool is full: number of txs 5000"}}, 500)
+            if answer == "cache":
+                return self.reply({"error": {"code": -32603, "message": "Internal error",
+                                             "data": "error on broadcastTxSync: tx already exists in cache"}})
+            return self.reply({"result": {"code": 0}})
+
+        def log_message(self, *args):
+            pass
+
+    _, relay_url = _serve(Relay)
+    _, node_url = _serve(Node)
+    monkeypatch.setenv("DGI_DRAND_RELAYS", relay_url)
+    passes = []
+
+    class Done(Exception):
+        pass
+
+    def after_pass(_seconds):
+        passes.append(list(sent))
+        if len(passes) == 4:
+            raise Done
+
+    monkeypatch.setattr(time, "sleep", after_pass)
+    with pytest.raises(Done):
+        main(["beacon-relay", "--rpc", node_url, "--every", "1"])
+    assert passes[0] == [(100, "refuse"), (101, "full")]  # neither accepted; the full mempool ends the pass
+    assert passes[1] == passes[0] + [(100, "ok"), (101, "cache")]  # both tried again; both now count
+    assert passes[2] == passes[1]  # /beacon could not be read: nothing sent, and the command goes on
+    assert passes[3] == passes[2] + [(102, "ok"), (103, "ok")]  # 100 and 101 are not sent again
+    out, err = capsys.readouterr()
+    assert "round 100: not accepted, to be tried again (check code 1: refused for now)" in err
+    assert "mempool is full" in err and "could not be read" in err
+    assert "round 101: submitted (already in the node's mempool)" in out

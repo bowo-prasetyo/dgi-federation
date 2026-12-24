@@ -465,24 +465,61 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     it keeps running. Bounded as a validator's relay is (§11.11 item 2): a pass fetches at most 2C
     rounds, holds at most 2C, stops by its time budget, refetches no round it holds, and submits at
     most C rounds it has not submitted before, lowest first, so mempools hold no more than the next
-    blocks take."""
+    blocks take. A round counts as submitted only once a node has accepted it; a refusal, an RPC error
+    or a failed connection leaves it to a later pass, and a full mempool ends the pass's submissions
+    (§11.12)."""
     import base64
     import time
+    import urllib.error
     import urllib.parse
     import urllib.request
 
     from .beacon import DrandChain, HttpRelay, RoundRelay, build_round, relays_from_env
     from .orderer import encode_operation
 
-    def get(method: str, **params: str) -> dict:
+    def call(method: str, **params: str) -> dict:
+        """The JSON-RPC reply: ``result`` or ``error``. An RPC error may come with an HTTP error status."""
         url = f"{args.rpc.rstrip('/')}/{method}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
-        with urllib.request.urlopen(url, timeout=10) as r:
-            return json.loads(r.read())["result"]
+        try:
+            with urllib.request.urlopen(url, timeout=10) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+
+    def get(method: str, **params: str) -> dict:
+        reply = call(method, **params)
+        if "result" not in reply:
+            raise RuntimeError(f"{method}: {reply.get('error')}")
+        return reply["result"]
+
+    def submit(tx: str) -> tuple[bool, str, bool]:
+        """Whether the node accepted ``tx`` (CheckTx code 0, or the transaction is already in its
+        mempool's cache), why not, and whether its mempool is full (§11.12)."""
+        try:
+            reply = call("broadcast_tx_sync", tx="0x" + tx.encode("utf-8").hex())
+        except (OSError, ValueError) as e:  # a failed connection, or a reply that is not JSON
+            return False, f"not sent: {e}", False
+        if "result" in reply:
+            code = reply["result"].get("code", 0)
+            log = reply["result"].get("log", "")
+            return code == 0, f"check code {code}" + (f": {log}" if log else ""), False
+        err = reply.get("error") or {}
+        reason = f"{err.get('message', '')} {err.get('data', '')}".strip() or "an RPC error"
+        if "already exists in cache" in reason:
+            return True, "already in the node's mempool", False
+        return False, reason, "mempool is full" in reason
 
     relay: RoundRelay | None = None
     submitted: set[int] = set()
     while True:
-        value = get("abci_query", path='"/beacon"')["response"].get("value")
+        try:
+            value = get("abci_query", path='"/beacon"')["response"].get("value")
+        except (OSError, ValueError, RuntimeError) as e:
+            if not args.every:
+                raise
+            print(f"the node's /beacon could not be read ({e}); trying again", file=sys.stderr)
+            time.sleep(args.every)
+            continue
         view = json.loads(base64.b64decode(value)) if value else None
         if view is None:
             print("this network names no drand chain: there is nothing to relay", file=sys.stderr)
@@ -499,9 +536,14 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
         held = relay.held()
         for round_ in new:
             tx = encode_operation(view["network_id"], "beaconRound", build_round(view["network_id"], round_, held[round_]))
-            result = get("broadcast_tx_sync", tx="0x" + tx.encode("utf-8").hex())
-            submitted.add(round_)
-            print(f"round {round_}: submitted (check code {result.get('code', 0)})")
+            accepted, reason, full = submit(tx)
+            if accepted:
+                submitted.add(round_)
+                print(f"round {round_}: submitted ({reason})")
+                continue
+            print(f"round {round_}: not accepted, to be tried again ({reason})", file=sys.stderr)
+            if full:
+                break  # the node takes no more for now
         if not args.every:
             return 0
         time.sleep(args.every)
