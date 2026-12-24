@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10: the cap counts signature checks) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10: the cap counts signature checks) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -416,7 +416,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ## 11. Amendment 2: the beacon backlog as a measured trade-off
 
-- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24.
 - **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
 
 ### 11.1 What was found
@@ -580,3 +580,20 @@ The block-processing cost is the serious one. When drand comes back after a long
 The CometBFT beacon tests, which read `/beacon` and run `dgi beacon-relay` against a real network, pass unchanged.
 
 6. **The suite:** 1,352 tests (3 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (34af625): the experiment is identical, and the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
+
+### 11.12 Fixes to the build: the relay command counts only accepted rounds
+
+- **Status:** **Accepted** (2026-12-24), by the owner, as written. Proposed 2026-12-24. Found by the owner's review after §11.11 was merged. It changes no rule of the state machine and nothing in a block: only when `dgi beacon-relay` tries a round again.
+
+1. **A refused round counted as submitted** (correcting §11.11 item 2). The command added a round to the rounds it had submitted whatever the node answered, and submits each round once. A round CheckTx refused was then never sent again while `/beacon` still named it, and a network with no other relayer could wait on it indefinitely. A round now counts as submitted only when the node accepted it: CheckTx code 0, or the node's answer that the transaction is already in its mempool's cache. A refusal (a nonzero code), an RPC error or a failed connection leaves the round to a later pass. Each is printed with its reason.
+2. **An RPC error no longer ends the command.** CometBFT answers some refusals, a full mempool among them, with a JSON-RPC error rather than a result, sometimes with an HTTP error status. The command read only `result`, so such an answer, or a dropped connection, raised and ended it, `--every` included. Now a submission's error is that round's refusal, and with `--every` a failed `/beacon` read is printed and tried again at the next pass. Without `--every` a failed read still ends the command with the error.
+3. **A full mempool ends the pass's submissions.** The node is not taking more, so the pass sends none of its other rounds; they are tried at the next pass. A pass still sends at most C rounds, retries included.
+4. **Tests.**
+
+| Check | Test | Result |
+|---|---|---|
+| refusals are retried | `tests/test_beacon.py::test_the_relay_command_resubmits_a_round_the_node_did_not_accept` (`dgi beacon-relay --every` for four passes against a local fake node, C = 2: CheckTx refuses round 100 and the mempool is full for 101, which ends the pass; the next pass sends both again, 100 is accepted and 101 is already in the cache, and both count; a failed `/beacon` read sends nothing and the command goes on; the next pass sends 102 and 103, not 100 or 101) | passes; fails before this fix, which ends at the full mempool's error |
+
+The bounds test of §11.11 and the CometBFT beacon tests pass unchanged.
+
+5. **The suite:** 1,353 tests (1 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (70e2e6d): the experiment is identical, and the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
