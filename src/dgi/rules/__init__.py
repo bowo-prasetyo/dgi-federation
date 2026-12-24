@@ -1,0 +1,42 @@
+"""What the state machine's rules share (ADR 0007 §3): the errors that refuse an operation, the
+operation id, the operations that may carry only their request, the identifier rule, and the protocol
+constants used by more than one set of rules. Moved here from :mod:`dgi.registry`, which re-exports
+them."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..canonical import hash_value
+
+GRANT_TTL = 10_000  # ledger heights a role grant stays valid (protocol-defined expiry, ADR 0001 §5)
+MAX_SEED_DELAY = 16
+# Settlement (ADR 0007 §7.4, §11.5.2, §11.6 item 8). A check the bounded comparison does not settle
+# is settled by checker attestations: at least this many operators agreeing, who outnumber the
+# operators behind any other outcome. A workflow's requirements may ask for more.
+MIN_ATTESTATIONS = 2
+
+
+class RegistryError(ValueError):
+    """An operation was rejected. The registry state is unchanged."""
+
+
+class CapError(RegistryError):
+    """A draw refused at the open-role cap (§10.6.3 item 11): rejected with ``CODE_AT_CAP``. The
+    same request may be submitted again once a role closes (§11.2 item 4)."""
+
+
+# Operations that may carry only their request (§11.2), and the fields of the request.
+REQUEST_FIELDS = {
+    "roleAssignment": {"network_id", "workflow_id"},
+    "recordWithdrawal": {"body", "signature"},
+    "assignCorroboration": {"network_id", "workflow_id", "contents"},
+}
+
+
+def operation_id(operation: Any, payload: Any) -> str:
+    return hash_value({"operation": operation, "payload": payload})
+
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
