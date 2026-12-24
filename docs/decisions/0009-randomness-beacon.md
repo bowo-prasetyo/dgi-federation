@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) is Proposed (2026-12-24). It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; not yet built. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -416,7 +416,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ## 11. Amendment 2: the beacon backlog as a measured trade-off
 
-- **Status:** **Proposed** (2026-12-24), for the owner to accept, amend or decline, with the two decisions of §11.7.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. Not yet built.
 - **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
 
 ### 11.1 What was found
@@ -496,7 +496,7 @@ The block-processing cost is the serious one. When drand comes back after a long
 ### 11.7 For the owner to decide
 
 1. **What happens to a round past the cap.**
-   - **(a) It is refused (recommended).** The block is valid, and the extra round is refused before verification, as an unnamed round is. This matches how ADR 0007 treats an operation that cannot apply: the operation fails, not the block. Its cost to a validator is a decode and a few lookups per extra round.
+   - **(a) It is refused (recommended; chosen by the owner).** The block is valid, and the extra round is refused before verification, as an unnamed round is. This matches how ADR 0007 treats an operation that cannot apply: the operation fails, not the block. Its cost to a validator is a decode and a few lookups per extra round.
    - **(b) The proposal is rejected.** `process_proposal` rejects a block with more than C `beaconRound` operations, so the round fails and the next proposer proposes. It also saves the extra bytes, but it makes a block's validity depend on an operation count for the first time, and an honest proposer's slip costs a round of consensus.
 2. **C's default.** 64 keeps a block's verification near 0.2 s at a 1 s block interval and clears a day's backlog in under 8 minutes. A smaller C protects slower validators further and recovers more slowly; a larger one does the reverse. As a guide, C times a round's verification on the slowest validator should stay well under a quarter of the block interval.
 
