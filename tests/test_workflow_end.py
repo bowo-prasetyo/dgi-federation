@@ -24,7 +24,7 @@ from dgi.registry import (
     build_missed_deadline,
     build_withdrawal_request,
 )
-from dgi.rules import roles
+from dgi.rules import roles, settlement
 from dgi.tasks import load_tasks
 from dgi.workflow import build_synthesis, compute_synthesis, input_contents
 
@@ -147,7 +147,7 @@ TTL = 20
 @pytest.fixture
 def short_lived(monkeypatch):
     """Two workflows with their roles open, on a federation whose grants expire after 20 heights."""
-    for module in (registry, rules, roles):  # every module that reads it (it moved, ADR 0007 §3)
+    for module in (registry, rules, roles, settlement):  # every module that reads it (it moved, ADR 0007 §3)
         monkeypatch.setattr(module, "GRANT_TTL", TTL)
     cfg = load_config(ROOT / "configs" / "pool-mock.toml")
     cfg = replace(cfg, selection=replace(cfg.selection, mode="paired_contributors", deadline=8))

@@ -31,9 +31,9 @@ from typing import Any, Callable
 
 from .. import acceptance, selection
 from ..config import Federation
-from ..replay import uses_replay
 from ..providers import ModelProvider, ProviderError
-from ..registry import settlement_report
+from ..replay import uses_replay
+from ..reports import settlement_report
 from ..tasks import Task
 from ..verification import answers_equivalent, check
 from .metrics import ArmOutcome, Scorer, error_correlation, paired_comparison, summarize

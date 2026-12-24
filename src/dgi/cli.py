@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 
 from .config import ProvenanceChanged, build_federation, load_config
-from .registry import LocalRegistry, RegistryError
+from .local_registry import LocalRegistry
+from .registry import RegistryError
 from .tasks import load_tasks
 
 
