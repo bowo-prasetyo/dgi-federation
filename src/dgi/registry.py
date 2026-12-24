@@ -566,7 +566,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
             commit = checked[1]
         else:
             try:
-                commit = self._handler(operation)(payload)  # validates fully, returns a state mutation
+                commit = self._validate(operation, payload)  # validates fully, returns a state mutation
             except CapError as e:
                 return Result(CODE_AT_CAP, str(e))
             except RegistryError as e:
@@ -608,7 +608,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
             return Result(CODE_REJECTED, "inclusion reports are made by the proposer, not submitted")
         op_id = operation_id(operation, payload)
         try:
-            commit = self._handler(operation)(payload)
+            commit = self._validate(operation, payload)
         except CapError as e:
             return Result(CODE_AT_CAP, str(e))
         except RegistryError as e:
@@ -638,6 +638,15 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
         except RegistryError:
             return
         raise RuntimeError(f"a replay of {operation} would be applied again (Amendment 13)")
+
+    def _validate(self, operation: Any, payload: Any):
+        """The operation's handler, run on its payload: the change to make, or a ``RegistryError``. A
+        payload that is not an object is refused before any handler reads it: every operation's
+        payload is one (ADR 0007 §37 item 1)."""
+        handler = self._handler(operation)
+        if not isinstance(payload, dict):
+            raise RegistryError(f"the payload of {operation} is not an object")
+        return handler(payload)
 
     def _handler(self, operation: Any):
         handler = self.handlers().get(operation) if isinstance(operation, str) else None

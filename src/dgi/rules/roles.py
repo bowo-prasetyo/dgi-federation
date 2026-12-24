@@ -800,7 +800,8 @@ class RoleRules:
         holders = {}
         for role in sorted(roles, key=lambda r: (r not in selection.ROLES, r)):
             ref = inputs[role]
-            cp = self.state.checkpoints.get(ref.get("checkpoint_id", "")) if isinstance(ref, dict) else None
+            cid = ref.get("checkpoint_id") if isinstance(ref, dict) else None
+            cp = self.state.checkpoints.get(cid) if isinstance(cid, str) else None
             if cp is None or cp["workflow"]["workflow_id"] != wf.workflow_id:
                 raise RegistryError(f"{role} input is not a checkpoint of workflow {wf.workflow_id}")
             p = cp["participants"][0]

@@ -44,7 +44,7 @@ class CalibrationRules:
             raise RegistryError(f"supplier {sid} is already registered by operator {self.state.supplier_operators[sid]}")
         if self.state.suppliers.get(sid, skey) != skey:
             raise RegistryError(f"supplier {sid} is bound to a different key")
-        if op not in self.state.operators:
+        if not isinstance(op, str) or op not in self.state.operators:
             raise RegistryError(f"operator {op} is not registered")
         if not verify(self.state.operators[op], self.network_id, "registerSupplier", body, payload["operator_signature"]):
             raise RegistryError("invalid operator signature")
@@ -112,7 +112,7 @@ class CalibrationRules:
             raise RegistryError("malformed calibration reveal")
         if body["network_id"] != self.network_id:
             raise RegistryError("calibration reveal for a different network")
-        cset = self.state.calibration_sets.get(body["set_id"])
+        cset = self.state.calibration_sets.get(body["set_id"]) if isinstance(body["set_id"], str) else None
         if cset is None:
             raise RegistryError(f"no calibration commitment for set {body['set_id']}")
         if cset["revealed"] is not None:

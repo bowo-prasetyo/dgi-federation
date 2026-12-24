@@ -16,6 +16,57 @@ os.environ.setdefault("DGI_CHECK_APP_HASH", "1")
 # Every operation applied in every test is validated again at once and must be refused by the
 # one-time key it used up (ADR 0007 Amendment 13, dgi.registry.ONE_TIME_KEYS).
 os.environ.setdefault("DGI_CHECK_REPLAY", "1")
+# In each test module, the first application of each operation also has its malformed copies checked:
+# each must be refused, never raise anything else (ADR 0007 §37 item 4, tests/malformed.py).
+os.environ.setdefault("DGI_CHECK_MALFORMED", "1")
+
+MALFORMED_CHECKED: dict[str, int] = {}  # operation -> malformed copies checked, over the session
+_malformed_seen: set[str] = set()  # the operations checked in the current module
+
+
+def _check_malformed_on_apply() -> None:
+    from malformed import check_malformed
+
+    from dgi.registry import INCLUSION_REPORTS, RegistryError, StateMachine
+
+    real = StateMachine.apply
+
+    def apply(self, operation, payload, context):
+        if operation != INCLUSION_REPORTS and isinstance(operation, str) and operation in self.handlers() \
+                and operation not in _malformed_seen and self._block is not None:
+            try:
+                self._validate(operation, payload)
+            except RegistryError:
+                pass  # only a payload the state would apply has its copies checked
+            else:
+                _malformed_seen.add(operation)
+                MALFORMED_CHECKED[operation] = MALFORMED_CHECKED.get(operation, 0) + \
+                    check_malformed(self, operation, payload)
+        return real(self, operation, payload, context)
+
+    StateMachine.apply = apply
+
+
+if os.environ["DGI_CHECK_MALFORMED"] == "1":
+    _check_malformed_on_apply()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _malformed_per_module():
+    _malformed_seen.clear()
+    yield
+
+
+def pytest_terminal_summary(terminalreporter):
+    if os.environ.get("DGI_CHECK_MALFORMED") != "1" or not MALFORMED_CHECKED:
+        return
+    from dgi.registry import StateMachine
+
+    every = set(StateMachine("summary").handlers())
+    missing = sorted(every - set(MALFORMED_CHECKED))
+    terminalreporter.write_line(
+        f"malformed payloads (ADR 0007 §37): {sum(MALFORMED_CHECKED.values())} copies of {len(MALFORMED_CHECKED)} "
+        f"of {len(every)} operations refused" + (f"; not applied in these tests: {', '.join(missing)}" if missing else ""))
 
 
 @pytest.fixture(scope="session")

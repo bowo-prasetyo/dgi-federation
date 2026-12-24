@@ -34,6 +34,7 @@ from dgi.registry import (
 from dgi.validators import (
     address_of,
     build_affiliation,
+    build_affiliation_proposal,
     build_approval,
     build_exit,
     build_power_proposal,
@@ -200,6 +201,19 @@ def test_an_admission_approved_by_more_than_two_thirds_takes_effect_two_heights_
     assert c.m.validator_updates == [(raw(v4), 10)]
     assert c.power(v4, h + 1) == 0 and c.power(v4, h + 2) == 10
     assert c.m.state.validators[v4.public]["operator_id"] == "op-4"
+
+
+def test_an_affiliation_proposed_and_approved_by_more_than_two_thirds_puts_an_operator_in_a_group():
+    c = Chain()
+    body = {"operator_id": "op-0", "operator_key": c.okeys[0], "subject": "op-1", "group": "g", "version": 1}
+    c.refused("proposeAffiliation", build_affiliation_proposal(NET, **{**body, "subject": "op-9"}, valid_until=c.until()),
+              "not registered")
+    payload = build_affiliation_proposal(NET, **body, valid_until=c.until())
+    c.ok(("proposeAffiliation", payload))
+    c.approve(proposal_id("proposeAffiliation", payload["body"]), 0, 1)
+    assert "op-1" not in c.m.state.validator_affiliations
+    c.approve(proposal_id("proposeAffiliation", payload["body"]), 2)
+    assert c.m.state.validator_affiliations["op-1"]["group"] == "g"
 
 
 def test_a_node_registered_and_activated_is_not_a_validator():

@@ -415,7 +415,7 @@ class ValidatorRules:
         if not self._has_active_validator(op):
             raise _error(f"operator {op} has no active validator: only one that has may propose a change")
         subject = body["subject"]
-        if subject not in self.state.operators:
+        if not isinstance(subject, str) or subject not in self.state.operators:
             raise _error(f"operator {subject} is not registered")
         self._check_group(body["group"])
         current = self.state.validator_affiliations.get(subject, {}).get("version", 0)
