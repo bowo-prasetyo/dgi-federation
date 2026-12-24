@@ -88,6 +88,8 @@ def staged():
 def _replica(fed, **params):
     """A fresh application with the federation's blocks, and a genesis with ``params``."""
     net = fed.registry.network_id
+    if "g_max" in params:  # the beacon cap may not exceed G_max (ADR 0009 §11.4 item 1)
+        params.setdefault("max_beacon_rounds_per_block", min(params["g_max"], 64))
     app = Application(net, BlockStore(None, net, "application"), None, genesis=Genesis(net, params=ConsensusParams(**params)))
     for record in fed.registry.orderer.engine.records():
         app.finalize_block(Block.from_dict(record))

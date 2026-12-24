@@ -130,6 +130,9 @@ class ConsensusParams:
     # (ADR 0009 §3 items 3 and 10). Unused on a stand-in network:
     beacon_margin_ms: int = 15000
     beacon_skew_ms: int = 5000
+    # On a drand network, a block records at most this many beacon rounds; one past it is refused before
+    # its signature is verified, and forcing takes at most this many (ADR 0009 §11.4 items 1 and 2):
+    max_beacon_rounds_per_block: int = 64
 
     @property
     def max_extension_bytes(self) -> int:
@@ -180,12 +183,15 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "registration_window", "workflow_retention", "max_retirements_per_block",
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
-                 "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms"):
+                 "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
+                 "max_beacon_rounds_per_block"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
+    if params.max_beacon_rounds_per_block > params.g_max:
+        raise GenesisError("max_beacon_rounds_per_block must not be above G_max (ADR 0009 §11.4 item 1)")
     if type(params.local_mock_finality) is not bool:
         raise GenesisError("local_mock_finality must be true or false (ADR 0007 §36.3 item 8)")
     if type(params.checkpoints_without_grant) is not bool:

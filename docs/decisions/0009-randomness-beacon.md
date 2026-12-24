@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; not yet built. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -416,7 +416,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ## 11. Amendment 2: the beacon backlog as a measured trade-off
 
-- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. Not yet built.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) is Proposed.
 - **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
 
 ### 11.1 What was found
@@ -505,3 +505,39 @@ The block-processing cost is the serious one. When drand comes back after a long
 - **The state's size** (§11.5): it is bounded only by the rate of registrations and the outage's length.
 - **Ordinary operations during recovery** share each block with up to C rounds; at 335 bytes each, 64 rounds take about 21 KB of a 21 MiB block.
 - **drand's availability** itself: the amendment changes what an outage costs, not whether one happens.
+
+### 11.9 Build record
+
+- **Status:** **Proposed** (2026-12-24), with the build, for the owner to accept or amend.
+
+1. **The cap** (§11.4 item 1). `ConsensusParams.max_beacon_rounds_per_block`, default 64; `check_params` refuses a value below 1 or above G_max. The state machine counts the rounds the open block has recorded (`_block_rounds`, reset when a block opens and when it ends; not state). `_validate_drand_round` refuses a round once the count has reached the cap, after the cheap checks (named, not yet recorded) and **before the signature is verified**. A round checked by `check` is checked as the first of the next block, so its count is zero; a validation that `check` kept is reused only while nothing has been applied since, so only for a block's first operation, whose count is zero too.
+2. **Forcing** (§11.4 item 2). `_forceable_rounds` takes the first min(room, C) waiting rounds. `role_of` gives a round a role only if its rank is below both C and the room the roles with a deadline leave under G_max, and counts those roles only for a round that passes the first test.
+3. **The derived list** (§11.4 item 3). `waiting_rounds()` is the waiting, unrecorded rounds, sorted. `_want` inserts or removes a round by bisection as its count of uses goes from or to zero, and recording a round removes it. The list remembers the state object it was built from and is rebuilt when `self.state` is replaced (at start, on `restore`). Code that writes the state directly, as a few tests and the measurement script do, calls `rebuild_waiting_rounds()`. `check_beacon`, run by `check_indexes` in every block under the tests, compares it with the state. `heapq` is no longer used.
+4. **Proposals** (§11.4 item 4). `Application.prepare_proposal` counts the forced rounds it placed, adds at most the rest of C from its relay, lowest first, and leaves out further `beaconRound` operations from the mempool, so an honest proposer never has a round refused at the cap.
+5. **The relay** (§11.4 item 5). `RoundRelay` takes `max_fetch` and `max_held` (128 each when built directly). A pass goes through the rounds lowest first, stops at the first that is not yet due, and makes at most `max_fetch` fetches, holds at most `max_held` rounds, and stops once its budget is spent; `start` gives each pass five times its interval. `refresh` returns the number of fetches. `Application.start_beacon_relay` sets both limits to 2C.
+6. **The figures** (§11.4 item 6). `beacon.backlog_figures(machine)` gives `uses`, `waiting_rounds`, `oldest_waiting_round` and `oldest_waited_ms`: how long that round had been due at the time of the last block the machine executed (`last_block_time_ms`, not state; None before a block, as after a restart). The ABCI `/beacon` query adds them as `backlog`. The settlement report's beacon part adds them as `backlog` when the report is read from a registry or a state machine, and now appears on a drand network even before any identity test has settled.
+7. **The warning** (§11.4 item 7). After each commit, the application compares the waiting rounds with `DGI_BEACON_BACKLOG_WARN` (default 3,600) and logs a warning on the `dgi.beacon` logger when they pass it, and again when they fall back within it.
+8. **The measurement** (§11.4 item 8). `spikes/beacon_backlog/measure.py` on the built code (2026-12-24). Times are medians on one machine; signature verification measured 3.1 to 4.5 ms between runs.
+
+| Step | Before (§11.2) | After |
+|---|---|---|
+| Signature checks a block may need for rounds | up to about 65,700 (a full block): about 200 s | at most C = 64: about 0.2 to 0.3 s |
+| Signature checks forcing may require | up to G_max = 1,000: about 3 s | at most 64 |
+| `role_of` for one `beaconRound`, at W = 10³ / 10⁴ / 10⁵ | 0.08 / 0.77 / 8.1 ms | 0.003 / 0.002 / 0.002 ms |
+| `_forceable_rounds`, at W = 10⁵ | 8.9 ms | under 0.01 ms |
+| `relayable_rounds`, at W = 10⁵ | 1.9 ms | 1.6 ms (unchanged: a sort of the relayable rounds, read by the relay thread and the proposer) |
+| Fetches in one relay pass | every due round | at most 2C = 128: a pass over 1,000 due rounds at 10 ms each made 128 fetches in 1.3 s |
+| Memory per waiting use | about 520 bytes | unchanged (§11.5) |
+
+9. **Tests** (§11.6).
+
+| Check | Test | Result |
+|---|---|---|
+| 1: the cap | `tests/test_beacon.py::test_a_block_records_at_most_the_cap_and_refuses_the_rest_before_verifying` | passes |
+| 2: forcing | `::test_forcing_takes_at_most_the_cap_and_role_of_agrees`; `::test_forcing_takes_the_lowest_rounds_and_role_of_agrees` and `::test_forced_rounds_stay_within_the_room_g_max_leaves` (updated) | passes |
+| 3: the list | `::test_the_waiting_list_follows_recording_release_and_a_restore`; `check_indexes` in every block of the suite | passes |
+| 4 and 5: proposals, the relay, recovery | `::test_a_backlog_clears_at_the_cap_per_block_with_the_lowest_rounds_first` (seven rounds named while no round was relayed, C = 3: the proposer adds three of the six its relay holds, leaves a seventh from the mempool out, and the backlog clears in three blocks, lowest first), `::test_a_relay_pass_stops_at_its_time_budget` | passes |
+| 6: the figures and the warning | `::test_the_backlog_figures_and_the_local_warning`; `::test_a_settlement_report_names_drand_rounds_and_the_assumption` (updated) | passes |
+| 7: the parameter | `::test_beacon_parameters_are_checked` (two new cases); the tests that set a small G_max now set C no larger | passes |
+
+10. **The suite:** 1,346 tests (8 new), all pass, none skipped, the CometBFT tests included. Three existing tests that set G_max below 64 now set the cap no larger (§11.6 check 7). The mock comparison against `main` (03f0be8): the experiment is identical, and the evaluation is the same up to the runtime provenance id and the hashes that follow from it. A genesis's hash changes, since it carries the new parameter. Ruff finds nothing in the changed files.

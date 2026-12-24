@@ -40,6 +40,7 @@ from dgi.consensus import (
     check_params,
     genesis_hash,
 )
+from dgi.orderer import encode_operation
 from dgi.registry import (
     GENESIS_HASH,
     RegistryError,
@@ -157,6 +158,8 @@ def test_a_stand_in_genesis_keeps_its_form_and_hash_and_a_drand_genesis_names_th
     ({"beacon_skew_ms": 15000}, "below beacon_margin_ms"),
     ({"beacon_margin_ms": 10**9}, "assignment window"),
     ({"beacon_skew_ms": 0}, "positive integer"),
+    ({"max_beacon_rounds_per_block": 0}, "positive integer"),
+    ({"g_max": 10, "max_beacon_rounds_per_block": 11}, "not be above G_max"),
 ])
 def test_beacon_parameters_are_checked(params, match):
     with pytest.raises(GenesisError, match=match):
@@ -538,6 +541,7 @@ def test_forcing_takes_the_lowest_rounds_and_role_of_agrees(cfg):
     m = f.m
     m.state.beacon_wanted.update({50: 1, 40: 1, 60: 1, 30: 1})
     m.state.drand_rounds[40] = {"value": "00" * 32, "height": 1}
+    m.rebuild_waiting_rounds()  # the state was written directly
     room = m.params.g_max - len(m._deadline_roles(m._exec_height()))
     lowest = m._forceable_rounds(m._exec_height())
     assert lowest == [30, 50, 60][:room]
@@ -822,14 +826,16 @@ def test_a_named_round_left_out_by_a_proposer_is_forced(cfg):
 def test_forced_rounds_stay_within_the_room_g_max_leaves():
     from dgi.consensus import beacon_round_key
 
-    f_params = ConsensusParams(vote_extensions=True, g_max=2)
+    f_params = ConsensusParams(vote_extensions=True, g_max=2, max_beacon_rounds_per_block=2)
     tb = test_beacon()
     net = SimulatedNetwork("beacon-room", params=f_params, beacon=tb.chain, start_ms=T0)
     m = net.validators[0].app.machine
     m.state.beacon_wanted.update({11: 1, 12: 1, 13: 1})
+    m.rebuild_waiting_rounds()  # the state was written directly
     roles = m.roles_with_deadline(m.state.height + 1)
     assert set(roles) == {beacon_round_key(11), beacon_round_key(12)}  # the lowest two, in the room of 2
     m.state.drand_rounds[11] = {"value": "00" * 32, "height": 1}
+    m.rebuild_waiting_rounds()
     assert set(m.roles_with_deadline(m.state.height + 1)) == {beacon_round_key(12), beacon_round_key(13)}
 
 
@@ -860,6 +866,8 @@ def test_a_settlement_report_names_drand_rounds_and_the_assumption(cfg):
     assert report["identity_tests"] >= 1 and report["sum_epsilon_log2"] < -100
     assert report["beacon"] == {"source": "drand", "rounds": {f.tb.chain.chain_hash: [f.cr["beacon"]["round"]]},
                                 "identity_tests_with_candidates_over_1": 0, "draws_with_candidates_over_1": 0,
+                                "backlog": {"uses": 0, "waiting_rounds": 0, "oldest_waiting_round": None,
+                                            "oldest_waited_ms": None},
                                 "assumption": DRAND_ASSUMPTION}
 
 
@@ -881,3 +889,151 @@ def test_an_answer_built_to_pass_at_another_rounds_points_is_found_to_differ_at_
     f.relay(f.named("points"))
     outs = f.cr["outcomes"]
     assert outs and all(o["method"] == "exact" and o["result"]["outcome"] == "failed" for o in outs.values())
+
+
+# -- Amendment 2 (§11.6): the backlog -----------------------------------------------------------------
+
+def backlog_flow(cfg, cap=3, rounds=7):
+    """A drand network whose blocks record at most ``cap`` rounds, and ``rounds`` registrations made while
+    no round was relayed, 3 s apart: ``rounds`` distinct waiting rounds, all stood and confirmed."""
+    import dataclasses
+
+    f = DrandFlow(cfg, number_task(), register=False)
+    params = dataclasses.replace(f.m.params, max_beacon_rounds_per_block=cap)
+    f.reg.orderer.app.params = f.m.params = params
+    for i in range(rounds):
+        f.wid = expiring_workflow_id(f"wf-backlog-{i}", latest_register_by(f.reg))
+        f.reg.register_workflow(f.registration())
+        f.tick(3000)
+    f.tick(blocks=2)
+    assert len(f.m.waiting_rounds()) == rounds
+    return f
+
+
+def test_a_block_records_at_most_the_cap_and_refuses_the_rest_before_verifying(cfg, monkeypatch):
+    """Check 1: C + 1 valid, waiting rounds in one block: C are recorded, the last is refused, and its
+    signature is never verified."""
+    from dgi.registry import CODE_APPLIED, CODE_REJECTED, BlockContext, Context
+
+    f = backlog_flow(cfg, cap=3, rounds=4)
+    m, waiting = f.m, list(f.m.waiting_rounds())
+    verified = []
+    real = DrandChain.verify
+    monkeypatch.setattr(DrandChain, "verify", lambda self, r, s: verified.append(r) or real(self, r, s))
+    ctx = BlockContext(height=m.state.height + 1, network_id=f.net, block_hash="00" * 32, last_commit_round=0,
+                       time_ms=f.now + 1000)
+    m.begin_block(ctx)
+    results = [m.apply("beaconRound", build_round(f.net, r, f.tb.sign(r)), Context(ctx, i))
+               for i, r in enumerate(waiting)]
+    m.end_block()
+    assert [res.code for res in results] == [CODE_APPLIED] * 3 + [CODE_REJECTED]
+    assert "max_beacon_rounds_per_block" in results[3].log
+    assert waiting[3] not in verified and set(waiting[:3]) <= set(verified)
+    assert m.waiting_rounds() == waiting[3:]
+    m.check_indexes()
+    # A block's count starts again at zero; ``check`` counts a round as the first of the next block.
+    assert m.check("beaconRound", build_round(f.net, waiting[3], f.tb.sign(waiting[3]))).code == CODE_APPLIED
+
+
+def test_forcing_takes_at_most_the_cap_and_role_of_agrees(cfg):
+    """Check 2: with more than C rounds waiting, the lowest min(room, C) may be forced."""
+    from dgi.consensus import beacon_round_key
+
+    f = backlog_flow(cfg, cap=3, rounds=5)
+    m, waiting = f.m, f.m.waiting_rounds()
+    forced = m._forceable_rounds(m._exec_height())
+    assert forced == waiting[:3]
+    for r in waiting:
+        role = m.role_of("beaconRound", {"network_id": f.net, "source": DRAND, "round": r, "signature": "00"})
+        assert (role is not None) == (r in forced)
+        if role is not None:
+            assert role[0] == beacon_round_key(r)
+
+
+def test_the_waiting_list_follows_recording_release_and_a_restore(cfg):
+    """Check 3: the derived list equals the waiting, unrecorded rounds after rounds are recorded and
+    released, and is rebuilt for a restored state; ``check_indexes`` checks it."""
+    import copy
+
+    from dgi.registry import StateMachine
+
+    f = backlog_flow(cfg, cap=3, rounds=4)
+    m = f.m
+    waiting = list(m.waiting_rounds())
+    f.relay(waiting[1])
+    assert m.waiting_rounds() == [waiting[0], *waiting[2:]]
+    m.check_indexes()
+    m.release_use("draw", f.wid)  # the last registration's use: its round was the highest
+    assert m.waiting_rounds() == [waiting[0], waiting[2]]
+    m.check_indexes()
+    other = StateMachine(f.net, m.params, beacon=m.beacon)
+    other.restore(copy.deepcopy(m.state))
+    assert other.waiting_rounds() == m.waiting_rounds()
+    m._waiting.append(10**9)  # a list out of step with the state is caught
+    with pytest.raises(RuntimeError, match="waiting rounds"):
+        m.check_beacon()
+
+
+def test_a_backlog_clears_at_the_cap_per_block_with_the_lowest_rounds_first(cfg):
+    """Checks 4 and 5: drand was unreachable while seven rounds were named. Once it is back, the relay
+    fetches at most 2C a pass, the proposer adds at most C, lowest first, and the backlog clears in
+    ceil(7 / C) blocks."""
+    f = backlog_flow(cfg, cap=3, rounds=7)
+    waiting = list(f.m.waiting_rounds())
+    asked = []
+
+    def source(r):
+        asked.append(r)
+        return f.tb.sign(r)
+
+    app = f.reg.orderer.app
+    app.beacon_relay = relay = RoundRelay(f.tb.chain, source, clock_ms=lambda: f.now, max_fetch=6, max_held=6)
+    f.now = f.tb.chain.due_ms(waiting[-1]) + 1000  # drand is back: every round is due
+    assert relay.refresh(relayable_rounds(f.m.state)) == 6 and asked == waiting[:6]
+    # The proposer adds C of the six it holds, lowest first; a seventh from the mempool is left out.
+    extra = encode_operation(f.net, "beaconRound", build_round(f.net, waiting[6], f.tb.sign(waiting[6])))
+    proposal = app.prepare_proposal([extra], f.m.state.height + 1)
+    assert proposal == relay.operations(f.net, f.m.state)[:3] and extra not in proposal
+    recorded_by_block = []
+    for _ in range(3):
+        before = set(f.m.state.drand_rounds)
+        f.tick()
+        recorded_by_block.append(sorted(set(f.m.state.drand_rounds) - before))
+        relay.refresh(relayable_rounds(f.m.state))
+    assert recorded_by_block == [waiting[0:3], waiting[3:6], waiting[6:7]]
+    assert f.m.waiting_rounds() == []
+
+
+def test_a_relay_pass_stops_at_its_time_budget():
+    tb = TestBeacon(b"budget", genesis_time=int(time.time()) - 3600)
+
+    def slow(r):
+        time.sleep(0.05)
+
+    relay = RoundRelay(tb.chain, slow)
+    assert relay.refresh(list(range(1, 101)), budget_s=0.12) <= 4
+
+
+def test_the_backlog_figures_and_the_local_warning(cfg, caplog):
+    """Check 6, and §11.4 item 7: the figures match the state, in the settlement report too; the node
+    warns once above its threshold and once when back within it."""
+    import logging
+
+    from dgi.beacon import backlog_figures
+    from dgi.registry import settlement_report
+
+    f = backlog_flow(cfg, cap=3, rounds=4)
+    m, waiting = f.m, f.m.waiting_rounds()
+    figures = backlog_figures(m)
+    assert figures == {"uses": 4, "waiting_rounds": 4, "oldest_waiting_round": waiting[0],
+                       "oldest_waited_ms": max(m.last_block_time_ms - f.tb.chain.due_ms(waiting[0]), 0)}
+    assert settlement_report(f.reg)["beacon"]["backlog"] == figures
+    app = f.reg.orderer.app
+    app.backlog_warn = 2
+    with caplog.at_level(logging.WARNING, logger="dgi.beacon"):
+        f.tick()
+        f.tick()
+        for r in list(m.waiting_rounds()):
+            f.relay(r)
+    warnings = [r.getMessage() for r in caplog.records if r.name == "dgi.beacon"]
+    assert len(warnings) == 2 and "above" in warnings[0] and "back within" in warnings[1]
