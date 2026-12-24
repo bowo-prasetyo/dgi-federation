@@ -1037,3 +1037,89 @@ def test_the_backlog_figures_and_the_local_warning(cfg, caplog):
             f.relay(r)
     warnings = [r.getMessage() for r in caplog.records if r.name == "dgi.beacon"]
     assert len(warnings) == 2 and "above" in warnings[0] and "back within" in warnings[1]
+
+
+# -- Amendment 2, fixes (§11.10): the cap counts signature checks -------------------------------------
+
+def _open_block(m, f, height_offset=1):
+    from dgi.registry import BlockContext
+
+    ctx = BlockContext(height=m.state.height + height_offset, network_id=f.net, block_hash="00" * 32,
+                       last_commit_round=0, time_ms=f.now + 1000)
+    m.begin_block(ctx)
+    return ctx
+
+
+def test_bad_signatures_count_against_the_cap(cfg, monkeypatch):
+    """§11.10 check 1: C bad signatures for one waiting round, then its valid signature, in one block:
+    exactly C signature checks, and the valid round is refused at the cap, unverified. Each bad
+    signature is a real G1 point (another round's signature), so each costs a full check."""
+    from dgi.registry import CODE_REJECTED, Context
+
+    f = backlog_flow(cfg, cap=3, rounds=1)
+    m, [r] = f.m, f.m.waiting_rounds()
+    checked = []
+    real = DrandChain.verify
+    monkeypatch.setattr(DrandChain, "verify", lambda self, rr, s: checked.append(rr) or real(self, rr, s))
+    ctx = _open_block(m, f)
+    ops = [build_round(f.net, r, f.tb.sign(r + 1000 + i)) for i in range(3)] + [build_round(f.net, r, f.tb.sign(r))]
+    results = [m.apply("beaconRound", op, Context(ctx, i)) for i, op in enumerate(ops)]
+    m.end_block()
+    assert [res.code for res in results] == [CODE_REJECTED] * 4
+    assert "does not verify" in results[0].log and "max_beacon_rounds_per_block" in results[3].log
+    assert len(checked) == 3 and r not in m.state.drand_rounds
+    m.check_indexes()
+    ctx = _open_block(m, f)  # the next block's count starts at zero
+    assert m.apply("beaconRound", ops[3], Context(ctx, 0)).code == 0
+    m.end_block()
+    assert r in m.state.drand_rounds
+
+
+def test_valid_rounds_first_still_record_when_junk_follows(cfg):
+    """§11.10 check 2: rounds placed first, as forced rounds are, count first, so junk after them in
+    the block cannot keep them out; the junk is refused, unverified once the cap is reached."""
+    from dgi.registry import CODE_APPLIED, CODE_REJECTED, Context
+
+    f = backlog_flow(cfg, cap=3, rounds=3)
+    m, waiting = f.m, list(f.m.waiting_rounds())
+    ctx = _open_block(m, f)
+    ops = [build_round(f.net, r, f.tb.sign(r)) for r in waiting[:2]]
+    ops += [build_round(f.net, waiting[2], f.tb.sign(10**6 + i)) for i in range(5)]
+    results = [m.apply("beaconRound", op, Context(ctx, i)) for i, op in enumerate(ops)]
+    m.end_block()
+    assert [res.code for res in results[:2]] == [CODE_APPLIED] * 2
+    assert all(res.code == CODE_REJECTED for res in results[2:])
+    assert "does not verify" in results[2].log
+    assert all("max_beacon_rounds_per_block" in res.log for res in results[3:])
+    assert set(waiting[:2]) <= set(m.state.drand_rounds)
+
+
+def test_a_reused_mempool_validation_counts_the_same(cfg, monkeypatch):
+    """§11.10 check 3: one validator kept the first round's validation from its mempool, another did
+    not. Both count the same operations against the cap, so they agree on every result."""
+    import copy
+
+    from dgi.registry import Context, StateMachine
+
+    f = backlog_flow(cfg, cap=2, rounds=2)
+    m = f.m
+    r1, r2 = m.waiting_rounds()
+    other = StateMachine(f.net, m.params, beacon=m.beacon)
+    other.restore(copy.deepcopy(m.state))
+    ops = [build_round(f.net, r1, f.tb.sign(r1)), build_round(f.net, r2, f.tb.sign(10**6)),
+           build_round(f.net, r2, f.tb.sign(r2))]
+    assert m.check("beaconRound", ops[0]).code == 0  # this validator keeps the first validation
+    checked = []
+    real = DrandChain.verify
+    monkeypatch.setattr(DrandChain, "verify", lambda self, rr, s: checked.append(rr) or real(self, rr, s))
+    codes = {}
+    for name, machine in (("kept", m), ("fresh", other)):
+        checked.clear()
+        ctx = _open_block(machine, f)
+        codes[name] = [machine.apply("beaconRound", op, Context(ctx, i)).code for i, op in enumerate(ops)]
+        machine.end_block()
+        codes[name + "_checks"] = len(checked)
+    assert codes["kept"] == codes["fresh"] == [0, codes["kept"][1], codes["kept"][2]]
+    assert codes["kept"][1] != 0 and codes["kept"][2] != 0  # the bad one fails; the valid one meets the cap
+    assert codes["kept_checks"] == 1 and codes["fresh_checks"] == 2  # the kept validation is not checked again
+    assert m.state.drand_rounds.keys() == other.state.drand_rounds.keys()

@@ -545,11 +545,8 @@ class BeaconRules:
                                 "(ADR 0009 §3 item 5)")
         if round_ in self.state.drand_rounds:
             raise RegistryError(f"round {round_} is already recorded")
-        cap = self.params.max_beacon_rounds_per_block  # type: ignore[attr-defined]
-        if self._block is not None and self._block_rounds >= cap:  # type: ignore[attr-defined]
-            # Before the signature is verified, so a block spends at most ``cap`` verifications on rounds.
-            raise RegistryError(f"this block has recorded {cap} beacon rounds, the most a block may record "
-                                "(max_beacon_rounds_per_block, ADR 0009 §11.4 item 1)")
+        # The cap on signature checks per block is applied before this, by ``round_check_allowed``
+        # (ADR 0009 §11.10 item 1).
         assert self.beacon is not None
         if not self.beacon.verify(round_, payload["signature"]):
             raise RegistryError(f"round {round_}'s signature does not verify against the genesis's drand key")
@@ -560,9 +557,28 @@ class BeaconRules:
             self.state.drand_rounds[round_] = {"value": value(payload["signature"]),
                                                "height": self._exec_height()}  # type: ignore[attr-defined]
             self.state.beacon_relayable.pop(round_, None)
-            if self._block is not None:  # type: ignore[attr-defined]
-                self._block_rounds += 1  # type: ignore[attr-defined]
         return commit
+
+    def round_check_allowed(self, payload: Any) -> str | None:
+        """In an open block, before a ``beaconRound`` is validated: None if it may go on, else why it is
+        refused (ADR 0009 §11.10 item 1). A round that passes the cheap checks, and so would have its
+        signature verified, counts against the block's cap whether or not the signature then verifies;
+        once the cap is reached, such a round is refused unverified. Called by ``apply`` before it
+        decides whether to reuse a validation ``check`` kept, so every validator counts the same
+        operations whatever its mempool saw."""
+        if (self.beacon is None or not isinstance(payload, dict) or payload.get("network_id") != self.network_id
+                or payload.get("source") != DRAND):
+            return None  # refused by validation, cheaply
+        round_ = payload.get("round")
+        if not isinstance(round_, int) or isinstance(round_, bool) or round_ not in self.state.beacon_wanted \
+                or round_ in self.state.drand_rounds:
+            return None  # refused by validation, cheaply
+        cap = self.params.max_beacon_rounds_per_block  # type: ignore[attr-defined]
+        if self._block_rounds >= cap:  # type: ignore[attr-defined]
+            return (f"this block has checked {cap} beacon round signatures, the most a block may check "
+                    "(max_beacon_rounds_per_block, ADR 0009 §11.10 item 1)")
+        self._block_rounds += 1  # type: ignore[attr-defined]
+        return None
 
     def check_beacon(self) -> None:
         """For ``check_indexes``: the wanted rounds count the uses' current namings, the unchecked

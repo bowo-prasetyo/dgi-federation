@@ -840,7 +840,8 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         self._block_power_changed: dict[str, int] = {}
         self._init_validators(validators)
         self._block_start_total = self._latest_total()
-        # Beacon rounds recorded by the open block, for the cap (ADR 0009 §11.4 item 1). Not state.
+        # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
+        # §11.10 item 1). Not state.
         self._block_rounds = 0
         # The waiting rounds (wanted, not yet recorded), sorted, and the state they were built from
         # (ADR 0009 §11.4 item 3). Derived: rebuilt whenever ``self.state`` is replaced.
@@ -1348,6 +1349,10 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         # applied in an earlier block is refused by the one-time key it used up (Amendment 13).
         if used in self._block_ids:
             return Result(CODE_DUPLICATE, DUPLICATE_MESSAGE)
+        if operation == "beaconRound":  # the cap counts signature checks, valid or not (ADR 0009 §11.10)
+            refused = self.round_check_allowed(payload)
+            if refused is not None:
+                return Result(CODE_REJECTED, refused)
         checked = self._checked.pop(op_id, None)
         if checked is not None and checked[0] == (self.state.height, self.state.head_hash):
             # check() validated it against this very state: nothing was applied since, in this
