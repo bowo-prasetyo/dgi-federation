@@ -469,10 +469,12 @@ class NodeRules:
         return commit
 
     def _validate_activate(self, payload: dict[str, Any]):
-        body = payload.get("body", {})
+        body = payload.get("body")
+        if not isinstance(body, dict) or not isinstance(body.get("node_id"), str):
+            raise RegistryError("an activation carries a body naming its node")
         if body.get("network_id") != self.network_id:
             raise RegistryError("activation for a different network")
-        rec = self.node(body.get("node_id", ""))
+        rec = self.node(body["node_id"])
         if rec.status != "Registered":
             raise RegistryError(f"cannot activate node in state {rec.status}")
         operator_key = self.state.operators[rec.operator_id]

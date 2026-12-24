@@ -54,7 +54,10 @@ def decode_public_key(text: str) -> Ed25519PublicKey:
 
 
 def verify(public_key: str, network_id: str, purpose: str, body: Any, signature: str) -> bool:
-    """Return True if ``signature`` is a valid signature over ``body`` in the given domain."""
+    """Return True if ``signature`` is a valid signature over ``body`` in the given domain. A key or
+    signature that is not text is no valid signature (ADR 0007 §37 item 2)."""
+    if not isinstance(public_key, str) or not isinstance(signature, str):
+        return False
     try:
         decode_public_key(public_key).verify(_unb64(signature), signing_message(network_id, purpose, body))
         return True

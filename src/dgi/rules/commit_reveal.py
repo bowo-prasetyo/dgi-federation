@@ -66,7 +66,7 @@ class CommitRevealRules:
             raise RegistryError(f"requester {rid} is already registered by operator {self.state.requester_operators[rid]}")
         if self.state.requesters.get(rid, rkey) != rkey:
             raise RegistryError(f"requester {rid} is bound to a different key")
-        if op not in self.state.operators:
+        if not isinstance(op, str) or op not in self.state.operators:
             raise RegistryError(f"operator {op} is not registered")
         if not verify(self.state.operators[op], self.network_id, "registerRequester", body,
                       payload["operator_signature"]):
@@ -257,7 +257,7 @@ class CommitRevealRules:
             raise RegistryError(f"the bounded comparison settled every check of workflow {wf.workflow_id}")
         if cr["outcomes_settled_at"] is not None:
             raise RegistryError(f"the outcomes of workflow {wf.workflow_id} are already settled")
-        checker = self.state.checkers.get(body["checker_id"])
+        checker = self.state.checkers.get(body["checker_id"]) if isinstance(body["checker_id"], str) else None
         if checker is None:
             raise RegistryError(f"checker {body['checker_id']} is not registered (Amendment 8)")
         if not verify(checker["public_key"], self.network_id, "attestChecks", body, payload["signature"]):
