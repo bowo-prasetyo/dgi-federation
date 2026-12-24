@@ -20,9 +20,15 @@ from typing import Any, Callable
 from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_artifact
 from .canonical import canonical_bytes
 from .keys import KeyPair
+from .local_registry import LocalRegistry
 from .provenance import NodeSpec
 from .providers import ModelProvider, ProviderError
-from .registry import FINALITY_STATUS, LocalRegistry, RegistryError, build_withdrawal_request, checkpoint_signing_body
+from .registry import (
+    FINALITY_STATUS,
+    RegistryError,
+    build_withdrawal_request,
+    checkpoint_signing_body,
+)
 from .tasks import Task
 from .transport import LocalBus
 

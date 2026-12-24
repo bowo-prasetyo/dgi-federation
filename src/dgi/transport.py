@@ -13,7 +13,7 @@ import secrets
 from typing import Any, Callable
 
 from .keys import KeyPair, verify
-from .registry import LocalRegistry
+from .local_registry import LocalRegistry
 
 MESSAGE_PURPOSE = "message"
 

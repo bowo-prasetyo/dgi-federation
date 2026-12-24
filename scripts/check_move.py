@@ -3,8 +3,9 @@
 Compares the given files at a base revision with the same files now, as syntax trees (``ast.dump``,
 without line numbers). The units compared are the top-level statements and, inside each class, its
 methods: a method may move from one class to another. Imports and module docstrings are left out,
-since a move changes them (as are ``if TYPE_CHECKING:`` blocks of imports). Every unit before must appear exactly as it was in one of the files now,
-and the files now may contain no other unit. Comments and formatting are not compared; a moved
+since a move changes them (as are ``if TYPE_CHECKING:`` blocks of imports). Every unit before must
+appear exactly as it was in one of the files now, and the files now may contain no other unit, except
+those named with ``--allow-new``, which are listed for review. Comments and formatting are not compared; a moved
 function's code, docstring, decorators and defaults are.
 
 What is left of a class without its methods (its name, bases, docstring and class attributes) is
@@ -95,11 +96,18 @@ def statements(source: str, package: str = "") -> tuple[Counter, Counter]:
     return units, shells
 
 
+def _name(label: str) -> str:
+    """The name a unit's label starts with: a function's or class's, or an assignment's target."""
+    return label.removeprefix("class ").split(" = ")[0].split(".")[-1]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", required=True, help="the revision before the move, such as origin/main")
     parser.add_argument("--allow-class-changes", action="store_true",
                         help="pass even if a class's name, bases, docstring or class attributes changed")
+    parser.add_argument("--allow-new", action="append", default=[], metavar="NAME",
+                        help="pass even though a unit of this name is new (listed for review); may be repeated")
     parser.add_argument("files", nargs="+", help="every file code moved from or to")
     args = parser.parse_args(argv)
     before, after, shells_before, shells_after = Counter(), Counter(), Counter(), Counter()
@@ -112,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
         after += units
         shells_after += shells
     lost, added = before - after, after - before
+    new = Counter({d: n for d, n in added.items() if _name(LABELS[d]) in args.allow_new})
+    added -= new
+    for dump in new:
+        print(f"for review, new as allowed:  {LABELS[dump]}")
     for dump in lost:
         print(f"changed or removed: {LABELS[dump]}")
     for dump in added:
