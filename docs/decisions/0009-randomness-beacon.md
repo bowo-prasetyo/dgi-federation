@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; not yet built. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -413,3 +413,95 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 | 5: nothing else changes | the whole suite; the mock comparison against `main` | item 7 |
 
 7. **The suite:** 1,334 tests (7 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (56095cd): the experiment is identical; the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
+
+## 11. Amendment 2: the beacon backlog as a measured trade-off
+
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. Not yet built.
+- **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
+
+### 11.1 What was found
+
+The owner's review after §9 items 33 to 41. A cap on waiting uses, which would refuse new registrations above a limit, was considered and declined (§9 item 34). The backlog of waiting rounds and uses is therefore unbounded by design, and should be a stated, measured trade-off rather than an open risk. The owner asked that two properties be kept apart:
+
+- **Protocol safety.** Validators agree, deterministically, on which rounds may be recorded and which are forced.
+- **Operational safety.** A node can carry a large backlog without exhausting its memory, its CPU, or the capacity of a block.
+
+The first does not need every node to do all of the backlog's work at once.
+
+### 11.2 What a backlog costs, measured
+
+A backlog builds while drand is unreachable: uses keep being named, and no round can be recorded. Its size has two parts:
+
+- **Waiting rounds** (W). At most one distinct round is named per block, and a naming takes the first round due at or after the block's time plus 15 s, so W grows by at most one per drand period: about **28,800 for a day's outage**.
+- **Waiting uses** (U). Up to two per workflow, one for each registration or reveal during the outage, so U grows with the registration rate times the outage's length.
+
+`spikes/beacon_backlog/measure.py` measures each step on the code as it stands (2026-12-24, on `main` at b955144), with the test beacon. Times are medians on one machine; their growth matters, not their exact values.
+
+| Step | Cost | At W = 10³ | At W = 10⁴ | At W = 10⁵ |
+|---|---|---|---|---|
+| Verifying one round's signature | 3.1 ms, whatever W | | | |
+| Recording one round (the state machine's work, verification included) | 3.3 ms, whatever W | | | |
+| `role_of` for one `beaconRound` (its rank among waiting rounds) | grows with W | 0.08 ms | 0.77 ms | 8.1 ms |
+| `role_of` for G_max = 1,000 such operations | grows with W | 81 ms | 771 ms | 8.1 s |
+| `_forceable_rounds` | grows with W | 0.3 ms | 1.1 ms | 8.9 ms |
+| `relayable_rounds` | grows with W | 0.01 ms | 0.13 ms | 1.9 ms |
+
+And, whatever W:
+
+- **A `beaconRound` operation** is 335 bytes, so a block of 21 MiB holds about 65,700. **Recording a full block of them costs about 200 s of verification on every validator.** Nothing but the block size limits how many a block records: a proposer adds every round its relay holds, before ordinary operations (`Application.prepare_proposal`).
+- **Forcing** may oblige up to G_max = 1,000 rounds in a block, about 3 s of verification, against a 1 s block interval.
+- **The relay** fetches every due round it does not hold, in order, in one pass: 100 rounds at 10 ms each took 1.0 s. After a day's outage, a pass would make about 28,800 fetches, each with a timeout of up to 5 s at each of three relays.
+- **A waiting use** takes about 520 bytes in memory (174 bytes as JSON). So the state grows by about **45 MB per day of outage for each use named per second** (a registration names one use, and a reveal another).
+
+The block-processing cost is the serious one. When drand comes back after a long outage, the first blocks can carry enough rounds to take minutes each to execute, far past CometBFT's timeouts. Validators still agree on the result, since every node verifies the same rounds, but the network stalls exactly when it should recover. The other costs grow slowly, or are paid by one node's background thread.
+
+### 11.3 The split
+
+- **Protocol (the same on every node):** which rounds may be recorded (unchanged: a waiting, named round with a valid signature), how many a block may record, and which are forced.
+- **Operational (each node's own):** how many rounds a node fetches, holds and proposes, and when it does so. These may differ between nodes without changing anything they agree on, since a round is recorded only through a block, and every node checks it the same way.
+
+### 11.4 Decision
+
+*Protocol.*
+
+1. **A cap on rounds recorded per block.** A new consensus parameter, `max_beacon_rounds_per_block` (C, default **64**), with 1 ≤ C ≤ G_max, checked by `check_params`. In a block, a `beaconRound` that would be recorded after C others in the same block is **refused before its signature is verified**, as an unnamed or already recorded round is now. The count is kept by the state machine for the block it is executing, not in state. A block then spends at most C verifications on rounds: at the default, about 0.2 s. A refused round costs a decode and a few lookups.
+2. **Forcing within the cap.** The rounds that may be forced are the lowest **min(room, C)** waiting rounds, where room is what G_max leaves after the roles with deadlines (§9 item 34). Forced operations come first in a block, so forced rounds always fit under the cap. Before, up to G_max = 1,000 rounds could be forced.
+3. **A derived, sorted index of waiting rounds.** The state machine keeps the waiting, unrecorded rounds in a sorted list, updated as rounds are wanted, recorded and released. It is derived: it is not in state or the app hash, and it is rebuilt when state is loaded, restored from a snapshot or replaced. `role_of` ranks a round in it by bisection, and `_forceable_rounds` reads its first min(room, C) entries. `check_indexes` checks it. This removes the cost that grows with W from every block; what each node agrees on is unchanged.
+
+*Operational.*
+
+4. **Proposals.** A proposer adds at most C held rounds, lowest first, counting the forced ones, so an honest proposer never has a round refused by item 1.
+5. **The relay.** `RoundRelay` fetches, in each pass, only the lowest due rounds it does not hold, at most 2C of them, and stops a pass once its time budget (five times its interval) is spent. It holds only rounds the state still waits on, at most 2C. Both limits are the node's own settings, with these defaults. A validator's relay thread then makes at most 2C fetches per pass, whatever the backlog.
+
+*Measured.*
+
+6. **Backlog figures.** The ABCI `/beacon` query and the settlement report's beacon part give, from state: the number of waiting uses, the number of waiting rounds, the oldest waiting round, and how long it has been due at the last block's time. Each is read without walking the backlog (the uses are counted by the collection's size, and the oldest round is the index's first entry).
+7. **A local warning.** A node logs a warning when the waiting rounds pass a threshold it sets for itself (`DGI_BEACON_BACKLOG_WARN`, default 3,600, about three hours of outage), and again when they fall back below it. It is not part of consensus.
+8. **The measurement, again, after the build.** `spikes/beacon_backlog/measure.py` gains the cap and the index, and the build record gives its numbers beside §11.2's. Timing is measured and recorded, not asserted in CI.
+
+### 11.5 What stays unbounded, and why that is accepted
+
+**The beacon state.** Every waiting use is consensus state, so every node holds all of it: the split cannot shed it. It grows by about 520 bytes per use, so by about 45 MB per day of outage for each use named per second. Only an admission bound, which the owner declined, or moving state to disk, would bound it. At the rates this system expects it stays small, and the figures of item 6 show it growing well before it matters. **The time to recover** grows with the backlog too, but linearly and slowly: a block records C rounds while at most one new round is named per drand period, so a backlog of W rounds clears in about W / (C − 1/3) blocks. A day's outage clears in about 450 blocks, under 8 minutes at the defaults.
+
+### 11.6 Checks, fixed before the build
+
+1. **The cap.** A block with C + 1 valid, waiting rounds records C and refuses the last, without verifying it (the test counts verifications). A block's count starts at zero; `check_tx` counts a round as the first of the next block.
+2. **Forcing.** With more than C rounds waiting, exactly the lowest min(room, C) may be forced, and `role_of` agrees with `_forceable_rounds` for every round.
+3. **The index.** It equals the waiting, unrecorded rounds, in order, after rounds are named, recorded and released, after a restart, and after a snapshot is restored. `check_indexes` fails if it does not.
+4. **Proposals and the relay.** A proposer with more than C held rounds adds C, lowest first. The relay makes at most 2C fetches in a pass, and stops a pass at its time budget.
+5. **Recovery.** On the in-process orderer, with a test clock: drand stops, uses keep being named, drand resumes; every block records at most C rounds, and the backlog clears in the number of blocks §11.5 gives.
+6. **The figures.** The `/beacon` query and the report give the four figures, and they match the state.
+7. **The parameter.** `check_params` refuses C < 1 and C > G_max. Stand-in networks, which name no drand chain, are unaffected: the experiment in the mock comparison is unchanged, and the whole suite passes.
+
+### 11.7 For the owner to decide
+
+1. **What happens to a round past the cap.**
+   - **(a) It is refused (recommended; chosen by the owner).** The block is valid, and the extra round is refused before verification, as an unnamed round is. This matches how ADR 0007 treats an operation that cannot apply: the operation fails, not the block. Its cost to a validator is a decode and a few lookups per extra round.
+   - **(b) The proposal is rejected.** `process_proposal` rejects a block with more than C `beaconRound` operations, so the round fails and the next proposer proposes. It also saves the extra bytes, but it makes a block's validity depend on an operation count for the first time, and an honest proposer's slip costs a round of consensus.
+2. **C's default.** 64 keeps a block's verification near 0.2 s at a 1 s block interval and clears a day's backlog in under 8 minutes. A smaller C protects slower validators further and recovers more slowly; a larger one does the reverse. As a guide, C times a round's verification on the slowest validator should stay well under a quarter of the block interval.
+
+### 11.8 What it does not settle
+
+- **The state's size** (§11.5): it is bounded only by the rate of registrations and the outage's length.
+- **Ordinary operations during recovery** share each block with up to C rounds; at 335 bytes each, 64 rounds take about 21 KB of a 21 MiB block.
+- **drand's availability** itself: the amendment changes what an outage costs, not whether one happens.
