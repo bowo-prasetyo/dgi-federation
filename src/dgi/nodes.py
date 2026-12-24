@@ -20,10 +20,15 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from . import schemas
+from .canonical import hash_value
 from .keys import KeyPair, decode_public_key, verify
+from .provenance import provenance_differences
+from .rules import RegistryError
+from .state import NodeRecord
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .registry import NodeRecord, RegistryState, WorkflowState
+    from .registry import RegistryState, WorkflowState
 
 # Who imposed a suspension (§36.3 item 4).
 BY_OPERATOR, BY_VALIDATORS = "operator", "validators"
@@ -406,3 +411,119 @@ class NodeRules:
             "revokeCapability": self._validate_revoke,
             "exitNode": self._validate_exit_node,
         }
+
+    def _validate_register(self, payload: dict[str, Any]):
+        try:
+            schemas.validate("node_registration", payload)
+        except schemas.SchemaError as e:
+            raise RegistryError(str(e)) from e
+        body = payload["body"]
+        if body["network_id"] != self.network_id:
+            raise RegistryError("registration for a different network")
+        node_id, operator_id = body["node_id"], body["operator_id"]
+        if node_id in self.state.nodes:
+            raise RegistryError(f"node {node_id} already registered")
+        if node_id in self.state.requesters:
+            raise RegistryError(f"{node_id} is already a requester id")
+        known_operator_key = self.state.operators.get(operator_id)
+        if known_operator_key is not None and known_operator_key != body["operator_public_key"]:
+            raise RegistryError(f"operator {operator_id} is bound to a different key")
+        if operator_id in self.checker_operators:
+            raise RegistryError(f"operator {operator_id} is a checker operator of the genesis: it runs no nodes "
+                                "(Amendment 10 item 4)")
+        if not verify(body["operator_public_key"], self.network_id, "registerNode", body, payload["operator_signature"]):
+            raise RegistryError("invalid operator signature")
+        if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
+            raise RegistryError("invalid node proof of possession")
+        self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
+        self.not_a_node_key(body["operator_public_key"])
+        if body["node_public_key"] in self.state.node_keys:
+            raise RegistryError("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
+        if hash_value(body["model"]) != body["model_provenance_id"]:
+            raise RegistryError("model_provenance_id does not match model record")
+        if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
+            raise RegistryError("runtime_provenance_id does not match runtime record")
+
+        def commit() -> None:
+            self.state.operators.setdefault(operator_id, body["operator_public_key"])
+            self.state.nodes[node_id] = NodeRecord(
+                node_id=node_id,
+                operator_id=operator_id,
+                public_key=body["node_public_key"],
+                status="Registered",
+                model=body["model"],
+                model_provenance_id=body["model_provenance_id"],
+                runtime=body["runtime"],
+                runtime_provenance_id=body["runtime_provenance_id"],
+                infrastructure=list(body["infrastructure"]),
+                capabilities=list(body["capabilities"]) if "capabilities" in body else None,
+                provenance_history=[{"version": 1, "height": self._exec_height(),
+                                     "model_provenance_id": body["model_provenance_id"],
+                                     "runtime_provenance_id": body["runtime_provenance_id"],
+                                     "changed_fields": []}],
+                key_history=[[self._exec_height(), body["node_public_key"]]],
+            )
+            self.state.node_keys[body["node_public_key"]] = node_id
+            self.state.authorization_epoch += 1
+
+        return commit
+
+    def _validate_activate(self, payload: dict[str, Any]):
+        body = payload.get("body", {})
+        if body.get("network_id") != self.network_id:
+            raise RegistryError("activation for a different network")
+        rec = self.node(body.get("node_id", ""))
+        if rec.status != "Registered":
+            raise RegistryError(f"cannot activate node in state {rec.status}")
+        operator_key = self.state.operators[rec.operator_id]
+        if not verify(operator_key, self.network_id, "activateNode", body, payload.get("operator_signature", "")):
+            raise RegistryError("invalid operator signature on activation")
+
+        def commit() -> None:
+            rec.status = "Active"
+            self.state.authorization_epoch += 1
+
+        return commit
+
+    def _validate_provenance_update(self, payload: dict[str, Any]):
+        try:
+            schemas.validate("provenance_update", payload)
+        except schemas.SchemaError as e:
+            raise RegistryError(str(e)) from e
+        body = payload["body"]
+        if body["network_id"] != self.network_id:
+            raise RegistryError("provenance update for a different network")
+        rec = self.node(body["node_id"])
+        if not verify(self.state.operators[rec.operator_id], self.network_id, "updateProvenance", body,
+                      payload["operator_signature"]):
+            raise RegistryError("invalid operator signature on provenance update")
+        if (body["previous_model_provenance_id"], body["previous_runtime_provenance_id"]) != \
+                (rec.model_provenance_id, rec.runtime_provenance_id):
+            raise RegistryError("provenance update does not start from the node's current provenance")
+        if body["provenance_version"] != rec.provenance_version + 1:
+            raise RegistryError(f"provenance_version must be {rec.provenance_version + 1}")
+        if hash_value(body["model"]) != body["model_provenance_id"]:
+            raise RegistryError("model_provenance_id does not match model record")
+        if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
+            raise RegistryError("runtime_provenance_id does not match runtime record")
+        if (body["model_provenance_id"], body["runtime_provenance_id"]) == \
+                (rec.model_provenance_id, rec.runtime_provenance_id):
+            raise RegistryError("provenance update changes nothing")
+        expected = provenance_differences(rec.model, body["model"], "model") + \
+            provenance_differences(rec.runtime, body["runtime"], "runtime")
+        if sorted(body["changed_fields"]) != sorted(expected):
+            raise RegistryError("changed_fields does not match the actual differences")
+
+        def commit() -> None:
+            rec.model, rec.model_provenance_id = body["model"], body["model_provenance_id"]
+            rec.runtime, rec.runtime_provenance_id = body["runtime"], body["runtime_provenance_id"]
+            rec.provenance_version = body["provenance_version"]
+            rec.provenance_history.append({"version": rec.provenance_version, "height": self._exec_height(),
+                                           "model_provenance_id": rec.model_provenance_id,
+                                           "runtime_provenance_id": rec.runtime_provenance_id,
+                                           "changed_fields": list(body["changed_fields"])})
+            # Capabilities may depend on the changed properties (spec §5.7): bump the epoch so
+            # authorizations taken before the change are distinguishable from those after it.
+            self.state.authorization_epoch += 1
+
+        return commit

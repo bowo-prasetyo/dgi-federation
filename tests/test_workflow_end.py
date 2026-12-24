@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dgi import registry, selection
+from dgi import registry, rules, selection
 from dgi.config import build_federation, load_config
 from dgi.consensus import ConsensusParams, Genesis
 from dgi.orderer import Application, Block, BlockStore, encode_operation
@@ -24,6 +24,7 @@ from dgi.registry import (
     build_missed_deadline,
     build_withdrawal_request,
 )
+from dgi.rules import roles
 from dgi.tasks import load_tasks
 from dgi.workflow import build_synthesis, compute_synthesis, input_contents
 
@@ -146,7 +147,8 @@ TTL = 20
 @pytest.fixture
 def short_lived(monkeypatch):
     """Two workflows with their roles open, on a federation whose grants expire after 20 heights."""
-    monkeypatch.setattr(registry, "GRANT_TTL", TTL)
+    for module in (registry, rules, roles):  # every module that reads it (it moved, ADR 0007 §3)
+        monkeypatch.setattr(module, "GRANT_TTL", TTL)
     cfg = load_config(ROOT / "configs" / "pool-mock.toml")
     cfg = replace(cfg, selection=replace(cfg.selection, mode="paired_contributors", deadline=8))
     tasks = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:2]

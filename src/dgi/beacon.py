@@ -24,6 +24,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from . import selection
+from .operations import beacon_value
+from .rules import RegistryError
+
 if TYPE_CHECKING:  # pragma: no cover
     from .registry import RegistryState
 
@@ -660,3 +664,26 @@ class BeaconRules:
             raise RuntimeError("an unchecked beacon use does not exist")
         if set(self.state.drand_rounds) - set(want):
             raise RuntimeError("a recorded drand round is wanted by no use")
+
+    def _validate_beacon(self, payload: dict[str, Any]):
+        if self.beacon is not None:  # a drand network takes drand rounds only (ADR 0009 §3 item 9)
+            return self._validate_drand_round(payload)
+        if isinstance(payload, dict) and payload.get("source") == DRAND:
+            raise RegistryError("this network names the stand-in beacon: it refuses drand rounds (ADR 0009 §3 item 9)")
+        round_ = self.state.beacon_next
+        seed = payload.get("beacon_seed")
+        if not isinstance(seed, str) or not seed:
+            raise RegistryError("beacon round needs a beacon_seed")
+        if self.state.beacon_seed is not None and seed != self.state.beacon_seed:
+            raise RegistryError("beacon_seed differs from the one this ledger's beacon started with")
+        expected = {"beacon_seed": seed, "network_id": self.network_id, "round": round_,
+                    "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, seed, round_)}
+        if payload != expected:
+            raise RegistryError("beacon round does not match the stand-in beacon rule")
+
+        def commit() -> None:
+            self.state.beacon_seed = seed
+            self.state.beacons[round_] = {"round": round_, "height": self._exec_height(), "value": expected["value"]}
+            self.state.beacon_next = round_ + 1
+
+        return commit
