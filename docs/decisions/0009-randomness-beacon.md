@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) is Proposed. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -416,7 +416,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ## 11. Amendment 2: the beacon backlog as a measured trade-off
 
-- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) is Proposed.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) was accepted on 2026-12-24.
 - **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
 
 ### 11.1 What was found
@@ -508,7 +508,7 @@ The block-processing cost is the serious one. When drand comes back after a long
 
 ### 11.9 Build record
 
-- **Status:** **Proposed** (2026-12-24), with the build, for the owner to accept or amend.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written. Proposed 2026-12-24, with the build.
 
 1. **The cap** (§11.4 item 1). `ConsensusParams.max_beacon_rounds_per_block`, default 64; `check_params` refuses a value below 1 or above G_max. The state machine counts the rounds the open block has recorded (`_block_rounds`, reset when a block opens and when it ends; not state). `_validate_drand_round` refuses a round once the count has reached the cap, after the cheap checks (named, not yet recorded) and **before the signature is verified**. A round checked by `check` is checked as the first of the next block, so its count is zero; a validation that `check` kept is reused only while nothing has been applied since, so only for a block's first operation, whose count is zero too.
 2. **Forcing** (§11.4 item 2). `_forceable_rounds` takes the first min(room, C) waiting rounds. `role_of` gives a round a role only if its rank is below both C and the room the roles with a deadline leave under G_max, and counts those roles only for a round that passes the first test.
