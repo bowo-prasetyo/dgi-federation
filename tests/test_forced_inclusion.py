@@ -360,7 +360,7 @@ def test_the_genesis_invariant_and_the_extension_bound():
 def test_extend_vote_never_returns_more_than_e_max_at_g_max_roles(cfg, tasks):
     """§12.3 item 2: with every role a deadline can have holding a pending operation, the
     extension is 32 + 64 x G_max bytes, within E_max."""
-    params = ConsensusParams(vote_extensions=True, g_max=6)
+    params = ConsensusParams(vote_extensions=True, g_max=6, max_beacon_rounds_per_block=6)
     s = Scenario(cfg, tasks, 2, params=params)
     for wid in s.wids:
         for role in ("hypothesis", "derivation", "review"):
@@ -508,7 +508,7 @@ def test_a_flood_within_one_role_does_not_crowd_out_another_role(cfg, tasks):
 
 
 def test_a_full_mempool_keeps_room_for_a_checkpoint_per_open_role(cfg, tasks):
-    params = ConsensusParams(vote_extensions=True, g_max=3)
+    params = ConsensusParams(vote_extensions=True, g_max=3, max_beacon_rounds_per_block=3)
     s = Scenario(cfg, tasks, params=params, max_mempool_txs=2)
     wid = s.wids[0]
     assert s.machine().open_role_count() == 3
@@ -585,7 +585,7 @@ def test_split_support_forces_only_the_lower_operation_id(cfg, tasks):
 
 
 def test_capacity_under_splits(cfg, tasks):
-    params = ConsensusParams(vote_extensions=True, g_max=3)
+    params = ConsensusParams(vote_extensions=True, g_max=3, max_beacon_rounds_per_block=3)
     s = Scenario(cfg, tasks, params=params)
     wid = s.wids[0]
     pairs = [_split(s, wid, role) for role in ("hypothesis", "derivation", "review")]

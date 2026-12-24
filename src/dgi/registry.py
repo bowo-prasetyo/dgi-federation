@@ -52,7 +52,6 @@ the operation's position, and the Phase 1 log still shows the full payload.
 from __future__ import annotations
 
 import bisect
-import heapq
 import json
 import os
 import re
@@ -841,6 +840,14 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         self._block_power_changed: dict[str, int] = {}
         self._init_validators(validators)
         self._block_start_total = self._latest_total()
+        # Beacon rounds recorded by the open block, for the cap (ADR 0009 §11.4 item 1). Not state.
+        self._block_rounds = 0
+        # The waiting rounds (wanted, not yet recorded), sorted, and the state they were built from
+        # (ADR 0009 §11.4 item 3). Derived: rebuilt whenever ``self.state`` is replaced.
+        self._waiting: list[int] = []
+        self._waiting_of: RegistryState | None = None
+        # The time of the last block this machine executed, for the backlog figures (§11.4 item 6). Not state.
+        self.last_block_time_ms: int | None = None
 
     def restore(self, state: RegistryState) -> None:
         """Start from a state restored from a snapshot (Amendment 18, §35.3 item 6): the state after
@@ -867,6 +874,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         if block.height != self.state.height + 1:
             raise RuntimeError(f"block {block.height} does not follow committed height {self.state.height}")
         self._block, self._block_head, self._reports = block, self.state.head_hash, reports
+        self._block_rounds = 0
         self._ending = {}
         self._attested = set()
         self._block_ids = set()
@@ -886,8 +894,11 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
         self._retire(self._block.height)
         self._prune_beacons(self._block.height)
         self.state.height = self._block.height
+        if self._block.time_ms is not None:
+            self.last_block_time_ms = self._block.time_ms
         self._block = None
         self._block_ids = set()
+        self._block_rounds = 0
         self._checked.clear()
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
 
@@ -1498,13 +1509,12 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
             return None
         if operation == "beaconRound":
             round_ = payload["round"]
-            wanted, recorded = self.state.beacon_wanted, self.state.drand_rounds
-            if self.beacon is None or round_ not in wanted or round_ in recorded:
+            if self.beacon is None or round_ not in self.state.beacon_wanted or round_ in self.state.drand_rounds:
                 return None
-            # Its rank among the rounds that may be forced; the open roles are counted only for a
-            # round that could fit under G_max, at most G_max times a block (ADR 0009 §9 item 34).
-            rank = sum(1 for r in wanted if r < round_ and r not in recorded)
-            if rank >= self.params.g_max:
+            # Its rank among the waiting rounds, by bisection (ADR 0009 §11.4 item 3). The open roles
+            # are counted only for a round that could be forced at all (§9 item 34).
+            rank = bisect.bisect_left(self.waiting_rounds(), round_)
+            if rank >= min(self.params.g_max, self.params.max_beacon_rounds_per_block):
                 return None
             if rank >= self.params.g_max - len(self._deadline_roles(self._exec_height())):
                 return None
@@ -1567,15 +1577,14 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules):
     def _forceable_rounds(self, height: int, roles: int | None = None) -> list[int]:
         """The named drand rounds not yet recorded that reports may force in the block at ``height``
         (ADR 0009 §3 item 5): the lowest, in the room the roles with a deadline leave under G_max, so
-        the bounds of §10.6.3 item 6 hold as they are. None on a stand-in network."""
+        the bounds of §10.6.3 item 6 hold as they are, and at most the cap a block may record, so they
+        always fit under it (§11.4 item 2). None on a stand-in network."""
         if self.beacon is None or not self.state.beacon_wanted:
             return []
         if roles is None:
             roles = len(self._deadline_roles(height))
-        room = max(self.params.g_max - roles, 0)
-        # The lowest ``room`` without sorting them all (ADR 0009 §9 item 34). There is at most one
-        # distinct round per naming block, so this follows the rounds outstanding, not the uses.
-        return heapq.nsmallest(room, (r for r in self.state.beacon_wanted if r not in self.state.drand_rounds))
+        room = min(max(self.params.g_max - roles, 0), self.params.max_beacon_rounds_per_block)
+        return self.waiting_rounds()[:room]
 
     # -- public queries ------------------------------------------------------
     @property
@@ -3084,6 +3093,9 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
             outcomes[kind] += 1
             by_type.setdefault(wf.body["comparison"]["type"], dict.fromkeys(kinds, 0))[kind] += 1
     top = max(epsilons, default=None)
+    from .beacon import backlog_figures
+
+    backlog = backlog_figures(getattr(state, "machine", state))
     return {
         "workflows": len(chosen),
         "revealed": sum(1 for wf in chosen if wf.checks["revealed"] is not None),
@@ -3100,7 +3112,9 @@ def settlement_report(state: Any, workflow_ids: Any = None) -> dict[str, Any]:
                        "draws_with_candidates_over_1": sum(
                            1 for wf in chosen if wf.assignment is not None
                            and (wf.assignment.get("seed") or {}).get("candidates", 1) > 1),
-                       "assumption": DRAND_ASSUMPTION}} if rounds else {}),
+                       # From a registry or a state machine; a bare state has no derived index (§11.4 item 6).
+                       **({"backlog": backlog} if backlog is not None else {}),
+                       "assumption": DRAND_ASSUMPTION}} if rounds or backlog is not None else {}),
     }
 
 

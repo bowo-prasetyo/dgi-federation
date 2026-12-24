@@ -1,4 +1,5 @@
-"""Measure what a drand backlog costs a node, on the code as it stands (ADR 0009 Amendment 2, §11.2).
+"""Measure what a drand backlog costs a node (ADR 0009 Amendment 2): §11.2 gives the numbers before
+the amendment was built, and §11.9 the numbers after.
 
 Run from the repository root:  python spikes/beacon_backlog/measure.py
 
@@ -57,6 +58,9 @@ def main() -> None:
     out["verify_s_for_a_full_block"] = round(per_block * out["verify_ms"] / 1000, 1)
     out["g_max"] = m.params.g_max
     out["verify_s_for_g_max_forced_rounds"] = round(m.params.g_max * out["verify_ms"] / 1000, 2)
+    cap = m.params.max_beacon_rounds_per_block
+    out["max_beacon_rounds_per_block"] = cap
+    out["verify_s_for_a_block_at_the_cap"] = round(cap * out["verify_ms"] / 1000, 3)
 
     # 2. Memory: one use, in memory and as JSON.
     out["use_json_bytes"] = len(json.dumps(real_use, sort_keys=True, separators=(",", ":")))
@@ -78,8 +82,9 @@ def main() -> None:
         for i in range(w):
             m.state.beacon_wanted[base + i] = 1
             m.state.beacon_relayable[base + i] = 1
+        m.rebuild_waiting_rounds()  # the state was written directly (§11.4 item 3)
         height = m._exec_height()
-        top = base + w - 1  # the highest waiting round: the costliest to rank
+        top = base + min(w, cap) - 1  # the highest round that may still be forced: the costliest to rank
         payload = {"network_id": net, "source": "drand", "round": top, "signature": "00"}
         row = {
             "waiting_rounds": w,
@@ -98,6 +103,7 @@ def main() -> None:
     rounds = [base + i for i in range(n)]
     for r in rounds:
         m.state.beacon_wanted[r] = 1
+    m.rebuild_waiting_rounds()
     sigs = {r: tb.sign(r) for r in rounds}
     t = time.perf_counter()
     for r in rounds:
@@ -115,11 +121,11 @@ def main() -> None:
     from dgi.beacon import TestBeacon
 
     old = TestBeacon(b"measure", genesis_time=int(time.time()) - 86_400)  # every round below is due
-    relay = RoundRelay(old.chain, source)
-    due = [r for r in range(1, 101)]
+    relay = RoundRelay(old.chain, source, max_fetch=2 * cap, max_held=2 * cap)
+    due = list(range(1, 1001))
     t = time.perf_counter()
     relay.refresh(due)
-    out["relay_pass_s_for_100_rounds_at_10ms_each"] = round(time.perf_counter() - t, 2)
+    out["relay_pass_s_for_1000_due_rounds_at_10ms_each"] = round(time.perf_counter() - t, 2)
     out["relay_fetches_in_one_pass"] = len(calls)
 
     print(json.dumps(out, indent=2))

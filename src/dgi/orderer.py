@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -56,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .beacon import RoundRelay, relayable_rounds
+from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, relayable_rounds
 from .canonical import canonical_bytes, hash_value
 from .consensus import (
     MAX_BLOCK_BYTES,
@@ -100,6 +101,8 @@ from .snapshot import (
     tree_root,
 )
 from .statetree import StateTree, canonical, full_root
+
+BACKLOG_LOG = logging.getLogger("dgi.beacon")
 
 APP_VERSION = 1
 # Size limits that ProcessProposal checks (§10.3 item 3). The block size limit and the largest
@@ -480,6 +483,8 @@ class Application:
         # On a drand network, this validator's own relay of the rounds its network waits on (ADR 0009
         # §3 item 5): the proposer adds the rounds it holds to its block. None: it adds none.
         self.beacon_relay: RoundRelay | None = None
+        self.backlog_warn = int(os.environ.get(BACKLOG_WARN_ENV, BACKLOG_WARN_DEFAULT))
+        self._backlog_over = False
         self._check_hash = bool(os.environ.get(CHECK_APP_HASH_ENV))
         self._committed = (0, self.hasher.app_hash(self.machine, GENESIS_HASH), GENESIS_HASH)  # height, app hash, block hash
         self._pending: tuple[Block, list[Result], str, int] | None = None
@@ -663,23 +668,39 @@ class Application:
                         chosen.append(by_id[op_id])
                         first.add(by_id[op_id])
             size = sum(len(tx.encode("utf-8")) for tx in chosen)
+            # At most the cap's number of rounds, the forced ones counted, so an honest proposer never
+            # has a round refused at the cap (ADR 0009 §11.4 item 4).
+            rounds_left = self.params.max_beacon_rounds_per_block - sum(1 for tx in chosen if self._is_round(tx))
             if self.beacon_relay is not None and self.machine.beacon is not None:
-                for tx in self.beacon_relay.operations(self.network_id, self.machine.state):
+                for tx in self.beacon_relay.operations(self.network_id, self.machine.state, max(rounds_left, 0)):
                     n = len(tx.encode("utf-8"))
                     if tx in first or size + n > limit:
                         continue
                     chosen.append(tx)
                     first.add(tx)
                     size += n
+                    rounds_left -= 1
             for tx in txs:
                 if tx in first:
                     continue
+                if self.machine.beacon is not None and self._is_round(tx):
+                    if rounds_left <= 0:
+                        continue
+                    rounds_left -= 1
                 n = len(tx.encode("utf-8"))
                 if size + n > limit:
                     break
                 chosen.append(tx)
                 size += n
             return chosen
+
+    def _is_round(self, tx: str) -> bool:
+        if '"beaconRound"' not in tx:  # a cheap test first: most operations are not rounds
+            return False
+        try:
+            return decode_operation(tx, self.network_id)["operation"] == "beaconRound"
+        except StructureError:
+            return False
 
     def start_beacon_relay(self, source: Callable[[int], str | None], interval: float = 1.0) -> RoundRelay | None:
         """Relay the rounds this network waits on from ``source`` (ADR 0009 §3 item 5): fetched in the
@@ -691,7 +712,8 @@ class Application:
             with self.lock:
                 return relayable_rounds(self.machine.state)
 
-        self.beacon_relay = RoundRelay(self.machine.beacon, source)
+        cap = self.params.max_beacon_rounds_per_block
+        self.beacon_relay = RoundRelay(self.machine.beacon, source, max_fetch=2 * cap, max_held=2 * cap)
         self.beacon_relay.start(pending, interval)
         return self.beacon_relay
 
@@ -794,8 +816,22 @@ class Application:
                 self._append_view(self.machine.entries[first_entry:])
 
             self._stop_on_error(run)
+            self._warn_backlog()
             if self.snapshots is not None and self.snapshots.due(block.height):
                 self.take_snapshot()
+
+    def _warn_backlog(self) -> None:
+        """Log once when the waiting rounds pass this node's own threshold, and once when they fall
+        back to it (ADR 0009 §11.4 item 7). Not part of consensus."""
+        if self.machine.beacon is None:
+            return
+        waiting = len(self.machine.waiting_rounds())
+        over = waiting > self.backlog_warn
+        if over != self._backlog_over:
+            self._backlog_over = over
+            BACKLOG_LOG.warning("drand backlog: %d rounds wait to be recorded, %s this node's threshold of %d "
+                                "(%s; ADR 0009 §11.4 item 7)", waiting, "above" if over else "back within",
+                                self.backlog_warn, BACKLOG_WARN_ENV)
 
     # -- state sync (Amendment 18, §35.3) -------------------------------------------------
     @property

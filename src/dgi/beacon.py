@@ -14,6 +14,7 @@ SHA-256(S).
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import os
 import re
@@ -279,10 +280,16 @@ class RoundRelay:
     machine and choosing a proposal's operations is the proposer's own choice, so nothing deterministic
     depends on it; each round is still verified when its block is applied."""
 
+    # Each node's own limits, whatever the backlog (ADR 0009 §11.4 item 5): the most rounds fetched in
+    # one pass, and the most held. A validator sets both to twice the cap a block may record.
+    MAX_FETCH = MAX_HELD = 128
+
     def __init__(self, chain: DrandChain, source: Callable[[int], str | None],
-                 clock_ms: Callable[[], int] | None = None) -> None:
+                 clock_ms: Callable[[], int] | None = None, *, max_fetch: int = MAX_FETCH,
+                 max_held: int = MAX_HELD) -> None:
         self.chain, self.source = chain, source
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self.max_fetch, self.max_held = max_fetch, max_held
         self._held: dict[int, str] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -292,14 +299,25 @@ class RoundRelay:
         with self._lock:
             return dict(self._held)
 
-    def refresh(self, rounds: list[int]) -> None:
-        """Fetch those of ``rounds`` that are due and not yet held. A source error is a round not yet
-        fetched: the next refresh tries again."""
+    def refresh(self, rounds: list[int], budget_s: float | None = None) -> int:
+        """Fetch the lowest of ``rounds`` that are due and not yet held: at most ``max_fetch`` in this
+        pass, while fewer than ``max_held`` are held, and none once ``budget_s`` has passed (§11.4
+        item 5). A source error is a round not yet fetched: the next refresh tries again. Returns
+        the number of fetches made."""
         now = self.clock_ms()
+        deadline = None if budget_s is None else time.monotonic() + budget_s
         held = self.held()
-        for r in rounds:
-            if r in held or self.chain.due_ms(r) > now:
+        fetches = 0
+        for r in sorted(rounds):
+            if fetches >= self.max_fetch or len(held) >= self.max_held:
+                break
+            if deadline is not None and time.monotonic() > deadline:
+                break
+            if self.chain.due_ms(r) > now:
+                break  # lowest first: no later round is due either
+            if r in held:
                 continue
+            fetches += 1
             try:
                 sig = self.source(r)
             except Exception:  # noqa: BLE001 (a relay's failure is a round not yet fetched)
@@ -307,16 +325,18 @@ class RoundRelay:
             if sig is not None and self.chain.verify(r, sig):
                 with self._lock:
                     self._held[r] = sig
+                held[r] = sig
+        return fetches
 
-    def operations(self, network_id: str, state: Any) -> list[str]:
-        """The ``beaconRound`` operations for the held rounds the state still waits on, lowest first;
-        rounds it no longer waits on are dropped."""
+    def operations(self, network_id: str, state: Any, limit: int | None = None) -> list[str]:
+        """The ``beaconRound`` operations for the held rounds the state still waits on, lowest first,
+        at most ``limit`` of them; rounds it no longer waits on are dropped."""
         from .orderer import encode_operation
 
         wanted = set(relayable_rounds(state))
         with self._lock:
             self._held = {r: s for r, s in self._held.items() if r in wanted}
-            held = sorted(self._held.items())
+            held = sorted(self._held.items())[:limit]
         return [encode_operation(network_id, "beaconRound", build_round(network_id, r, s)) for r, s in held]
 
     def start(self, pending: Callable[[], list[int]], interval: float = 1.0) -> None:
@@ -324,7 +344,7 @@ class RoundRelay:
         def run() -> None:
             while not self._stop.is_set():
                 try:
-                    self.refresh(pending())
+                    self.refresh(pending(), budget_s=5 * interval)  # §11.4 item 5
                 except Exception:  # noqa: BLE001, S110 (the relay must not stop the node)
                     pass
                 self._stop.wait(interval)
@@ -334,6 +354,25 @@ class RoundRelay:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def backlog_figures(machine: Any) -> dict[str, Any] | None:
+    """The beacon backlog, from a state machine (ADR 0009 §11.4 item 6): the uses held (named, not
+    yet released), the rounds they wait on that are not yet recorded, the oldest of those, and how
+    long it has been due at the last block this node executed (None before it has executed one).
+    Read without walking the backlog. None on a stand-in network."""
+    if getattr(machine, "beacon", None) is None:
+        return None
+    waiting = machine.waiting_rounds()
+    oldest = waiting[0] if waiting else None
+    last = getattr(machine, "last_block_time_ms", None)
+    return {"uses": len(machine.state.beacon_uses), "waiting_rounds": len(waiting), "oldest_waiting_round": oldest,
+            "oldest_waited_ms": None if oldest is None or last is None
+            else max(last - machine.beacon.due_ms(oldest), 0)}
+
+
+BACKLOG_WARN_ENV = "DGI_BEACON_BACKLOG_WARN"  # a node's own threshold, in waiting rounds (§11.4 item 7)
+BACKLOG_WARN_DEFAULT = 3600  # about three hours of a drand outage
 
 
 def build_round(network_id: str, round_: int, signature: str) -> dict[str, Any]:
@@ -371,12 +410,33 @@ class BeaconRules:
 
     def _want(self, round_: int, delta: int) -> None:
         wanted = self.state.beacon_wanted
+        waiting = self.waiting_rounds()  # brought up to date before the state changes
         n = wanted.get(round_, 0) + delta
         if n:
+            if round_ not in wanted and round_ not in self.state.drand_rounds:
+                bisect.insort(waiting, round_)
             wanted[round_] = n
         else:
+            if round_ in wanted and round_ not in self.state.drand_rounds:
+                waiting.pop(bisect.bisect_left(waiting, round_))
             wanted.pop(round_, None)
             self.state.drand_rounds.pop(round_, None)  # no use waits for it any more
+
+    # -- the waiting rounds, sorted (§11.4 item 3) ------------------------------------
+    def waiting_rounds(self) -> list[int]:
+        """The rounds a use waits on that are not yet recorded, lowest first. Derived from the state,
+        kept up to date as rounds are wanted, recorded and released, and rebuilt whenever the state
+        object is replaced (a load, a restore). Not state, and not in the app hash."""
+        if self._waiting_of is not self.state:
+            self.rebuild_waiting_rounds()
+        return self._waiting
+
+    def rebuild_waiting_rounds(self) -> None:
+        """Rebuild the derived list from the state: after the state is changed other than through the
+        rules (as some tests do)."""
+        recorded = self.state.drand_rounds
+        self._waiting = sorted(r for r in self.state.beacon_wanted if r not in recorded)
+        self._waiting_of = self.state
 
     def name_use(self, kind: str, workflow_id: str) -> None:
         """A use whose choices are fixed in the open block names its round (§3 items 3 and 4)."""
@@ -485,14 +545,23 @@ class BeaconRules:
                                 "(ADR 0009 §3 item 5)")
         if round_ in self.state.drand_rounds:
             raise RegistryError(f"round {round_} is already recorded")
+        cap = self.params.max_beacon_rounds_per_block  # type: ignore[attr-defined]
+        if self._block is not None and self._block_rounds >= cap:  # type: ignore[attr-defined]
+            # Before the signature is verified, so a block spends at most ``cap`` verifications on rounds.
+            raise RegistryError(f"this block has recorded {cap} beacon rounds, the most a block may record "
+                                "(max_beacon_rounds_per_block, ADR 0009 §11.4 item 1)")
         assert self.beacon is not None
         if not self.beacon.verify(round_, payload["signature"]):
             raise RegistryError(f"round {round_}'s signature does not verify against the genesis's drand key")
 
         def commit() -> None:
+            waiting = self.waiting_rounds()
+            waiting.pop(bisect.bisect_left(waiting, round_))
             self.state.drand_rounds[round_] = {"value": value(payload["signature"]),
                                                "height": self._exec_height()}  # type: ignore[attr-defined]
             self.state.beacon_relayable.pop(round_, None)
+            if self._block is not None:  # type: ignore[attr-defined]
+                self._block_rounds += 1  # type: ignore[attr-defined]
         return commit
 
     def check_beacon(self) -> None:
@@ -513,6 +582,9 @@ class BeaconRules:
                 raise RuntimeError(f"beacon use {key}'s unchecked height is not its last naming's or standing's")
         if want != dict(self.state.beacon_wanted):
             raise RuntimeError("beacon_wanted does not count the uses' rounds")
+        expected = sorted(r for r in self.state.beacon_wanted if r not in self.state.drand_rounds)
+        if self._waiting_of is self.state and self._waiting != expected:
+            raise RuntimeError("the derived list of waiting rounds does not match the state (ADR 0009 §11.4 item 3)")
         relay: dict[int, int] = {}
         for use in self.state.beacon_uses.values():
             r = use["namings"][-1][2]
