@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import environment
-from ..beacon import BeaconError, DrandChain, backlog_figures, relayable_rounds
+from ..beacon import BeaconError, DrandChain, beacon_view
 from ..consensus import (
     ConsensusParams,
     Genesis,
@@ -486,9 +486,7 @@ class AbciApplication:
         elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
             value = self.app.query(lambda m: validator_report(m.state, m.params, m.state.height))
         elif req.query.path == "/beacon":  # the rounds waited on, for any relayer (ADR 0009 §3 item 5)
-            value = self.app.query(lambda m: None if m.beacon is None else {
-                "network_id": m.network_id, "chain": m.beacon.to_dict(), "rounds": relayable_rounds(m.state),
-                "backlog": backlog_figures(m)})  # ADR 0009 §11.4 item 6
+            value = self.app.query(lambda m: None if m.beacon is None else beacon_view(m))
         elif req.query.path == "/node":
             value = self.app.query(lambda m: _node_view(m, req.query.data.decode("utf-8")))
             if value is None:

@@ -192,13 +192,16 @@ class HttpRelay:
     def __init__(self, chain: DrandChain, relays: tuple[str, ...] = RELAYS, timeout: float = 5.0) -> None:
         self.chain, self.relays, self.timeout = chain, relays, timeout
 
-    def _fetch(self, url: str) -> bytes | None:
+    def _fetch(self, url: str, deadline: float | None = None) -> bytes | None:
         """The reply's body, or None if it is longer than ``MAX_REPLY_BYTES``, is not complete within
-        ``timeout`` of the call, or fails. The bound is strict for the caller, connecting, TLS, DNS
-        and every read included: the request runs in a daemon thread that the caller waits for no
-        longer than ``timeout`` (ADR 0009 §9 item 39). An abandoned request stops at its next socket
-        step, whose timeout is the time left, or when DNS answers."""
-        deadline = time.monotonic() + self.timeout
+        ``timeout`` of the call (or by ``deadline``, a ``time.monotonic()`` value, if that is sooner),
+        or fails. The bound is strict for the caller, connecting, TLS, DNS and every read included:
+        the request runs in a daemon thread that the caller waits for no longer than that (ADR 0009
+        §9 item 39). An abandoned request stops at its next socket step, whose timeout is the time
+        left, or when DNS answers."""
+        deadline = min(time.monotonic() + self.timeout, deadline if deadline is not None else float("inf"))
+        if deadline <= time.monotonic():
+            return None
         out: dict[str, bytes | None] = {}
         worker = threading.Thread(target=self._read, args=(url, deadline, out), name="drand-relay-fetch",
                                   daemon=True)
@@ -237,11 +240,16 @@ class HttpRelay:
         except (urllib.error.URLError, OSError, ValueError):
             return
 
-    def __call__(self, round_: int) -> str | None:
+    def __call__(self, round_: int, deadline: float | None = None) -> str | None:
+        """Round ``round_``'s verified signature from the first relay that gives one, or None. The
+        relays are tried in turn, each for at most ``timeout``; with ``deadline`` (a
+        ``time.monotonic()`` value), none past it, so the call ends by then (§11.11 item 3)."""
         import json
 
         for relay in self.relays:
-            raw = self._fetch(f"{relay.rstrip('/')}/{self.chain.chain_hash}/public/{round_}")
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            raw = self._fetch(f"{relay.rstrip('/')}/{self.chain.chain_hash}/public/{round_}", deadline)
             if raw is None:
                 continue
             try:
@@ -263,6 +271,20 @@ def relays_from_env() -> tuple[str, ...]:
     """The relays named by ``DGI_DRAND_RELAYS`` (comma-separated URLs), else drand's own."""
     named = tuple(r.strip() for r in os.environ.get(RELAYS_ENV, "").split(",") if r.strip())
     return named or HttpRelay.RELAYS
+
+
+def lowest_relayable(machine: Any, limit: int) -> list[int]:
+    """The lowest ``limit`` relayable rounds, from a state machine: read from its sorted list of
+    waiting rounds, skipping those not yet relayable (named, not yet stood), so the cost follows
+    ``limit``, not the backlog (ADR 0009 §11.11 item 4)."""
+    relayable = machine.state.beacon_relayable
+    out: list[int] = []
+    for r in machine.waiting_rounds():
+        if len(out) >= limit:
+            break
+        if r in relayable:
+            out.append(r)
+    return out
 
 
 def relayable_rounds(state: Any) -> list[int]:
@@ -290,6 +312,14 @@ class RoundRelay:
         self.chain, self.source = chain, source
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         self.max_fetch, self.max_held = max_fetch, max_held
+        # A source that takes the pass's deadline (as ``HttpRelay`` does) ends each fetch by it, so a pass
+        # ends within its budget (§11.11 item 3). Another is called as before.
+        try:
+            import inspect
+
+            self._takes_deadline = "deadline" in inspect.signature(source).parameters
+        except (TypeError, ValueError):
+            self._takes_deadline = False
         self._held: dict[int, str] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -300,15 +330,16 @@ class RoundRelay:
             return dict(self._held)
 
     def refresh(self, rounds: list[int], budget_s: float | None = None) -> int:
-        """Fetch the lowest of ``rounds`` that are due and not yet held: at most ``max_fetch`` in this
-        pass, while fewer than ``max_held`` are held, and none once ``budget_s`` has passed (§11.4
-        item 5). A source error is a round not yet fetched: the next refresh tries again. Returns
-        the number of fetches made."""
+        """Fetch the lowest of ``rounds`` (given lowest first) that are due and not yet held: at most
+        ``max_fetch`` in this pass, while fewer than ``max_held`` are held, and none once ``budget_s``
+        has passed (§11.4 item 5). A source that takes a deadline is given the pass's, so the pass
+        ends within its budget and one verification (§11.11 item 3). A source error is a round not
+        yet fetched: the next refresh tries again. Returns the number of fetches made."""
         now = self.clock_ms()
         deadline = None if budget_s is None else time.monotonic() + budget_s
         held = self.held()
         fetches = 0
-        for r in sorted(rounds):
+        for r in rounds:
             if fetches >= self.max_fetch or len(held) >= self.max_held:
                 break
             if deadline is not None and time.monotonic() > deadline:
@@ -319,7 +350,8 @@ class RoundRelay:
                 continue
             fetches += 1
             try:
-                sig = self.source(r)
+                sig = self.source(r, deadline=deadline) if self._takes_deadline and deadline is not None \
+                    else self.source(r)
             except Exception:  # noqa: BLE001 (a relay's failure is a round not yet fetched)
                 sig = None
             if sig is not None and self.chain.verify(r, sig):
@@ -333,11 +365,17 @@ class RoundRelay:
         at most ``limit`` of them; rounds it no longer waits on are dropped."""
         from .orderer import encode_operation
 
-        wanted = set(relayable_rounds(state))
+        wanted = state.beacon_relayable  # a lookup per held round, not a sort of the backlog (§11.11 item 4)
         with self._lock:
             self._held = {r: s for r, s in self._held.items() if r in wanted}
             held = sorted(self._held.items())[:limit]
         return [encode_operation(network_id, "beaconRound", build_round(network_id, r, s)) for r, s in held]
+
+    def keep_only(self, rounds: Any) -> None:
+        """Drop the held rounds not in ``rounds``: for a relayer outside the network, which learns what
+        is still waited on from ``/beacon`` rather than from the state."""
+        with self._lock:
+            self._held = {r: s for r, s in self._held.items() if r in rounds}
 
     def start(self, pending: Callable[[], list[int]], interval: float = 1.0) -> None:
         """Refresh from ``pending()`` every ``interval`` seconds, in a daemon thread, until :meth:`stop`."""
@@ -369,6 +407,16 @@ def backlog_figures(machine: Any) -> dict[str, Any] | None:
     return {"uses": len(machine.state.beacon_uses), "waiting_rounds": len(waiting), "oldest_waiting_round": oldest,
             "oldest_waited_ms": None if oldest is None or last is None
             else max(last - machine.beacon.due_ms(oldest), 0)}
+
+
+def beacon_view(machine: Any) -> dict[str, Any]:
+    """The ABCI ``/beacon`` reply, for any relayer (ADR 0009 §3 item 5): the lowest 2C relayable
+    rounds, not all of them, so the reply's size does not follow the backlog; their total; the cap C,
+    the most a relayer need submit at once; and the backlog figures (§11.4 item 6, §11.11 item 1)."""
+    cap = machine.params.max_beacon_rounds_per_block
+    return {"network_id": machine.network_id, "chain": machine.beacon.to_dict(),
+            "rounds": lowest_relayable(machine, 2 * cap), "rounds_total": len(machine.state.beacon_relayable),
+            "max_beacon_rounds_per_block": cap, "backlog": backlog_figures(machine)}
 
 
 BACKLOG_WARN_ENV = "DGI_BEACON_BACKLOG_WARN"  # a node's own threshold, in waiting rounds (§11.4 item 7)

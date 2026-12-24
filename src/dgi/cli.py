@@ -460,14 +460,18 @@ _SANDBOX_PROBE_TESTS = f"CHECKER_FILES = {str(Path(__file__).resolve().parent)!r
 
 def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     """Relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5): ask a node which
-    rounds its network waits on (``/beacon``), fetch each from drand's relays, verify it against the
-    chain in the node's genesis and submit it. Anyone may run it; with ``--every`` it keeps running."""
+    rounds its network waits on (``/beacon``, the lowest 2C), fetch them from drand's relays, verify
+    them against the chain in the node's genesis and submit them. Anyone may run it; with ``--every``
+    it keeps running. Bounded as a validator's relay is (§11.11 item 2): a pass fetches at most 2C
+    rounds, holds at most 2C, stops by its time budget, refetches no round it holds, and submits at
+    most C rounds it has not submitted before, lowest first, so mempools hold no more than the next
+    blocks take."""
     import base64
     import time
     import urllib.parse
     import urllib.request
 
-    from .beacon import DrandChain, HttpRelay, build_round, relays_from_env
+    from .beacon import DrandChain, HttpRelay, RoundRelay, build_round, relays_from_env
     from .orderer import encode_operation
 
     def get(method: str, **params: str) -> dict:
@@ -475,19 +479,28 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
         with urllib.request.urlopen(url, timeout=10) as r:
             return json.loads(r.read())["result"]
 
+    relay: RoundRelay | None = None
+    submitted: set[int] = set()
     while True:
         value = get("abci_query", path='"/beacon"')["response"].get("value")
         view = json.loads(base64.b64decode(value)) if value else None
         if view is None:
             print("this network names no drand chain: there is nothing to relay", file=sys.stderr)
             return 1
-        source = HttpRelay(DrandChain.from_dict(view["chain"]), relays_from_env())
-        for round_ in view["rounds"]:
-            signature = source(round_)
-            if signature is None:
-                continue
-            tx = encode_operation(view["network_id"], "beaconRound", build_round(view["network_id"], round_, signature))
+        cap = int(view["max_beacon_rounds_per_block"])
+        rounds = sorted(int(r) for r in view["rounds"])[:2 * cap]
+        if relay is None:
+            chain = DrandChain.from_dict(view["chain"])
+            relay = RoundRelay(chain, HttpRelay(chain, relays_from_env()), max_fetch=2 * cap, max_held=2 * cap)
+        relay.keep_only(set(rounds))  # recorded rounds, or rounds no longer waited on, are dropped
+        submitted &= set(rounds)
+        relay.refresh(rounds, budget_s=args.budget)
+        new = [r for r in sorted(relay.held()) if r not in submitted][:cap]
+        held = relay.held()
+        for round_ in new:
+            tx = encode_operation(view["network_id"], "beaconRound", build_round(view["network_id"], round_, held[round_]))
             result = get("broadcast_tx_sync", tx="0x" + tx.encode("utf-8").hex())
+            submitted.add(round_)
             print(f"round {round_}: submitted (check code {result.get('code', 0)})")
         if not args.every:
             return 0
@@ -681,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("beacon-relay", help="relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5)")
     p.add_argument("--rpc", default="http://127.0.0.1:26657", help="a node's CometBFT RPC address")
     p.add_argument("--every", type=float, default=0, help="keep relaying, every this many seconds")
+    p.add_argument("--budget", type=float, default=15.0,
+                   help="the most seconds a pass spends fetching rounds (ADR 0009 §11.11 item 2)")
     p.set_defaults(func=_cmd_beacon_relay)
 
     args = parser.parse_args(argv)

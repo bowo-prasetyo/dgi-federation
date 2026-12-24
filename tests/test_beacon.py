@@ -1123,3 +1123,124 @@ def test_a_reused_mempool_validation_counts_the_same(cfg, monkeypatch):
     assert codes["kept"][1] != 0 and codes["kept"][2] != 0  # the bad one fails; the valid one meets the cap
     assert codes["kept_checks"] == 1 and codes["fresh_checks"] == 2  # the kept validation is not checked again
     assert m.state.drand_rounds.keys() == other.state.drand_rounds.keys()
+
+
+# -- Amendment 2, fixes (§11.11): bounded relayers -----------------------------------------------------
+
+def _serve(handler_cls, **attrs):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    for k, v in attrs.items():
+        setattr(srv, k, v)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def test_the_beacon_view_names_at_most_2c_rounds_whatever_the_backlog(cfg):
+    """§11.11 check 1: ``/beacon`` names the lowest 2C relayable rounds and their total, not all of them."""
+    from dgi.beacon import beacon_view
+
+    f = backlog_flow(cfg, cap=2, rounds=7)
+    view = beacon_view(f.m)
+    assert view["rounds"] == relayable_rounds(f.m.state)[:4] and view["rounds_total"] == 7
+    assert view["max_beacon_rounds_per_block"] == 2 and view["backlog"]["waiting_rounds"] == 7
+    for r in view["rounds"][:2]:
+        f.relay(r)
+    view = beacon_view(f.m)
+    assert view["rounds"] == relayable_rounds(f.m.state)[:4] and view["rounds_total"] == 5
+
+
+def test_the_relay_command_is_bounded_and_fetches_no_round_twice(monkeypatch, capsys):
+    """§11.11 check 2: ``dgi beacon-relay`` against a fake node with a backlog of 12 rounds and C = 2:
+    each pass fetches at most 2C, submits at most C it has not submitted, and refetches nothing it
+    holds; rounds the node no longer names are dropped and later ones fetched."""
+    import base64
+    import json as _json
+    import urllib.parse
+    from http.server import BaseHTTPRequestHandler
+
+    from dgi.cli import main
+
+    tb = TestBeacon(b"relay-command", genesis_time=int(time.time()) - 86400)
+    fetched, submitted = [], []
+    node = {"rounds": list(range(100, 112))}
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_GET(self):
+            r = int(self.path.rsplit("/", 1)[1])
+            fetched.append(r)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(_json.dumps({"round": r, "signature": tb.sign(r)}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    class Node(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path)
+            if url.path == "/abci_query":
+                view = {"network_id": "net", "chain": tb.chain.to_dict(), "rounds": node["rounds"],
+                        "rounds_total": len(node["rounds"]), "max_beacon_rounds_per_block": 2, "backlog": {}}
+                result = {"response": {"value": base64.b64encode(_json.dumps(view).encode()).decode()}}
+            else:
+                tx = bytes.fromhex(urllib.parse.parse_qs(url.query)["tx"][0][2:]).decode()
+                submitted.append(_json.loads(tx)["payload"]["round"])
+                result = {"code": 0}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(_json.dumps({"result": result}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    _, relay_url = _serve(Relay)
+    _, node_url = _serve(Node)
+    monkeypatch.setenv("DGI_DRAND_RELAYS", relay_url)
+    passes = []
+
+    class Done(Exception):
+        pass
+
+    def after_pass(_seconds):
+        passes.append((list(fetched), list(submitted)))
+        if len(passes) == 2:
+            node["rounds"] = node["rounds"][4:]  # rounds 100-103 recorded
+        if len(passes) == 4:
+            raise Done
+
+    monkeypatch.setattr(time, "sleep", after_pass)
+    with pytest.raises(Done):
+        main(["beacon-relay", "--rpc", node_url, "--every", "1"])
+    (f1, s1), (f2, s2), (f3, s3), (f4, s4) = passes
+    assert f1 == [100, 101, 102, 103] and s1 == [100, 101]  # 2C fetched, C submitted
+    assert f2 == f1 and s2 == [100, 101, 102, 103]  # nothing refetched; the next C submitted
+    assert f3 == f1 + [104, 105, 106, 107] and s3 == s2 + [104, 105]
+    assert f4 == f3 and s4 == s3 + [106, 107]
+    assert len(set(f4)) == len(f4) and len(set(s4)) == len(s4)
+
+
+def test_a_relay_pass_ends_within_its_budget_when_relays_stall():
+    """§11.11 check 3: a pass's deadline reaches each fetch, so three stalling relays, each with a 1 s
+    timeout, cannot hold a 0.4 s pass for 3 s."""
+    from http.server import BaseHTTPRequestHandler
+
+    tb = TestBeacon(b"stall", genesis_time=int(time.time()) - 86400)
+
+    class Stall(BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(2)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    urls = tuple(_serve(Stall)[1] for _ in range(3))
+    relay = RoundRelay(tb.chain, HttpRelay(tb.chain, urls, timeout=1.0))
+    start = time.monotonic()
+    assert relay.refresh([5, 6, 7], budget_s=0.4) == 1
+    assert time.monotonic() - start < 0.8
+    assert HttpRelay(tb.chain, urls, timeout=1.0)(5, deadline=time.monotonic()) is None  # none tried

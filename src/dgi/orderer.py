@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, relayable_rounds
+from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, lowest_relayable
 from .canonical import canonical_bytes, hash_value
 from .consensus import (
     MAX_BLOCK_BYTES,
@@ -708,11 +708,12 @@ class Application:
         if self.machine.beacon is None:
             return None
 
-        def pending() -> list[int]:
-            with self.lock:
-                return relayable_rounds(self.machine.state)
-
         cap = self.params.max_beacon_rounds_per_block
+
+        def pending() -> list[int]:  # the lowest 2C, without sorting the backlog (§11.11 item 4)
+            with self.lock:
+                return lowest_relayable(self.machine, 2 * cap)
+
         self.beacon_relay = RoundRelay(self.machine.beacon, source, max_fetch=2 * cap, max_held=2 * cap)
         self.beacon_relay.start(pending, interval)
         return self.beacon_relay
