@@ -1347,3 +1347,41 @@ def test_the_relay_command_resubmits_a_round_the_node_did_not_accept(monkeypatch
     assert "round 100: not accepted, to be tried again (check code 1: refused for now)" in err
     assert "mempool is full" in err and "could not be read" in err
     assert "round 101: submitted (already in the node's mempool)" in out
+
+
+def test_requests_abandoned_while_dns_hangs_are_capped(monkeypatch):
+    """ADR 0009 §11.13: a request the caller stopped waiting for keeps its thread until DNS answers,
+    which nothing bounds. Before the fix each call left one more such thread; now at most
+    ``max_in_flight`` run, and a call past the cap waits for a slot within its own time."""
+    import socket as _socket
+    import threading
+
+    tb = test_beacon()
+    answer = threading.Event()
+    real = _socket.getaddrinfo
+
+    def hanging(host, *args, **kwargs):
+        if host == "hung.invalid":
+            answer.wait(30)  # DNS that does not answer
+            raise _socket.gaierror("no answer")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(_socket, "getaddrinfo", hanging)
+
+    def fetchers() -> int:
+        return sum(t.name == "drand-relay-fetch" and t.is_alive() for t in threading.enumerate())
+
+    before = fetchers()
+    relay = HttpRelay(tb.chain, ("http://hung.invalid",), timeout=0.1, max_in_flight=2)
+    start = time.monotonic()
+    for _ in range(10):  # as ten passes of a validator's relay would
+        assert relay(5) is None
+    assert time.monotonic() - start < 10 * 0.1 + 1.0  # each call still ends within its timeout
+    assert fetchers() - before <= 2
+    answer.set()  # DNS answers: the abandoned requests end and free their slots
+    for _ in range(100):
+        if fetchers() == before:
+            break
+        time.sleep(0.02)
+    assert fetchers() == before
+    assert relay._slots.acquire(blocking=False) and relay._slots.acquire(blocking=False)

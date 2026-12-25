@@ -1,6 +1,6 @@
 # ADR 0009: The randomness beacon
 
-- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10: the cap counts signature checks) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
+- **Status:** **Accepted** (2026-12-23), by the owner, as a design, as written, with the recommended answers to the five decisions of §8. Proposed 2026-12-23. **Built**; its build record (§9) was accepted on 2026-12-23. Fixes to the build, found after acceptance (§9 items 25 to 32), were accepted on 2026-12-23. Further fixes (§9 items 33 to 38) were accepted on 2026-12-23. A further fix (§9 items 39 to 41) was accepted on 2026-12-23. **Amendment 1** (§10: candidate rounds and the identity test's bound) was accepted on 2026-12-23, with option (a) of §10.4 item 6; built on 2026-12-23; its build record (§10.7) was accepted on 2026-12-23. **Amendment 2** (§11: the beacon backlog as a measured trade-off) was accepted on 2026-12-24, with option (a) of §11.7 item 1 and C's default of 64; built on 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10: the cap counts signature checks) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24. A fix capping abandoned relay requests (§11.13) is proposed with its build. It is the beacon ADR that ADR 0007 §8 and §11.6 item 1 leave open, and the last open item of Phase 2 (START_HERE §3 item 4).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, CometBFT v0.40.1 and its median block time (§17, §12), forced inclusion (§10.6), and the rule for every use of beacon randomness (§11.6 item 1).
 - **Date:** 2026-12-23
 - **Spec sections:** §6.5 (randomness that no participant controls), §16.2 items 11 and 14 (explicit trust assumptions, dependency transparency)
@@ -416,7 +416,7 @@ Renamings caused by honest slowness count too. The count is an upper bound on th
 
 ## 11. Amendment 2: the beacon backlog as a measured trade-off
 
-- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24.
+- **Status:** **Accepted** (2026-12-24), by the owner, as written, with **option (a)** of §11.7 item 1 (a round past the cap is refused) and C's default of **64** (§11.7 item 2). Proposed 2026-12-24. **Built** 2026-12-24; its build record (§11.9) was accepted on 2026-12-24. A fix to the build (§11.10) was accepted on 2026-12-24. Fixes for bounded relayers (§11.11) were accepted on 2026-12-24. A fix to the relay command (§11.12: only accepted rounds count as submitted) was accepted on 2026-12-24. A fix capping abandoned relay requests (§11.13) is proposed with its build.
 - **Changes:** §3 item 5 (relaying and recording rounds); §9 items 33 and 34 (the forcing rule and its index); `ConsensusParams`; the ABCI `/beacon` query and the settlement report's beacon part.
 
 ### 11.1 What was found
@@ -597,3 +597,17 @@ The CometBFT beacon tests, which read `/beacon` and run `dgi beacon-relay` again
 The bounds test of §11.11 and the CometBFT beacon tests pass unchanged.
 
 5. **The suite:** 1,353 tests (1 new), all pass, none skipped, the CometBFT tests included. The mock comparison against `main` (70e2e6d): the experiment is identical, and the evaluation is the same up to the runtime provenance id and the hashes that follow from it. Ruff finds nothing in the changed files.
+
+### 11.13 Fixes to the build: abandoned relay requests are capped
+
+- **Status:** **Proposed** (2026-12-25). Found by the owner's review of `HttpRelay._fetch`. Built with this record. It changes no rule of the state machine and nothing in a block: only how many requests a node's relay has in flight.
+
+1. **What was found** (correcting §9 item 39). §9 item 39 made the relay's timeout strict for its caller. Each request runs in a daemon thread, and the caller stops waiting at its deadline. Socket steps then end by their own timeouts, but DNS resolution has none: a request abandoned while DNS hangs keeps its thread until DNS answers. A validator's relay passes run every second, and nothing capped those threads. A test with DNS that never answers shows the code before this fix leaving one thread per call: 10 after 10 calls.
+
+2. **The fix.** At most `max_in_flight` requests run at once, abandoned ones included, per `HttpRelay`. The default is 2: one can be stuck on a relay whose name does not resolve while the next relay is tried. A call past the cap waits for a slot within its own time, and fails as a relay's failure would if none frees. A request's slot is freed when its thread ends, whether it succeeded, failed or was abandoned.
+
+3. **Honest operation is unchanged.** A request that answers in time holds its slot only while it runs. The tests of §9 items 35 and 39 (a reply too long, too slow, or stalling) pass unchanged.
+
+4. **Test.** `tests/test_beacon.py::test_requests_abandoned_while_dns_hangs_are_capped`: DNS for the relay never answers, and a relay with a 0.1 s timeout is called ten times. Each call ends within its timeout, no more than 2 fetch threads are alive, and all of them end, freeing their slots, once DNS answers. It passes; on the code before this fix, 10 threads were left.
+
+5. **The suite:** see ADR 0007 §40 item 5, which was built with this fix.

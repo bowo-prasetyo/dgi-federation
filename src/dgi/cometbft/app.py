@@ -1,5 +1,10 @@
 """ABCI 2.0 over a socket, for :class:`dgi.orderer.Application` (ADR 0007 §17.2).
 
+The socket is a Unix socket, mode 0600, in a directory of the user's own that no one else may enter
+(mode 0700), so only the user that runs the node can connect: any connection may drive the
+application as CometBFT does, and a request out of order stops the node. A frame longer than
+:func:`max_frame_bytes` or a connection past :data:`MAX_CONNECTIONS` is closed unread (ADR 0007 §40).
+
 CometBFT calls the application on four connections (consensus, mempool, query, snapshot).
 Each message is a protobuf ``Request`` behind its length as a uvarint, answered by a
 ``Response`` framed the same way. Every request is handled under one lock, so the
@@ -50,6 +55,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import threading
 import tomllib
@@ -81,6 +87,7 @@ from ..orderer import (
     submit_to,
 )
 from ..snapshot import (
+    CHUNK_BYTES,
     FORMAT,
     SNAPSHOT_INTERVAL,
     SNAPSHOT_KEEP,
@@ -224,6 +231,19 @@ def _uvarint(n: int) -> bytes:
         else:
             out.append(b)
             return bytes(out)
+
+
+# CometBFT opens four connections to its application (consensus, mempool, query and snapshot); the
+# rest of the cap is room for a CometBFT restarted before its old connections are seen closed.
+MAX_CONNECTIONS = 8
+
+
+def max_frame_bytes(params: ConsensusParams) -> int:
+    """The longest request frame read (ADR 0007 §40 item 2). The largest requests carry a block's
+    operations (``PrepareProposal``, ``ProcessProposal``, ``FinalizeBlock``), at most the block size
+    limit with the votes and their extensions beside them, or a snapshot chunk; twice the larger of
+    the two, with 16 MiB of room for the rest, is well above any honest request."""
+    return 2 * max(params.max_block_bytes, CHUNK_BYTES) + 16 * 1024 * 1024
 
 
 def _read_uvarint(conn: socket.socket) -> int | None:
@@ -591,11 +611,15 @@ def _op_id(tx: str) -> str | None:
         return None
 
 
-def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
+def _serve_connection(app: AbciApplication, conn: socket.socket, max_frame: int | None = None) -> None:
+    limit = max_frame_bytes(app.genesis.params) if max_frame is None else max_frame
     try:
         while True:
             n = _read_uvarint(conn)
             if n is None:
+                return
+            if n > limit:  # closed unread: nothing of it is buffered (ADR 0007 §40 item 2)
+                app.log("frame too long", bytes=n, limit=limit)
                 return
             req = abci.Request()
             req.ParseFromString(_recv_exact(conn, n))
@@ -614,31 +638,90 @@ def _serve_connection(app: AbciApplication, conn: socket.socket) -> None:
         conn.close()
 
 
-def serve(home: Path, cmt_genesis: Path, port: int, cmt_config: Path, snapshot_interval: int = SNAPSHOT_INTERVAL,
-          snapshot_keep: int = SNAPSHOT_KEEP) -> None:
+class SocketError(Exception):
+    """The ABCI socket's path is not safe to listen on (ADR 0007 §40 item 1)."""
+
+
+def check_proxy_app(cmt_config: Path, path: Path) -> None:
+    """CometBFT's ``proxy_app`` is this Unix socket (ADR 0007 §40 item 1)."""
+    proxy = tomllib.loads(cmt_config.read_text()).get("proxy_app")
+    if proxy != f"unix://{path}":
+        raise SocketError(f"proxy_app in {cmt_config} is {proxy!r}, not unix://{path} (ADR 0007 §40)")
+
+
+def listen(path: Path) -> socket.socket:
+    """A Unix socket at ``path``, mode 0600 from its creation, in a directory of the user's own that
+    no one else may enter (ADR 0007 §40 item 1). The directory is made, mode 0700, if it is missing.
+    A socket left at ``path`` by a process that has stopped is replaced; one that answers is not."""
+    path = path.absolute()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.parent.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SocketError(f"{path.parent} must be the user's own with mode 0700, not "
+                          f"{stat.filemode(info.st_mode)} (ADR 0007 §40)")
+    if os.path.lexists(path):
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            raise SocketError(f"{path} exists and is not a socket")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            try:
+                probe.connect(str(path))
+            except (ConnectionRefusedError, FileNotFoundError):
+                os.unlink(path)  # left by a process that has stopped
+            else:
+                raise SocketError(f"another process is listening on {path}")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)  # the socket is 0600 when it is made, not after
+    try:
+        srv.bind(str(path))
+    finally:
+        os.umask(old)
+    srv.listen()
+    return srv
+
+
+def accept_loop(app: AbciApplication, srv: socket.socket, max_connections: int = MAX_CONNECTIONS) -> None:
+    """Serves each connection in a thread of its own, at most ``max_connections`` at once; one past
+    the cap is closed at once (ADR 0007 §40 item 3)."""
+    slots = threading.BoundedSemaphore(max_connections)
+
+    def run(conn: socket.socket) -> None:
+        try:
+            _serve_connection(app, conn)
+        finally:
+            slots.release()
+
+    while True:
+        conn, _ = srv.accept()
+        if not slots.acquire(blocking=False):
+            app.log("connection refused", reason="too many connections", limit=max_connections)
+            conn.close()
+            continue
+        threading.Thread(target=run, args=(conn,), daemon=True).start()
+
+
+def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
+          snapshot_interval: int = SNAPSHOT_INTERVAL, snapshot_keep: int = SNAPSHOT_KEEP) -> None:
     genesis = load_genesis(cmt_genesis)
     check_environment(cmt_genesis)
     check_node_config(cmt_config, genesis.params)
+    socket_path = socket_path.absolute()
+    check_proxy_app(cmt_config, socket_path)
     app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep)
     if genesis.beacon is not None:  # relay the rounds the network waits on (ADR 0009 §3 item 5)
         from ..beacon import HttpRelay, relays_from_env
 
         app.app.start_beacon_relay(HttpRelay(genesis.beacon, relays_from_env()))
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", port))
-    srv.listen()
-    app.log("listening", port=port, height=app.app.info()[0])
-    while True:
-        conn, _ = srv.accept()
-        threading.Thread(target=_serve_connection, args=(app, conn), daemon=True).start()
+    srv = listen(socket_path)
+    app.log("listening", socket=str(socket_path), height=app.app.info()[0])
+    accept_loop(app, srv)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m dgi.cometbft.app", description=__doc__.split("\n")[0])
     parser.add_argument("--home", type=Path, required=True, help="the application's directory")
     parser.add_argument("--genesis", type=Path, required=True, help="CometBFT's genesis.json")
-    parser.add_argument("--port", type=int, required=True, help="the ABCI port on 127.0.0.1")
+    parser.add_argument("--socket", type=Path, required=True, help="the ABCI Unix socket, in a directory of the "
+                        "user's own with mode 0700; CometBFT's proxy_app must be unix://<this path> (ADR 0007 §40)")
     parser.add_argument("--config", type=Path, required=True, help="CometBFT's config.toml, checked against "
                         "the genesis block interval")
     parser.add_argument("--snapshot-interval", type=int, default=SNAPSHOT_INTERVAL,
@@ -646,12 +729,13 @@ def main(argv: list[str] | None = None) -> None:
                              "item 1; a local setting)")
     parser.add_argument("--snapshot-keep", type=int, default=SNAPSHOT_KEEP, help="how many snapshots to keep")
     args = parser.parse_args(argv)
-    serve(args.home, args.genesis, args.port, args.config, args.snapshot_interval, args.snapshot_keep)
+    serve(args.home, args.genesis, args.socket, args.config, args.snapshot_interval, args.snapshot_keep)
 
 
 if __name__ == "__main__":
     main()
 
 
-__all__ = ["AbciApplication", "GenesisMismatch", "check_environment", "check_node_config", "load_genesis", "main", "parse_duration",
+__all__ = ["MAX_CONNECTIONS", "AbciApplication", "GenesisMismatch", "SocketError", "accept_loop", "check_environment",
+           "check_node_config", "check_proxy_app", "listen", "load_genesis", "main", "max_frame_bytes", "parse_duration",
            "serve"]
