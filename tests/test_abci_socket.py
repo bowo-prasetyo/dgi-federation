@@ -19,6 +19,10 @@ from types import SimpleNamespace
 
 import pytest
 
+# The application's ABCI messages need protobuf, which only the CometBFT job installs; it lists this
+# file in ci.yml.
+pytest.importorskip("google.protobuf")
+
 from dgi.cometbft import app as abci_app
 from dgi.cometbft.app import (
     MAX_CONNECTIONS,
