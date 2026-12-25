@@ -6,16 +6,25 @@ replaced by one of another type or value, a field is deleted, or an object gains
 copy is valid canonical JSON, so the orderer's structure check lets it through to the state machine.
 Each must be refused with a ``RegistryError``; any other exception would stop the node (§10.5), and
 in a block, every validator.
+
+A copy whose change is inside a signed body fails its signature check first, so the checks behind the
+signature never see it. The re-signed pass (ADR 0007 §41 item 3) signs each such copy again with the
+key that signed the original, as the holder of that key could, so those checks are reached too. The
+suite's signatures are logged as they are made (:func:`log_signatures`); a signature over a body that
+is not itself part of the payload is not re-signed.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 from collections.abc import Iterator
 from typing import Any
 
 from dgi import schemas
+from dgi.canonical import CanonicalizationError, canonical_bytes
+from dgi.keys import KeyPair
 from dgi.registry import RegistryError, deadline_sensitive, used_id
 
 # Every JSON type, and values at the edges: no float, which the orderer refuses before the state machine.
@@ -95,4 +104,125 @@ def check_malformed(machine: Any, operation: str, payload: Any) -> int:
                                  "(a malformed payload must be refused, ADR 0007 §37)") from e
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
             check_fits(operation, copy_)  # accepted, so it must fit the schema
+    return n
+
+
+# -- the re-signed pass (ADR 0007 §41 item 3) ---------------------------------------------------
+
+# signature -> (the key that made it, network id, purpose, a digest of the canonical body it signs)
+SIGNED: dict[str, tuple[KeyPair, str, str, bytes]] = {}
+_sign = KeyPair.sign  # the real one, for re-signing without logging
+
+
+def _digest(value: Any) -> bytes | None:
+    try:
+        return hashlib.sha256(canonical_bytes(value)).digest()
+    except (CanonicalizationError, TypeError, ValueError):
+        return None
+
+
+def log_signatures() -> None:
+    """Log every signature the suite makes, so the re-signed pass can make the same one again."""
+    def sign(self: KeyPair, network_id: str, purpose: str, body: Any) -> str:
+        sig = _sign(self, network_id, purpose, body)
+        digest = _digest(body)
+        if digest is not None:
+            SIGNED[sig] = (self, network_id, purpose, digest)
+        return sig
+
+    KeyPair.sign = sign  # type: ignore[method-assign]
+
+
+def _unsigned(part: dict) -> dict:
+    """A part without its ``signatures``: what each of them signs, as for a checkpoint
+    (``operations.checkpoint_signing_body``)."""
+    return {k: v for k, v in part.items() if k != "signatures"}
+
+
+def _body_at(value: Any, path: tuple, derived: bool) -> Any:
+    here = _at(value, path)
+    return _unsigned(here) if derived else here
+
+
+def _signatures(payload: Any) -> list[tuple[tuple, tuple, bool, tuple[KeyPair, str, str]]]:
+    """Each signature in ``payload`` that the suite made over a part of it: (the signature's path, the
+    signed part's path, whether the part is signed without its ``signatures``, how it was made)."""
+    paths = list(_paths(payload))
+    digests: dict[bytes, tuple[tuple, bool]] = {}
+    for p in paths:
+        here = _at(payload, p)
+        if isinstance(here, dict | list):
+            digests.setdefault(_digest(here) or b"", (p, False))
+        if isinstance(here, dict) and "signatures" in here:
+            digests.setdefault(_digest(_unsigned(here)) or b"", (p, True))
+    out = []
+    for p in paths:
+        here = _at(payload, p)
+        if isinstance(here, str) and here in SIGNED:
+            key, net, purpose, digest = SIGNED[here]
+            if digest in digests:
+                out.append((p, *digests[digest], (key, net, purpose)))
+    return out
+
+
+def resigned_mutants(payload: Any) -> Iterator[tuple[str, Any]]:
+    """Each malformed copy of ``payload`` whose change is inside a signed part, with every signature
+    over that part made again over the changed part."""
+    signed = _signatures(payload)
+    if not signed:
+        return
+    for how, copy_ in mutants(payload):
+        changed = _changed_path(payload, copy_)
+        if changed is None:
+            continue
+        redo = [(sp, bp, derived, how_made) for sp, bp, derived, how_made in signed if changed[:len(bp)] == bp
+                and changed[:len(sp)] != sp and not (derived and changed[:len(bp) + 1] == bp + ("signatures",))]
+        if not redo:
+            continue
+        try:
+            for sp, bp, derived, (key, net, purpose) in redo:
+                copy_ = _replaced(copy_, sp, _sign(key, net, purpose, _body_at(copy_, bp, derived)))
+        except (CanonicalizationError, TypeError, ValueError, KeyError, IndexError, AttributeError):
+            continue  # the changed part cannot be signed, or is no longer an object, or the signature was deleted
+        yield f"{how}, signed again", copy_
+
+
+def _changed_path(a: Any, b: Any, path: tuple = ()) -> tuple | None:
+    """Where ``b`` first differs from ``a``: the shortest path to a differing value."""
+    if type(a) is not type(b):
+        return path
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return path
+        for k in a:
+            if a[k] != b[k] or type(a[k]) is not type(b[k]):
+                return _changed_path(a[k], b[k], path + (k,))
+        return None
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return path
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y or type(x) is not type(y):
+                return _changed_path(x, y, path + (i,))
+        return None
+    return None if a == b else path
+
+
+def check_resigned(machine: Any, operation: str, payload: Any) -> int:
+    """As :func:`check_malformed`, for the re-signed copies of ``payload``; return how many."""
+    n = 0
+    for how, copy_ in resigned_mutants(payload):
+        n += 1
+        try:
+            used_id(operation, copy_)
+            deadline_sensitive(operation, copy_)
+            machine.role_of(operation, copy_)
+            machine._validate(operation, copy_)
+        except RegistryError:
+            continue
+        except Exception as e:
+            raise AssertionError(f"{operation} with {how} raised {type(e).__name__}: {e} "
+                                 "(a malformed payload must be refused, even signed, ADR 0007 §41)") from e
+        if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
+            check_fits(operation, copy_)
     return n

@@ -23,7 +23,11 @@
       ],
       "properties": {
         "group": {
-          "type": "string"
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "A group identifier, or null for the operator's own group (as declareAffiliation)."
         },
         "network_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"

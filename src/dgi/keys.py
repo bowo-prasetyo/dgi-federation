@@ -67,7 +67,9 @@ def encode_public_key(key: Ed25519PublicKey) -> str:
 def decode_public_key(text: str) -> Ed25519PublicKey:
     """The key a text names. Only the canonical text of a key is taken (ADR 0007 §39), so two key
     texts name the same key exactly when they are equal."""
-    if not isinstance(text, str) or not text.startswith(KEY_PREFIX):
+    if not isinstance(text, str):  # never sliced or read: any value but text is refused (ADR 0007 §41)
+        raise ValueError(f"a public key is text, not {type(text).__name__}")  # noqa: TRY004
+    if not text.startswith(KEY_PREFIX):
         raise ValueError(f"unsupported public key encoding: {text[:16]}...")
     return Ed25519PublicKey.from_public_bytes(_unb64(text[len(KEY_PREFIX):]))
 

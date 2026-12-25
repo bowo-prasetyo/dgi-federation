@@ -6,6 +6,7 @@ methods were moved here from it, unchanged."""
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .. import acceptance, records, schemas, selection
@@ -36,6 +37,7 @@ from . import (
 # A checkpoint names a committed height, final under §6.1 (Amendment 19, §36.3 item 8). Ledgers written
 # before it said "local_mock", accepted only under ``ConsensusParams.local_mock_finality``.
 FINALITY_STATUS = "finalized"
+_TASK_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
 LEGACY_FINALITY_STATUS = "local_mock"
 # Why a role moved on without the holder's contribution (ADR 0004). Each is a liveness
 # event, never an epistemic result, and each names who may record it:
@@ -81,8 +83,10 @@ def _check_requirements(req: Any) -> None:
     if "attestations" in req and (not isinstance(n, int) or isinstance(n, bool) or not MIN_ATTESTATIONS < n <= 16):
         raise RegistryError(f"requirements.attestations must be an integer above {MIN_ATTESTATIONS}, at most 16, and "
                             "is left out at the default (ADR 0007 §7.4 item 2)")
+    # A rule object that is present is an object: a present null is refused, not read as absent, since
+    # the draw reads it as present (ADR 0007 §41).
     lv = req.get("liveness")
-    if lv is not None and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
+    if "liveness" in req and (not isinstance(lv, dict) or set(lv) != {"min_assigned", "max_missed_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in lv.values())
                            or lv["max_missed_permille"] > 1000 or lv == selection.LIVENESS_DEFAULT):
         raise RegistryError("requirements.liveness needs integers min_assigned and max_missed_permille "
@@ -90,7 +94,8 @@ def _check_requirements(req: Any) -> None:
     if (req["mode"] == "fixed") != ("fixed_roles" in req):
         raise RegistryError("fixed_roles is required for, and only for, mode 'fixed'")
     if "fixed_roles" in req and (not isinstance(req["fixed_roles"], dict)
-                                 or set(req["fixed_roles"]) != set(selection.ROLES)):
+                                 or set(req["fixed_roles"]) != set(selection.ROLES)
+                                 or not all(isinstance(n, str) for n in req["fixed_roles"].values())):
         raise RegistryError("fixed_roles must name one node per role")
     if (req["mode"] in selection.ELIGIBLE_MODES) != ("reviewer_eligibility" in req):
         raise RegistryError("reviewer_eligibility is required for, and only for, modes "
@@ -98,7 +103,7 @@ def _check_requirements(req: Any) -> None:
     if (req["mode"] == "eligible_contributors") != ("contributor_eligibility" in req):
         raise RegistryError("contributor_eligibility is required for, and only for, mode 'eligible_contributors'")
     crules = req.get("contributor_eligibility")
-    if crules is not None and (not isinstance(crules, dict)
+    if "contributor_eligibility" in req and (not isinstance(crules, dict)
                                or set(crules) != {"min_contributions", "min_right_permille", "min_operators"}
                                or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                                           for v in crules.values())
@@ -111,19 +116,19 @@ def _check_requirements(req: Any) -> None:
     if (req["mode"] == "complementary_pairs") != ("pair_complementarity" in req):
         raise RegistryError("pair_complementarity is required for, and only for, mode 'complementary_pairs'")
     pc = req.get("pair_complementarity")
-    if pc is not None and (not isinstance(pc, dict) or set(pc) != {"min_pairs", "max_p_permille"}
+    if "pair_complementarity" in req and (not isinstance(pc, dict) or set(pc) != {"min_pairs", "max_p_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pc.values())
                            or pc["max_p_permille"] > 1000):
         raise RegistryError("pair_complementarity needs integers min_pairs and max_p_permille (permille: 0..1000)")
     if (req["mode"] == "rescue_pairs") != ("pair_rescue" in req):
         raise RegistryError("pair_rescue is required for, and only for, mode 'rescue_pairs'")
     pr = req.get("pair_rescue")
-    if pr is not None and (not isinstance(pr, dict) or set(pr) != {"min_failures", "max_p_permille"}
+    if "pair_rescue" in req and (not isinstance(pr, dict) or set(pr) != {"min_failures", "max_p_permille"}
                            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pr.values())
                            or pr["max_p_permille"] > 1000):
         raise RegistryError("pair_rescue needs integers min_failures and max_p_permille (permille: 0..1000)")
     prules = req.get("paired_contributor_eligibility")
-    if prules is not None and (not isinstance(prules, dict)
+    if "paired_contributor_eligibility" in req and (not isinstance(prules, dict)
                                or set(prules) != {"min_discordant", "max_p_permille", "min_operators"}
                                or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                                           for v in prules.values())
@@ -131,7 +136,9 @@ def _check_requirements(req: Any) -> None:
         raise RegistryError("paired_contributor_eligibility needs integers min_discordant, max_p_permille "
                             "(permille: 0..1000) and min_operators")
     rules = req.get("reviewer_eligibility")
-    if rules is not None and (set(rules) != {"min_reviews", "max_missed_permille", "max_false_rejection_permille"}
+    if "reviewer_eligibility" in req and (not isinstance(rules, dict)
+                                          or set(rules) != {"min_reviews", "max_missed_permille",
+                                                            "max_false_rejection_permille"}
                               or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                                          for v in rules.values())
                               or max(rules["max_missed_permille"], rules["max_false_rejection_permille"]) > 1000):
@@ -427,6 +434,15 @@ class RoleRules:
                                 "(registration_window; ADR 0007 §31.3 item 1)")
         if wid in self.state.workflows or wid in self.state.checkpoints_by_workflow:
             raise RegistryError(f"workflow {wid} already exists")
+        # Each is read when the registration is applied: a task hash that was not checked here stopped
+        # every validator in the block (ADR 0007 §41).
+        th, tid = body["task_hash"], body["task_id"]
+        if not isinstance(th, str) or not _TASK_HASH.match(th):
+            raise RegistryError("task_hash is a sha256: hash of 64 lowercase hexadecimal digits")
+        if not isinstance(tid, str) or not _IDENTIFIER.match(tid):
+            raise RegistryError("task_id is not a valid identifier")
+        if not isinstance(body["workflow_type"], str):
+            raise RegistryError("workflow_type is text")
         rid, rkey = body["requester_id"], body["requester_public_key"]
         if not isinstance(rid, str) or not _IDENTIFIER.match(rid) or rid in self.state.nodes:
             raise RegistryError("requester_id must be an identifier that is not a node id")

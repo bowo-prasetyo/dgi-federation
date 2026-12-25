@@ -17,18 +17,20 @@ os.environ.setdefault("DGI_CHECK_APP_HASH", "1")
 # one-time key it used up (ADR 0007 Amendment 13, dgi.registry.ONE_TIME_KEYS).
 os.environ.setdefault("DGI_CHECK_REPLAY", "1")
 # In each test module, the first application of each operation also has its malformed copies checked:
-# each must be refused, never raise anything else (ADR 0007 §37 item 4, tests/malformed.py).
+# each must be refused, never raise anything else (ADR 0007 §37 item 4, tests/malformed.py). So must
+# each copy changed inside a signed part and signed again with the same key (§41 item 3).
 os.environ.setdefault("DGI_CHECK_MALFORMED", "1")
 # Every payload applied in every test, and every malformed copy the state machine would accept, fits its
 # operation's schema (src/dgi/schemas/operations, docs/phase2/OPERATION_SCHEMAS.md).
 os.environ.setdefault("DGI_CHECK_SCHEMAS", "1")
 
 MALFORMED_CHECKED: dict[str, int] = {}  # operation -> malformed copies checked, over the session
+RESIGNED_CHECKED: dict[str, int] = {}  # operation -> of them, copies signed again (§41 item 3)
 _malformed_seen: set[str] = set()  # the operations checked in the current module
 
 
 def _check_malformed_on_apply() -> None:
-    from malformed import check_fits, check_malformed
+    from malformed import check_fits, check_malformed, check_resigned, log_signatures
 
     from dgi.registry import (
         CODE_APPLIED,
@@ -38,6 +40,8 @@ def _check_malformed_on_apply() -> None:
     )
 
     real = StateMachine.apply
+    if os.environ.get("DGI_CHECK_MALFORMED") == "1":
+        log_signatures()
 
     def apply(self, operation, payload, context):
         if operation != INCLUSION_REPORTS and isinstance(operation, str) and operation in self.handlers() \
@@ -51,6 +55,8 @@ def _check_malformed_on_apply() -> None:
                 _malformed_seen.add(operation)
                 MALFORMED_CHECKED[operation] = MALFORMED_CHECKED.get(operation, 0) + \
                     check_malformed(self, operation, payload)
+                RESIGNED_CHECKED[operation] = RESIGNED_CHECKED.get(operation, 0) + \
+                    check_resigned(self, operation, payload)
         result = real(self, operation, payload, context)
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1" and result.code == CODE_APPLIED \
                 and operation != INCLUSION_REPORTS:
@@ -81,6 +87,11 @@ def pytest_terminal_summary(terminalreporter):
     terminalreporter.write_line(
         f"malformed payloads (ADR 0007 §37): {sum(MALFORMED_CHECKED.values())} copies of {len(MALFORMED_CHECKED)} "
         f"of {len(every)} operations refused" + (f"; not applied in these tests: {', '.join(missing)}" if missing else ""))
+    resigned = {op for op, n in RESIGNED_CHECKED.items() if n}
+    terminalreporter.write_line(
+        f"signed again (ADR 0007 §41): {sum(RESIGNED_CHECKED.values())} copies of {len(resigned)} operations refused"
+        + (f"; none signed again for: {', '.join(sorted(set(MALFORMED_CHECKED) - resigned))}"
+           if set(MALFORMED_CHECKED) - resigned else ""))
 
 
 @pytest.fixture(scope="session")
