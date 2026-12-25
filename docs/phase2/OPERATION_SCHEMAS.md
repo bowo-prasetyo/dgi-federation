@@ -13,8 +13,9 @@ their definitions through `src/dgi/schemas/operation_common.schema.json`.
   payload it applies (`tests/conftest.py`, on by default, turned off with `DGI_CHECK_SCHEMAS=0`).
 - **A malformed copy the state machine accepts also fits.** The standing check of ADR 0007 §37 makes
   one-change copies of the first payload of each operation in each test module. Each copy the state
-  machine would accept must fit the schema too. This is how the schemas were checked against the rules,
-  and it keeps them in step when a rule changes.
+  machine would accept must fit the schema too. So must each copy changed inside a signed part and
+  signed again with the same key (ADR 0007 §41), which reaches the checks behind the signature. This
+  is how the schemas were checked against the rules, and it keeps them in step when a rule changes.
 - **A payload that fits may still be refused.** A schema can't see the state: whether a node exists, a
   signature verifies, a deadline has passed or a full payload equals what the state machine computes.
   It checks shape only.

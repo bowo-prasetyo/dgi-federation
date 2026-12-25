@@ -47,6 +47,9 @@ class Task:
         if d.get("kind") not in ("math", "code", "general"):
             raise ValueError(f"task {d.get('task_id')}: unknown kind {d.get('kind')!r}")
         verifier = d.get("verifier", {"type": "none"})
+        # Read with .get below: anything but an object is refused here, as a ValueError (ADR 0007 §41).
+        if not isinstance(verifier, dict) or not isinstance(d.get("reference", {}), dict):
+            raise ValueError(f"task {d.get('task_id')}: verifier and reference must be objects")  # noqa: TRY004
         try:
             answers.validate(verifier)
         except ValueError as e:

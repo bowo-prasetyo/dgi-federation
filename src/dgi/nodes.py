@@ -472,6 +472,8 @@ class NodeRules:
         body = payload.get("body")
         if not isinstance(body, dict) or not isinstance(body.get("node_id"), str):
             raise RegistryError("an activation carries a body naming its node")
+        if set(body) != {"network_id", "node_id"}:  # as its schema says (ADR 0007 §41)
+            raise RegistryError("an activation's body has exactly network_id and node_id")
         if body.get("network_id") != self.network_id:
             raise RegistryError("activation for a different network")
         rec = self.node(body["node_id"])

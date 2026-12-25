@@ -277,11 +277,13 @@ class ValidatorRules:
 
     def _new_key(self, key: Any, body: dict[str, Any], signature: Any, purpose: str) -> None:
         """A consensus key never used before, and no other kind of key, held by its signer (§34.3 item 2)."""
-        try:
-            raw = consensus_key_bytes(key) if isinstance(key, str) else None
-            decode_public_key(key)
-        except ValueError:
-            raw = None
+        raw = None
+        if isinstance(key, str):  # a key that is not text is refused before it is decoded (ADR 0007 §41)
+            try:
+                raw = consensus_key_bytes(key)
+                decode_public_key(key)
+            except ValueError:
+                raw = None
         if raw is None or len(raw) != 32:
             raise _error("a validator key is an Ed25519 public key")
         if key in self.state.validators or any(p["subject"] == key for p in self.state.validator_proposals.values()):

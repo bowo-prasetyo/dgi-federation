@@ -126,7 +126,8 @@ class CalibrationRules:
                       payload["signature"]):
             raise RegistryError("invalid calibration reveal signature")
         hashes = body["task_hashes"]
-        if not isinstance(hashes, list) or hashes != sorted(set(hashes)) or not isinstance(body["salt"], str):
+        if not isinstance(hashes, list) or not all(isinstance(h, str) for h in hashes) \
+                or hashes != sorted(set(hashes)) or not isinstance(body["salt"], str):
             raise RegistryError("task_hashes must be a sorted list without repeats, and salt a string")
         sealed = body.get("sealed_tasks")
         if sealed is not None:  # sealed answers (ADR 0001 §18): every task, in full, under its hash
