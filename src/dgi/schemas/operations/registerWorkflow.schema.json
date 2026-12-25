@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/registerWorkflow.schema.json",
+  "title": "registerWorkflow",
+  "description": "Register a workflow for a task, signed by its requester.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operation",
+    "requester_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "comparison",
+        "network_id",
+        "register_by",
+        "requester_id",
+        "requester_public_key",
+        "requirements",
+        "seed_delay",
+        "task_hash",
+        "task_id",
+        "workflow_id",
+        "workflow_type"
+      ],
+      "properties": {
+        "checks_commitment": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "comparison": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "description": "How answers are compared: the verifier's type and the parameters it needs."
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "register_by": {
+          "type": "integer"
+        },
+        "requester_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "requester_public_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        },
+        "requirements": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "independence",
+            "insufficient_policy",
+            "mode",
+            "task_kind"
+          ],
+          "properties": {
+            "acceptance": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "agreed",
+                "partial_check"
+              ],
+              "properties": {
+                "agreed": {
+                  "type": "string"
+                },
+                "partial_check": {
+                  "type": "string"
+                }
+              }
+            },
+            "answer_deadline": {
+              "type": "integer"
+            },
+            "contributor_eligibility": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "min_contributions",
+                "min_operators",
+                "min_right_permille"
+              ],
+              "properties": {
+                "min_contributions": {
+                  "type": "integer"
+                },
+                "min_operators": {
+                  "type": "integer"
+                },
+                "min_right_permille": {
+                  "type": "integer"
+                }
+              }
+            },
+            "deadline": {
+              "type": "integer"
+            },
+            "fixed_roles": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "derivation",
+                "hypothesis",
+                "review"
+              ],
+              "properties": {
+                "derivation": {
+                  "type": "string"
+                },
+                "hypothesis": {
+                  "type": "string"
+                },
+                "review": {
+                  "type": "string"
+                }
+              }
+            },
+            "independence": {
+              "type": "string"
+            },
+            "insufficient_policy": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "paired_contributor_eligibility": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "max_p_permille",
+                "min_discordant",
+                "min_operators"
+              ],
+              "properties": {
+                "max_p_permille": {
+                  "type": "integer"
+                },
+                "min_discordant": {
+                  "type": "integer"
+                },
+                "min_operators": {
+                  "type": "integer"
+                }
+              }
+            },
+            "reveal_deadline": {
+              "type": "integer"
+            },
+            "reviewer_eligibility": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "max_false_rejection_permille",
+                "max_missed_permille",
+                "min_reviews"
+              ],
+              "properties": {
+                "max_false_rejection_permille": {
+                  "type": "integer"
+                },
+                "max_missed_permille": {
+                  "type": "integer"
+                },
+                "min_reviews": {
+                  "type": "integer"
+                }
+              }
+            },
+            "synthesis_deadline": {
+              "type": "integer"
+            },
+            "task_kind": {
+              "type": "string"
+            }
+          },
+          "description": "The workflow's requirements. The fields listed are those the tests set; the state machine checks each field it knows; other fields are not read."
+        },
+        "seed_delay": {
+          "type": "integer"
+        },
+        "task_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "task_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "workflow_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "workflow_type": {
+          "type": "string"
+        }
+      }
+    },
+    "operation": {
+      "description": "Required; its value is not read. Clients write the operation's name."
+    },
+    "requester_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

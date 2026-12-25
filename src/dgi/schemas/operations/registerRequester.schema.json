@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/registerRequester.schema.json",
+  "title": "registerRequester",
+  "description": "Register a requester, signed by its operator and by the requester key (ADR 0007 \u00a723).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature",
+    "requester_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "operator_id",
+        "requester_id",
+        "requester_public_key"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "requester_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "requester_public_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    },
+    "requester_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

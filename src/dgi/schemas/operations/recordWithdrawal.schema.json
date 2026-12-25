@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/recordWithdrawal.schema.json",
+  "title": "recordWithdrawal",
+  "description": "A contributor's withdrawal from its role. A request carries only the signed body; the state machine computes the reassignment. A payload carrying more must equal what it computes (ADR 0007 \u00a713).",
+  "anyOf": [
+    {
+      "description": "The request: the state machine computes the rest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "network_id",
+            "node_id",
+            "reason",
+            "role",
+            "signer_id",
+            "signer_kind",
+            "workflow_id"
+          ],
+          "properties": {
+            "network_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "node_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "signer_id": {
+              "type": "string"
+            },
+            "signer_kind": {
+              "type": "string"
+            },
+            "workflow_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            }
+          }
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+            },
+            {
+              "const": ""
+            }
+          ],
+          "description": "Empty when the ledger itself withdraws the contributor (signer_kind ledger)."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "body",
+        "grants",
+        "result",
+        "signature"
+      ],
+      "properties": {
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "network_id",
+            "node_id",
+            "reason",
+            "role",
+            "signer_id",
+            "signer_kind",
+            "workflow_id"
+          ],
+          "properties": {
+            "network_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "node_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "signer_id": {
+              "type": "string"
+            },
+            "signer_kind": {
+              "type": "string"
+            },
+            "workflow_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            }
+          }
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "authorization_epoch",
+              "authorization_proof",
+              "capability",
+              "consistency_class",
+              "constraints",
+              "grant_id",
+              "issuer",
+              "issuer_sequence",
+              "network_id",
+              "nonce",
+              "operation",
+              "previous_state_hash",
+              "subject"
+            ],
+            "properties": {
+              "authorization_epoch": {
+                "type": "integer"
+              },
+              "authorization_proof": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "resource",
+                  "scope"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "role",
+                      "task_kind",
+                      "workflow_id"
+                    ],
+                    "properties": {
+                      "role": {
+                        "type": "string"
+                      },
+                      "task_kind": {
+                        "type": "string"
+                      },
+                      "workflow_id": {
+                        "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                      }
+                    }
+                  }
+                }
+              },
+              "consistency_class": {
+                "type": "string"
+              },
+              "constraints": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "delegation",
+                  "expires_at",
+                  "max_uses",
+                  "valid_from"
+                ],
+                "properties": {
+                  "delegation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "allowed"
+                    ],
+                    "properties": {
+                      "allowed": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "expires_at": {
+                    "type": "integer"
+                  },
+                  "max_uses": {
+                    "type": "integer"
+                  },
+                  "valid_from": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "grant_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "issuer": {
+                "type": "string"
+              },
+              "issuer_sequence": {
+                "type": "integer"
+              },
+              "network_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "previous_state_hash": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+              },
+              "subject": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "node_id"
+                ],
+                "properties": {
+                  "node_id": {
+                    "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "assignments",
+            "constraints_applied",
+            "outcome",
+            "unmet",
+            "weakened"
+          ],
+          "properties": {
+            "assignments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "node_id",
+                  "operator_id",
+                  "role"
+                ],
+                "properties": {
+                  "node_id": {
+                    "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                  },
+                  "operator_id": {
+                    "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "constraints_applied": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "inactive_nodes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "notes": {
+              "type": "array"
+            },
+            "outcome": {
+              "type": "string"
+            },
+            "preferences": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unmet": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "weakened": {
+              "type": "array"
+            }
+          }
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+            },
+            {
+              "const": ""
+            }
+          ],
+          "description": "Empty when the ledger itself withdraws the contributor (signer_kind ledger)."
+        }
+      },
+      "description": "The full form: it must equal, field for field, what the state machine computes."
+    }
+  ]
+}

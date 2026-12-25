@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/missedReveal.schema.json",
+  "title": "missedReveal",
+  "description": "Record that a workflow's requester missed its reveal deadline. Anyone may submit it; the state machine checks the deadline (ADR 0007 \u00a723).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "network_id",
+    "workflow_id"
+  ],
+  "properties": {
+    "network_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    },
+    "workflow_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    }
+  }
+}

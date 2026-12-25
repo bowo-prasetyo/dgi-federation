@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/attestChecks.schema.json",
+  "title": "attestChecks",
+  "description": "A registered checker's signed outcomes of a workflow's objective checks (ADR 0007 Amendment 8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checker_id",
+        "network_id",
+        "outcomes",
+        "workflow_id"
+      ],
+      "properties": {
+        "checker_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "outcomes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "complete",
+              "detail",
+              "method",
+              "outcome"
+            ],
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Each role's check outcome, under the role's name."
+        },
+        "workflow_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    "signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

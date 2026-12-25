@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/proposeValidatorPower.schema.json",
+  "title": "proposeValidatorPower",
+  "description": "A proposal to change a validator's voting power (ADR 0007 \u00a734).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "last_change",
+        "network_id",
+        "operator_id",
+        "power",
+        "valid_until",
+        "validator_key"
+      ],
+      "properties": {
+        "last_change": {
+          "type": "integer"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "power": {
+          "type": "integer"
+        },
+        "valid_until": {
+          "type": "integer"
+        },
+        "validator_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

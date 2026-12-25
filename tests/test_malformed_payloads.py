@@ -92,6 +92,7 @@ def test_the_check_finds_a_handler_that_raises_on_a_malformed_copy(fed, monkeypa
         return lambda: None
 
     monkeypatch.setattr(m, "handlers", lambda: {"activateNode": careless})
+    monkeypatch.setenv("DGI_CHECK_SCHEMAS", "0")  # this made-up payload fits no schema: check crashes alone
     with pytest.raises(AssertionError, match=r"activateNode with body/n = .* raised TypeError"):
         check_malformed(m, "activateNode", payload)
 

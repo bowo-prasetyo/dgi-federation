@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/beaconRound.schema.json",
+  "title": "beaconRound",
+  "description": "A randomness round: a drand quicknet round relayed by a validator, or the local stand-in beacon's value (ADR 0009).",
+  "oneOf": [
+    {
+      "description": "A drand quicknet round, relayed by a validator: only a round a waiting use names is recorded (ADR 0009 \u00a73 item 5).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "source",
+        "round",
+        "signature"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "source": {
+          "const": "drand"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$",
+          "description": "The round's BLS signature, in hex, as drand publishes it."
+        }
+      }
+    },
+    {
+      "description": "The local stand-in beacon's next round, on a network that names it: the value follows from the seed and the round.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "beacon_seed",
+        "network_id",
+        "round",
+        "source",
+        "value"
+      ],
+      "properties": {
+        "beacon_seed": {
+          "type": "string"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "const": "local-standin-beacon"
+        },
+        "value": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        }
+      }
+    }
+  ]
+}

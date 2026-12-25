@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/registerChecker.schema.json",
+  "title": "registerChecker",
+  "description": "Register an objective checker, signed by its operator and by the checker key (ADR 0007 Amendment 8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "checker_signature",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checker_id",
+        "checker_public_key",
+        "environment",
+        "network_id",
+        "operator_id",
+        "operator_public_key"
+      ],
+      "properties": {
+        "checker_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "checker_public_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        },
+        "environment": {
+          "description": "The checker's environment. The state machine checks only that it names software_hash and dependencies; the body is signed, so what is sent is what the operator signed.",
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "software_hash",
+            "dependencies"
+          ],
+          "properties": {
+            "software_hash": {
+              "description": "The checker software's hash; not checked."
+            },
+            "dependencies": {
+              "description": "The checker's dependencies and their versions; not checked."
+            }
+          }
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_public_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        }
+      }
+    },
+    "checker_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

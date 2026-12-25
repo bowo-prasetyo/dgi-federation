@@ -12,6 +12,7 @@ test clock (``DrandFlow``); clocks with a faulty third on the simulated network.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import time
 from pathlib import Path
@@ -251,6 +252,24 @@ def test_a_draw_names_its_round_at_registration_and_it_stands_at_the_next_block(
     f.reg.record_role_assignment(full)
     # The round is no longer wanted: the draw's use and its round are gone from the state.
     assert f.use("draw") is None and r not in f.m.state.drand_rounds and r not in f.m.state.beacon_wanted
+
+
+def test_a_full_role_assignment_that_writes_0_for_false_is_refused(cfg):
+    """A full payload must equal the draw as encoded: JSON ``0`` is not ``false``, though Python's ``==``
+    says it is (ADR 0007 §38). Before §38 this payload was taken, and the draw recorded in its place."""
+    f = DrandFlow(cfg, number_task(), register=False)
+    f.reg.register_workflow(f.registration())
+    f.tick()
+    f.relay(f.named("draw"))
+    full = f.reg.prepare_role_assignment(f.wid)
+    delegation = full["grants"][0]["constraints"]["delegation"]
+    assert delegation["allowed"] is False
+    variant = copy.deepcopy(full)
+    variant["grants"][0]["constraints"]["delegation"]["allowed"] = 0
+    with pytest.raises(RegistryError, match="does not match the draw"):
+        f.reg.record_role_assignment(variant)
+    f.reg.record_role_assignment(full)
+    assert f.m.state.workflows[f.wid].assignment == full
 
 
 def test_a_naming_whose_next_block_comes_too_late_is_renamed_and_its_round_refused(cfg):

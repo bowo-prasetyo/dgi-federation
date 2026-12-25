@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/updateProvenance.schema.json",
+  "title": "updateProvenance",
+  "description": "Update a node's provenance: the payload is the update itself, as provenance_update.schema.json describes it.",
+  "$ref": "https://dgi-federation.invalid/schemas/provenance_update.schema.json"
+}

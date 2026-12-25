@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/recordCheckpoint.schema.json",
+  "title": "recordCheckpoint",
+  "description": "A research checkpoint: the payload is the checkpoint itself, as checkpoint.schema.json describes it.",
+  "$ref": "https://dgi-federation.invalid/schemas/checkpoint.schema.json"
+}

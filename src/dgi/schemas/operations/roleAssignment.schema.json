@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/roleAssignment.schema.json",
+  "title": "roleAssignment",
+  "description": "Ask for a workflow's roles to be drawn. A request carries only the network and the workflow; the state machine computes the assignment. A payload carrying more must equal what it computes (ADR 0007 \u00a713).",
+  "anyOf": [
+    {
+      "description": "The request: the state machine computes the rest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "workflow_id"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "workflow_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assignments",
+        "constraints_applied",
+        "grants",
+        "independence_evidence",
+        "insufficient_policy",
+        "mode",
+        "network_id",
+        "notes",
+        "outcome",
+        "pool_hash",
+        "pool_height",
+        "preferences",
+        "rankings",
+        "seed",
+        "selection_protocol",
+        "unmet",
+        "weakened",
+        "workflow_id"
+      ],
+      "properties": {
+        "assignments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "node_id",
+              "operator_id",
+              "role"
+            ],
+            "properties": {
+              "node_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "operator_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "constraints_applied": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "authorization_epoch",
+              "authorization_proof",
+              "capability",
+              "consistency_class",
+              "constraints",
+              "grant_id",
+              "issuer",
+              "issuer_sequence",
+              "network_id",
+              "nonce",
+              "operation",
+              "previous_state_hash",
+              "subject"
+            ],
+            "properties": {
+              "authorization_epoch": {
+                "type": "integer"
+              },
+              "authorization_proof": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "resource",
+                  "scope"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "role",
+                      "task_kind",
+                      "workflow_id"
+                    ],
+                    "properties": {
+                      "role": {
+                        "type": "string"
+                      },
+                      "task_kind": {
+                        "type": "string"
+                      },
+                      "workflow_id": {
+                        "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                      }
+                    }
+                  }
+                }
+              },
+              "consistency_class": {
+                "type": "string"
+              },
+              "constraints": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "delegation",
+                  "expires_at",
+                  "max_uses",
+                  "valid_from"
+                ],
+                "properties": {
+                  "delegation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "allowed"
+                    ],
+                    "properties": {
+                      "allowed": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "expires_at": {
+                    "type": "integer"
+                  },
+                  "max_uses": {
+                    "type": "integer"
+                  },
+                  "valid_from": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "grant_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "issuer": {
+                "type": "string"
+              },
+              "issuer_sequence": {
+                "type": "integer"
+              },
+              "network_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "previous_state_hash": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+              },
+              "subject": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "node_id"
+                ],
+                "properties": {
+                  "node_id": {
+                    "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "independence_evidence": {
+          "type": "string"
+        },
+        "insufficient_policy": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "pool_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "pool_height": {
+          "type": "integer"
+        },
+        "preferences": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rankings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "derivation",
+            "hypothesis",
+            "review"
+          ],
+          "properties": {
+            "derivation": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "hypothesis": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "review": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "readmitted": {
+          "type": "array"
+        },
+        "seed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "height",
+            "round",
+            "source",
+            "value"
+          ],
+          "properties": {
+            "candidates": {
+              "type": "integer"
+            },
+            "chain_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The drand chain's hash, in hex."
+            },
+            "confirmed_time_ms": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            },
+            "namings": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "round": {
+              "type": "integer"
+            },
+            "source": {
+              "type": "string"
+            },
+            "stood_at": {
+              "type": "integer"
+            },
+            "stood_time_ms": {
+              "type": "integer"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "selection_protocol": {
+          "type": "string"
+        },
+        "unmet": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "weakened": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workflow_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "correlated_pairs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "In complementary_pairs mode: the pairs of nodes found correlated, as 'a|b'."
+        },
+        "poor_rescuers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "In rescue_pairs mode: the pairs ruled out as poor rescuers, as 'h>d'."
+        }
+      },
+      "description": "The full form: it must equal, field for field, what the state machine computes."
+    }
+  ]
+}

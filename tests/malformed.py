@@ -11,9 +11,11 @@ in a block, every validator.
 from __future__ import annotations
 
 import copy
+import os
 from collections.abc import Iterator
 from typing import Any
 
+from dgi import schemas
 from dgi.registry import RegistryError, deadline_sensitive, used_id
 
 # Every JSON type, and values at the edges: no float, which the orderer refuses before the state machine.
@@ -65,6 +67,14 @@ def mutants(payload: Any) -> Iterator[tuple[str, Any]]:
             yield f"{where} with an extra field", _replaced(payload, path, {**here, "zz_extra": 1})
 
 
+def check_fits(operation: str, payload: Any) -> None:
+    """``payload``, which the state machine accepts, fits ``operation``'s schema."""
+    try:
+        schemas.validate_operation(operation, payload)
+    except schemas.SchemaError as e:
+        raise AssertionError(f"the state machine accepts a payload its schema refuses: {e}") from e
+
+
 def check_malformed(machine: Any, operation: str, payload: Any) -> int:
     """Validate every malformed copy of ``payload`` against ``machine``'s current state, as ``apply``
     and ``check`` would, and read it as the orderer does; return how many were checked. Raises
@@ -79,8 +89,10 @@ def check_malformed(machine: Any, operation: str, payload: Any) -> int:
             machine.role_of(operation, copy_)
             machine._validate(operation, copy_)
         except RegistryError:
-            pass
+            continue
         except Exception as e:
             raise AssertionError(f"{operation} with {how} raised {type(e).__name__}: {e} "
                                  "(a malformed payload must be refused, ADR 0007 §37)") from e
+        if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
+            check_fits(operation, copy_)  # accepted, so it must fit the schema
     return n

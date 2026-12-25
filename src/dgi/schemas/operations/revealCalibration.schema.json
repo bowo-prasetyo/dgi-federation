@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/revealCalibration.schema.json",
+  "title": "revealCalibration",
+  "description": "A supplier's reveal of a committed calibration set (ADR 0007 \u00a733).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "salt",
+        "set_id",
+        "supplier_id",
+        "task_hashes"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "salt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        },
+        "sealed_tasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "answer_format",
+              "kind",
+              "prompt",
+              "reference",
+              "task_id",
+              "verifier"
+            ],
+            "properties": {
+              "answer_format": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "task_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "reference": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "The reference answer, in the form its verifier reads."
+              },
+              "verifier": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "How an answer is checked: a type and its parameters."
+              }
+            }
+          },
+          "propertyNames": {
+            "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+          },
+          "description": "Each task of the set, under its task hash, when the set is revealed with its tasks."
+        },
+        "set_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "supplier_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "task_hashes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}
