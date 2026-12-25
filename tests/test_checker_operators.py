@@ -94,11 +94,16 @@ def test_a_listed_operator_runs_no_nodes(cfg):
     assert open_flow.reg.state.nodes[spec.node_id].operator_id == "checker-operator-1"
 
 
+# Real keys: the genesis takes an operator key only in its canonical text (ADR 0007 §39).
+KA, KB, KC = (KeyPair.from_seed(bytes([i]) * 32).public for i in (1, 2, 3))
+
+
 @pytest.mark.parametrize("operators, match", [
-    ((("op-1", "ed25519:a"),), "at least two"),
-    ((("op-1", "ed25519:a"), ("op-1", "ed25519:b")), "appears twice"),
-    ((("op-1", "ed25519:a"), ("", "ed25519:b")), "an operator id and a public key"),
-    ((("op-1", "ed25519:a"), ("op-2", "")), "an operator id and a public key"),
+    ((("op-1", KA),), "at least two"),
+    ((("op-1", KA), ("op-1", KB)), "appears twice"),
+    ((("op-1", KA), ("", KB)), "an operator id and a public key"),
+    ((("op-1", KA), ("op-2", "")), "an operator id and a public key"),
+    ((("op-1", KA), ("op-2", "ed25519:b")), "an operator id and a public key"),
 ])
 def test_the_genesis_refuses_a_list_of_fewer_than_two_operators_or_one_named_twice(operators, match):
     with pytest.raises(GenesisError, match=match):
@@ -108,12 +113,12 @@ def test_the_genesis_refuses_a_list_of_fewer_than_two_operators_or_one_named_twi
 def test_the_list_is_in_the_genesis_hash_and_the_open_mode_keeps_the_old_hash():
     """Amendment 10 item 1. A genesis in the open mode writes no list, so its hash, and every
     recovery certificate signed over it, is unchanged."""
-    a = (("op-1", "ed25519:a"), ("op-2", "ed25519:b"))
+    a = (("op-1", KA), ("op-2", KB))
     open_genesis = Genesis("dgi-test")
     assert "checker_operators" not in open_genesis.to_dict()
     hashes = {genesis_hash(g) for g in (open_genesis, Genesis("dgi-test", checker_operators=a),
-                                         Genesis("dgi-test", checker_operators=(a[0], ("op-2", "ed25519:c"))),
-                                         Genesis("dgi-test", checker_operators=(a[0], ("op-3", "ed25519:b"))))}
+                                         Genesis("dgi-test", checker_operators=(a[0], ("op-2", KC))),
+                                         Genesis("dgi-test", checker_operators=(a[0], ("op-3", KB))))}
     assert len(hashes) == 4
 
 

@@ -13,13 +13,17 @@ Phase 1 stores private keys unencrypted for local development only.
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from .canonical import canonical_bytes
 
@@ -31,8 +35,21 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+_B64URL = re.compile(r"[A-Za-z0-9_-]*")
+
+
 def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    """Base64url without padding, in its one canonical spelling (ADR 0007 §39): the URL-safe alphabet
+    only, no padding, and the unused bits of the last character zero, so that the text is what
+    :func:`_b64` gives for the bytes. Python's decoder alone also takes other spellings of the same
+    bytes (other characters, which it skips; ``+`` and ``/``; nonzero unused bits), and a key or
+    signature that two texts name would make every comparison of texts unsound."""
+    if not isinstance(text, str) or not _B64URL.fullmatch(text) or len(text) % 4 == 1:
+        raise ValueError("not canonical base64url")
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if _b64(raw) != text:
+        raise ValueError("not canonical base64url")
+    return raw
 
 
 def signing_message(network_id: str, purpose: str, body: Any) -> bytes:
@@ -48,7 +65,9 @@ def encode_public_key(key: Ed25519PublicKey) -> str:
 
 
 def decode_public_key(text: str) -> Ed25519PublicKey:
-    if not text.startswith(KEY_PREFIX):
+    """The key a text names. Only the canonical text of a key is taken (ADR 0007 §39), so two key
+    texts name the same key exactly when they are equal."""
+    if not isinstance(text, str) or not text.startswith(KEY_PREFIX):
         raise ValueError(f"unsupported public key encoding: {text[:16]}...")
     return Ed25519PublicKey.from_public_bytes(_unb64(text[len(KEY_PREFIX):]))
 

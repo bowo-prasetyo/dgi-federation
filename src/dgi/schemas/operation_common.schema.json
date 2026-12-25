@@ -13,12 +13,13 @@
     },
     "public_key": {
       "type": "string",
-      "pattern": "^ed25519:[A-Za-z0-9_-]{43}$"
+      "pattern": "^ed25519:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+      "description": "An Ed25519 public key, base64url without padding, in its canonical spelling: the unused bits of the last character are zero (ADR 0007 §39)."
     },
     "signature": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{86}$",
-      "description": "An Ed25519 signature, base64url without padding."
+      "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$",
+      "description": "An Ed25519 signature, base64url without padding, in its canonical spelling: the unused bits of the last character are zero (ADR 0007 §39)."
     }
   }
 }

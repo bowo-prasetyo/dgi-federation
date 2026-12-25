@@ -44,6 +44,7 @@
   "$defs": {
     "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
     "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "public_key": {"type": "string", "pattern": "^ed25519:[A-Za-z0-9_-]{43}$"}
+    "public_key": {"type": "string", "pattern": "^ed25519:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+                   "description": "An Ed25519 public key, base64url without padding, in its canonical spelling (ADR 0007 §39)."}
   }
 }
