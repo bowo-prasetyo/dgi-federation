@@ -66,6 +66,9 @@ class Chain:
         self.net = LocalNet(directory, self.net_id, **net).init()
         self.net.start()
         self.net.wait_ready()
+        # Block 1 carries no reports (``extensions_at``): an operation sent before it is committed can
+        # land in it, at position 0, and the first test below expects each one after its block's reports.
+        self.net.wait_height(1)
         self.applied: list[tuple[int, int, int]] = []
         try:
             self._replay()

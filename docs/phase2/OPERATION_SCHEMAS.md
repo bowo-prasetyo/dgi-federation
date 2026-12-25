@@ -82,3 +82,8 @@ schemas.validate_operation("activateNode", payload)   # raises schemas.SchemaErr
 
 A client can validate a payload before sending it, to catch a malformed one early. Fitting the schema
 doesn't mean the payload will be applied.
+
+A `pattern` means what JSON Schema says it means (ECMA-262): `$` matches only at the end. Python's
+`re`, which `jsonschema` uses, also lets `$` match before a final newline, so `"node-1\n"` would pass a
+stock `Draft202012Validator`. Use `schemas.Validator`, which reads patterns as the specification does
+(ADR 0007 §42); a validator in another language that follows the specification needs nothing more.

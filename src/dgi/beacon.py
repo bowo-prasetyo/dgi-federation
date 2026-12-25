@@ -36,7 +36,8 @@ STANDIN = "local-standin-beacon"
 DRAND = "drand"
 SCHEME = "bls-unchained-g1-rfc9380"
 DST = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"
-_HEX = re.compile(r"^[0-9a-f]+$")
+# \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
+_HEX = re.compile(r"^[0-9a-f]+\Z")
 
 # drand's quicknet, as its chain information publishes it (and drand's own clients, drand-client
 # 1.4.2 and tlock-js 0.9.0, carry it): https://api.drand.sh/<chain_hash>/info (ADR 0009 §3 item 1).

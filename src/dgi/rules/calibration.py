@@ -12,7 +12,7 @@ from ..canonical import content_hash
 from ..keys import verify
 from ..operations import task_key
 from ..tasks import Task
-from . import _IDENTIFIER, RegistryError
+from . import _IDENTIFIER, _SHA256, RegistryError
 
 _SEALED_TASK_KEYS = {"task_id", "kind", "prompt", "answer_format", "verifier", "reference"}
 
@@ -89,7 +89,7 @@ class CalibrationRules:
         n = body["count"]
         if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= calibration.MAX_SET_SIZE:
             raise RegistryError(f"count must be an integer in 1..{calibration.MAX_SET_SIZE}")
-        if not isinstance(body["commitment"], str) or not body["commitment"].startswith("sha256:"):
+        if not isinstance(body["commitment"], str) or not _SHA256.match(body["commitment"]):  # ADR 0007 §42
             raise RegistryError("commitment must be a sha256 hash")
         if not verify(skey, self.network_id, "commitCalibration", body, payload["signature"]):
             raise RegistryError("invalid calibration commitment signature")

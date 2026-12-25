@@ -39,4 +39,6 @@ def operation_id(operation: Any, payload: Any) -> str:
     return hash_value({"operation": operation, "payload": payload})
 
 
-_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+# \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}\Z")

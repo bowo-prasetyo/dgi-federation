@@ -72,7 +72,8 @@ def checkpoint_signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in checkpoint.items() if k != "signatures"}
 
 
-_EXPIRY_SUFFIX = re.compile(r"\.r(0|[1-9][0-9]*)$")
+# \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
+_EXPIRY_SUFFIX = re.compile(r"\.r(0|[1-9][0-9]*)\Z")
 
 
 def expiring_workflow_id(name: str, register_by: int) -> str:
