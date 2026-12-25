@@ -25,10 +25,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -83,7 +85,7 @@ class Node:
     home: Path
     p2p: int
     rpc: int
-    abci: int
+    abci: Path  # the application's Unix socket (ADR 0007 §40)
     cmt: subprocess.Popen | None = None
     app: subprocess.Popen | None = None
 
@@ -131,8 +133,13 @@ class LocalNet:
         subprocess.run([self.binary, "testnet", "--v", str(self.n), "--n", str(self.extra), "--o",
                         str(self.directory), "--populate-persistent-peers=false"], check=True, capture_output=True)
         total = self.n + self.extra
-        ports = _free_ports(3 * total)
-        self.nodes = [Node(i, self.directory / f"node{i}", *ports[3 * i:3 * i + 3]) for i in range(total)]
+        ports = _free_ports(2 * total)
+        # The sockets in a directory of their own, mode 0700 (mkdtemp's), with a short path: a Unix
+        # socket's path is at most 107 bytes, which a test's directory can pass (ADR 0007 §40 item 1).
+        sockets = Path(tempfile.mkdtemp(prefix="dgi-abci-"))
+        weakref.finalize(self, shutil.rmtree, sockets, True)
+        self.nodes = [Node(i, self.directory / f"node{i}", *ports[2 * i:2 * i + 2], sockets / f"node{i}.sock")
+                      for i in range(total)]
         genesis = json.loads((self.nodes[0].home / "config" / "genesis.json").read_text())
         genesis["chain_id"] = self.chain_id
         genesis["consensus_params"]["abci"]["vote_extensions_enable_height"] = "1" if self.params.vote_extensions \
@@ -166,7 +173,7 @@ class LocalNet:
         section, lines = "", []
         # ``extra``: change only these settings of a node already configured.
         settings = extra if extra is not None else {
-            ("", "proxy_app"): f'"tcp://127.0.0.1:{node.abci}"',
+            ("", "proxy_app"): f'"unix://{node.abci}"',
             ("rpc", "laddr"): f'"tcp://127.0.0.1:{node.rpc}"',
             ("p2p", "laddr"): f'"tcp://127.0.0.1:{node.p2p}"',
             ("p2p", "persistent_peers"): f'"{peers}"',
@@ -197,26 +204,26 @@ class LocalNet:
             with (node.home / "app.out").open("ab") as out:
                 node.app = subprocess.Popen(
                     [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),
-                     "--genesis", str(node.home / "config" / "genesis.json"), "--port", str(node.abci),
+                     "--genesis", str(node.home / "config" / "genesis.json"), "--socket", str(node.abci),
                      "--config", str(node.home / "config" / "config.toml"),
                      "--snapshot-interval", str(self.snapshot_interval), "--snapshot-keep", str(self.snapshot_keep)],
                     stdout=out, stderr=subprocess.STDOUT, env=env)
-            self._wait_port(node.abci, node.app)
+            self._wait_socket(node.abci, node.app)
             with (node.home / "node.out").open("ab") as out:
                 node.cmt = subprocess.Popen([self.node_binary.get(i, self.binary), "start", "--home", str(node.home)],
                                             stdout=out, stderr=subprocess.STDOUT,
                                             env={**os.environ, **self.node_env.get(i, {})})
 
-    def _wait_port(self, port: int, proc: subprocess.Popen, timeout: float = 20) -> None:
+    def _wait_socket(self, path: Path, proc: subprocess.Popen, timeout: float = 20) -> None:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             if proc.poll() is not None:
-                raise RuntimeError(f"process exited with {proc.returncode} before listening on {port}")
-            with socket.socket() as s:
-                if s.connect_ex(("127.0.0.1", port)) == 0:
+                raise RuntimeError(f"process exited with {proc.returncode} before listening on {path}")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                if s.connect_ex(str(path)) == 0:
                     return
             time.sleep(0.05)
-        raise TimeoutError(f"nothing listening on {port}")
+        raise TimeoutError(f"nothing listening on {path}")
 
     def stop(self, *indices: int, hard: bool = True) -> None:
         """Stop validators: SIGKILL, as a crash would, unless ``hard`` is False."""

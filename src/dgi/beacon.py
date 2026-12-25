@@ -193,9 +193,15 @@ class HttpRelay:
     # A round's JSON is about 200 bytes. A longer reply, or one that takes longer than ``timeout`` in
     # all, is a relay's failure, and the next relay is tried (ADR 0009 §9 item 35).
     MAX_REPLY_BYTES = 4096
+    # The most requests in flight at once, abandoned ones included: a request the caller stopped
+    # waiting for keeps its thread until DNS answers, which nothing bounds. One past the cap waits for
+    # a slot, within its own time, and fails if none frees (ADR 0009 §11.13 item 2).
+    MAX_IN_FLIGHT = 2
 
-    def __init__(self, chain: DrandChain, relays: tuple[str, ...] = RELAYS, timeout: float = 5.0) -> None:
+    def __init__(self, chain: DrandChain, relays: tuple[str, ...] = RELAYS, timeout: float = 5.0, *,
+                 max_in_flight: int = MAX_IN_FLIGHT) -> None:
         self.chain, self.relays, self.timeout = chain, relays, timeout
+        self._slots = threading.BoundedSemaphore(max_in_flight)
 
     def _fetch(self, url: str, deadline: float | None = None) -> bytes | None:
         """The reply's body, or None if it is longer than ``MAX_REPLY_BYTES``, is not complete within
@@ -203,14 +209,27 @@ class HttpRelay:
         or fails. The bound is strict for the caller, connecting, TLS, DNS and every read included:
         the request runs in a daemon thread that the caller waits for no longer than that (ADR 0009
         §9 item 39). An abandoned request stops at its next socket step, whose timeout is the time
-        left, or when DNS answers."""
+        left, or when DNS answers. At most ``max_in_flight`` requests run at once, abandoned ones
+        included; a call waits for a slot within its bound, and returns None if none frees (§11.13)."""
         deadline = min(time.monotonic() + self.timeout, deadline if deadline is not None else float("inf"))
         if deadline <= time.monotonic():
             return None
+        if not self._slots.acquire(timeout=max(deadline - time.monotonic(), 0)):
+            return None
         out: dict[str, bytes | None] = {}
-        worker = threading.Thread(target=self._read, args=(url, deadline, out), name="drand-relay-fetch",
-                                  daemon=True)
-        worker.start()
+
+        def run() -> None:
+            try:
+                self._read(url, deadline, out)
+            finally:
+                self._slots.release()
+
+        worker = threading.Thread(target=run, name="drand-relay-fetch", daemon=True)
+        try:
+            worker.start()
+        except BaseException:
+            self._slots.release()
+            raise
         worker.join(max(deadline - time.monotonic(), 0))
         if worker.is_alive():
             return None
