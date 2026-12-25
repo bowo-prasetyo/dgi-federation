@@ -4,20 +4,33 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 
 - Architecture spec: [`docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md`](docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md) (with the Phase 1 decisions; [v0.3](docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md) for history)
 - Phase 1 design: [`docs/phase1/PHASE1_DESIGN.md`](docs/phase1/PHASE1_DESIGN.md)
+- Phase 2: [`docs/phase2/START_HERE.md`](docs/phase2/START_HERE.md), the consensus boundary ([ADR 0007](docs/decisions/0007-consensus-boundary.md)), the randomness beacon ([ADR 0009](docs/decisions/0009-randomness-beacon.md)), and the operations' schemas ([OPERATION_SCHEMAS.md](docs/phase2/OPERATION_SCHEMAS.md))
+- Every decision: [`docs/decisions`](docs/decisions/README.md)
 
-## Status: Phase 1 (three-node intelligence prototype)
+## Status: Phase 2 (a minimal DGI blockchain), in progress
 
-This repository currently implements Phase 1 of the roadmap. It tests one question before any chain, governance or token work:
+Phase 1, the three-node intelligence prototype, is complete. It tested one question before any chain, governance or token work:
 
 > Do diverse, independently operated AI nodes plus objective verification beat a single model given the same compute?
 
-Phase 1 is complete: where the question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.md), and Phase 2 (a minimal DGI blockchain) starts from [docs/phase2/START_HERE.md](docs/phase2/START_HERE.md).
+Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.md).
 
-What exists:
+Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested so far, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
+
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 34 operations has a JSON Schema.
+- **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
+- **Validators.** A validator set that changes by approval of more than two thirds, with one key per validator and per-operator caps.
+- **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.
+- **Recovery and state sync.** Recovery when validators lose their CometBFT store, and state sync from snapshots checked against the app hash.
+- **Randomness.** Role draws from drand `quicknet` on a network whose genesis names it. Each round is verified in the state machine and forced like any operation.
+
+All of this runs as local processes on one machine, in the tests and CI. It has not been run across machines, and no live `quicknet` round has been verified yet (ADR 0009 item 14). Operator independence is still declared, not attested.
+
+What Phase 1 built, and still runs:
 
 - A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. By default a node whose record against its co-solvers shows it is the weaker solver is kept out of the solving roles (configuration F, [§14.8](docs/decisions/0001-task-scoped-role-assignment.md#148-adoption)); a new pool builds those records by running calibration tasks through the normal protocol with `dgi run --state-dir`. The original three-node setup with fixed roles still runs unchanged.
 - Synthesis as a deterministic computation that anyone can reproduce from the ledger and submit; identical submissions are recorded once.
-- Signed artifacts and checkpoints, recorded in a **local hash-chained registry** that enforces the checkpoint rules of spec §8.14 and replay protection. This registry is a stand-in for the Phase 2 chain, not a blockchain.
+- Signed artifacts and checkpoints, recorded in a hash-chained registry that enforces the checkpoint rules of spec §8.14 and replay protection. The registry is the Phase 2 state machine: the commands below run it on a single-validator orderer in one process, and with `DGI_ORDERER=cometbft` (and `DGI_COMETBFT_BIN`) the evaluations run on four local CometBFT validators instead, keeping no ledger between runs, so not with `--state-dir` (see [The chain on local validators](#the-chain-on-local-validators)).
 - Objective verification adapters: SymPy (integrals, roots, equivalence) and pytest (code).
 - Deterministic synthesis rules: model agreement never marks a claim supported.
 - An evaluation harness comparing the federation with three single-model baselines, plus error-correlation measurement.
@@ -75,7 +88,7 @@ Compare the role-assignment configurations of ADR 0001 §9.1 (A fixed, B random,
 dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 10 --out eval-results/experiment
 ```
 
-Every run is also compared task by task with the baseline node's own *single answer* and *checked best-of-3*, from the same answers, with an exact sign test. Two Phase 1 limits appear in every report: the randomness is a stand-in beacon that anyone who knows its seed can predict, and operator independence is only *declared* (here one person runs every "operator").
+Every run is also compared task by task with the baseline node's own *single answer* and *checked best-of-3*, from the same answers, with an exact sign test. Two limits appear in every report of these runs: the randomness comes from the stand-in beacon of local and mock networks, which anyone who knows its seed can predict (a network whose genesis names drand uses its rounds instead, [ADR 0009](docs/decisions/0009-randomness-beacon.md)), and operator independence is only *declared* (here one person runs every "operator").
 
 ### Real models: record once, replay for many draws
 
@@ -94,6 +107,24 @@ A comparison picked after seeing these results is exploratory: the same answers 
 Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. After a review-prompt change, `dgi record --answers-from pool-cache --cache pool-cache-reviews` starts from the recorded answers and asks only for the reviews, and `dgi reviews --cache …` scores every recorded review against the objective check, so the two prompts are compared on the same answers ([why the review prompt changed](docs/results/reviewer-prompt.md)). `dgi gating --cache …` hides the check and compares ways of accepting an answer without it: the review alone, agreement between hypothesis and derivation, and both ([ADR 0002](docs/decisions/0002-what-the-review-is-for.md)). Reports and provenance say the answers were replayed. Step-by-step cells for a five-model pool on one GPU: [Colab](docs/colab/real-pool-experiment.md), or [Kaggle](docs/kaggle/real-pool-experiment.md) as one cell that runs unattended, with `dgi record --stop-after` to finish within Kaggle's 12-hour limit.
 
 > Mock results exercise the pipeline and the metrics. They say nothing about real models.
+
+### The chain on local validators
+
+The CometBFT tests start four validators as local processes. Each validator's application listens on a Unix socket of its own (ADR 0007 §40). They need the protobuf extra and a CometBFT v0.40.1 binary, built with Go as CI builds it:
+
+```bash
+pip install -e '.[cometbft,test]'
+```
+
+```bash
+go mod download github.com/cometbft/cometbft@v0.40.1 && (cd "$(go env GOMODCACHE)/github.com/cometbft/cometbft@v0.40.1" && go build -o "$HOME/cometbft-bin/cometbft" ./cmd/cometbft)
+```
+
+```bash
+DGI_COMETBFT_BIN=$HOME/cometbft-bin/cometbft python -m pytest tests/test_cometbft.py -v
+```
+
+Without `DGI_COMETBFT_BIN` these tests skip themselves. The CometBFT job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists every such test file. It also runs the mock evaluation on four validators with `DGI_ORDERER=cometbft`, and checks that the results equal the single-validator orderer's.
 
 ## Running with real models
 
