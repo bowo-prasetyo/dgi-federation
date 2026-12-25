@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/revealChecks.schema.json",
+  "title": "revealChecks",
+  "description": "A requester's reveal of a workflow's checks and reference answers, with the salt of its commitment (ADR 0007 \u00a723).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answers",
+    "checks",
+    "network_id",
+    "salt",
+    "workflow_id"
+  ],
+  "properties": {
+    "answers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The reference answer for each role that has one, under the role's name."
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The task's checks, in the form its kind defines; they must match the workflow's checks_commitment."
+    },
+    "network_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    },
+    "salt": {
+      "type": "string"
+    },
+    "workflow_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    }
+  }
+}

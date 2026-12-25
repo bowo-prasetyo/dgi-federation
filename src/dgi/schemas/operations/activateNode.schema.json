@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/activateNode.schema.json",
+  "title": "activateNode",
+  "description": "Activate a registered node, signed by its operator (ADR 0007 \u00a736).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "node_id"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "node_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    "operation": {
+      "description": "Not read by the state machine; clients write the operation's name."
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  },
+  "$comment": "The state machine reads only body and operator_signature: other fields are not read."
+}

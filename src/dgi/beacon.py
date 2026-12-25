@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import selection
+from .canonical import canonical_bytes
 from .operations import beacon_value
 from .rules import RegistryError
 
@@ -678,7 +679,7 @@ class BeaconRules:
             raise RegistryError("beacon_seed differs from the one this ledger's beacon started with")
         expected = {"beacon_seed": seed, "network_id": self.network_id, "round": round_,
                     "source": selection.RANDOMNESS_SOURCE, "value": beacon_value(self.network_id, seed, round_)}
-        if payload != expected:
+        if canonical_bytes(payload) != canonical_bytes(expected):  # true is not 1 (ADR 0007 §38)
             raise RegistryError("beacon round does not match the stand-in beacon rule")
 
         def commit() -> None:

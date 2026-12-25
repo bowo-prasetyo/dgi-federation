@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/recordSynthesis.schema.json",
+  "title": "recordSynthesis",
+  "description": "A workflow's synthesis: its inputs, the checker environment, and the verification record (verification_record.schema.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "checker_environment",
+    "contents",
+    "inputs",
+    "method_reference",
+    "network_id",
+    "record",
+    "record_hash",
+    "workflow_id"
+  ],
+  "properties": {
+    "checker_environment": {
+      "description": "The checker environment the synthesis names. The state machine checks only that it names software_hash and dependencies, not their values.",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "software_hash",
+        "dependencies"
+      ],
+      "properties": {
+        "software_hash": {
+          "description": "The checker software's hash; not checked."
+        },
+        "dependencies": {
+          "description": "The checker's dependencies and their versions; not checked."
+        }
+      }
+    },
+    "contents": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Each role's text, under the role's name."
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "derivation",
+        "hypothesis",
+        "review"
+      ],
+      "properties": {
+        "corroboration": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "checkpoint_id",
+            "content_hash"
+          ],
+          "properties": {
+            "checkpoint_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "content_hash": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            }
+          },
+          "description": "The role's checkpoint and its content hash; other fields are not read."
+        },
+        "derivation": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "checkpoint_id",
+            "content_hash"
+          ],
+          "properties": {
+            "checkpoint_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "content_hash": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            }
+          },
+          "description": "The role's checkpoint and its content hash; other fields are not read."
+        },
+        "hypothesis": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "checkpoint_id",
+            "content_hash"
+          ],
+          "properties": {
+            "checkpoint_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "content_hash": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            }
+          },
+          "description": "The role's checkpoint and its content hash; other fields are not read."
+        },
+        "review": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "checkpoint_id",
+            "content_hash"
+          ],
+          "properties": {
+            "checkpoint_id": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+            },
+            "content_hash": {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            }
+          },
+          "description": "The role's checkpoint and its content hash; other fields are not read."
+        }
+      }
+    },
+    "method_reference": {
+      "description": "The synthesis method's reference; required, but not read."
+    },
+    "network_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    },
+    "record": {
+      "$ref": "https://dgi-federation.invalid/schemas/verification_record.schema.json"
+    },
+    "record_hash": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+    },
+    "workflow_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    }
+  }
+}

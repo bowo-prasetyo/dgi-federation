@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/scoreCalibration.schema.json",
+  "title": "scoreCalibration",
+  "description": "Score the calibration answers of a workflow (ADR 0007 \u00a733).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contents",
+    "network_id",
+    "workflow_id"
+  ],
+  "properties": {
+    "contents": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Each role's text, under the role's name."
+    },
+    "network_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    },
+    "workflow_id": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+    }
+  }
+}

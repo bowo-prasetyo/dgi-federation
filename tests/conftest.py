@@ -19,21 +19,30 @@ os.environ.setdefault("DGI_CHECK_REPLAY", "1")
 # In each test module, the first application of each operation also has its malformed copies checked:
 # each must be refused, never raise anything else (ADR 0007 §37 item 4, tests/malformed.py).
 os.environ.setdefault("DGI_CHECK_MALFORMED", "1")
+# Every payload applied in every test, and every malformed copy the state machine would accept, fits its
+# operation's schema (src/dgi/schemas/operations, docs/phase2/OPERATION_SCHEMAS.md).
+os.environ.setdefault("DGI_CHECK_SCHEMAS", "1")
 
 MALFORMED_CHECKED: dict[str, int] = {}  # operation -> malformed copies checked, over the session
 _malformed_seen: set[str] = set()  # the operations checked in the current module
 
 
 def _check_malformed_on_apply() -> None:
-    from malformed import check_malformed
+    from malformed import check_fits, check_malformed
 
-    from dgi.registry import INCLUSION_REPORTS, RegistryError, StateMachine
+    from dgi.registry import (
+        CODE_APPLIED,
+        INCLUSION_REPORTS,
+        RegistryError,
+        StateMachine,
+    )
 
     real = StateMachine.apply
 
     def apply(self, operation, payload, context):
         if operation != INCLUSION_REPORTS and isinstance(operation, str) and operation in self.handlers() \
-                and operation not in _malformed_seen and self._block is not None:
+                and operation not in _malformed_seen and self._block is not None \
+                and os.environ.get("DGI_CHECK_MALFORMED") == "1":
             try:
                 self._validate(operation, payload)
             except RegistryError:
@@ -42,12 +51,17 @@ def _check_malformed_on_apply() -> None:
                 _malformed_seen.add(operation)
                 MALFORMED_CHECKED[operation] = MALFORMED_CHECKED.get(operation, 0) + \
                     check_malformed(self, operation, payload)
-        return real(self, operation, payload, context)
+        result = real(self, operation, payload, context)
+        if os.environ.get("DGI_CHECK_SCHEMAS") == "1" and result.code == CODE_APPLIED \
+                and operation != INCLUSION_REPORTS:
+            check_fits(operation, payload)
+            check_fits(operation, self.entries[-1]["entry"]["payload"])  # the full payload, as recorded
+        return result
 
     StateMachine.apply = apply
 
 
-if os.environ["DGI_CHECK_MALFORMED"] == "1":
+if os.environ["DGI_CHECK_MALFORMED"] == "1" or os.environ["DGI_CHECK_SCHEMAS"] == "1":
     _check_malformed_on_apply()
 
 

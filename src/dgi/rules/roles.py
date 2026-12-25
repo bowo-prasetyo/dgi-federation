@@ -10,7 +10,7 @@ from typing import Any
 
 from .. import acceptance, records, schemas, selection
 from ..beacon import DRAW
-from ..canonical import content_hash, hash_value
+from ..canonical import canonical_bytes, content_hash, hash_value
 from ..keys import verify
 from ..nodes import LEDGER_REASONS
 from ..operations import checkpoint_signing_body, register_by_of, task_key
@@ -485,7 +485,7 @@ class RoleRules:
             raise RegistryError(f"workflow {wf.workflow_id}: its assignment window has passed at height "
                                 f"{self.assignment_deadline(wf)} (ADR 0007 §32.3 item 1)")
         full = self.prepare_role_assignment(wf.workflow_id)
-        if not request and payload != full:
+        if not request and canonical_bytes(payload) != canonical_bytes(full):  # true is not 1 (ADR 0007 §38)
             raise RegistryError("role assignment does not match the draw recomputed from the ledger")
         self._validate_grants(full["grants"])
         self._check_cap(len(full["grants"]))
@@ -556,7 +556,7 @@ class RoleRules:
             raise RegistryError("malformed corroboration assignment")
         self._check_agreed(wf, payload["contents"])
         full = self.prepare_corroboration(wf.workflow_id, payload["contents"])
-        if not request and payload != full:
+        if not request and canonical_bytes(payload) != canonical_bytes(full):  # true is not 1 (ADR 0007 §38)
             raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
         self._validate_grants(full["grants"])
         self._check_cap(len(full["grants"]))
@@ -712,7 +712,7 @@ class RoleRules:
             if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
                 raise RegistryError("invalid withdrawal signature")
         full = self.prepare_withdrawal({"body": body, "signature": payload["signature"]})
-        if not request and payload != full:
+        if not request and canonical_bytes(payload) != canonical_bytes(full):  # true is not 1 (ADR 0007 §38)
             raise RegistryError("withdrawal replacement does not match the one recomputed from the ledger")
         self._validate_grants(full["grants"])
         payload = full  # a replacement closes a role as it opens one: never refused at the cap

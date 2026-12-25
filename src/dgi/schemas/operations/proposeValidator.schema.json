@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/proposeValidator.schema.json",
+  "title": "proposeValidator",
+  "description": "A proposal to add a validator, signed by its operator and by the validator key (ADR 0007 \u00a734).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature",
+    "validator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "operator_id",
+        "power",
+        "valid_until",
+        "validator_key"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "power": {
+          "type": "integer"
+        },
+        "valid_until": {
+          "type": "integer"
+        },
+        "validator_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    },
+    "validator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

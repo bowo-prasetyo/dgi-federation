@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/registerNode.schema.json",
+  "title": "registerNode",
+  "description": "Register a node: the payload is the registration itself, as node_registration.schema.json describes it.",
+  "$ref": "https://dgi-federation.invalid/schemas/node_registration.schema.json"
+}

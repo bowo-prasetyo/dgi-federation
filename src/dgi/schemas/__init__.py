@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
-from functools import lru_cache
+from functools import cache, lru_cache
 from importlib import resources
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
-SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record")
+SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record",
+                "operation_common")
 
 
 class SchemaError(ValueError):
@@ -37,3 +39,47 @@ def validate(name: str, payload: Any) -> None:
     if errors:
         lines = [f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}" for e in errors]
         raise SchemaError(f"{name} payload invalid:\n  " + "\n  ".join(lines))
+
+
+# -- operation payloads ------------------------------------------------------------------------
+# One schema per operation the state machine takes, in ``operations/``: the shape of every payload
+# it applies (docs/phase2/OPERATION_SCHEMAS.md). A specification checked by the tests, not a rule:
+# the state machine validates payloads itself, and a payload that fits its schema may still be
+# refused. A payload the state machine applies always fits it.
+
+
+def operation_names() -> tuple[str, ...]:
+    """Every operation with a schema, sorted."""
+    folder = resources.files(__package__).joinpath("operations")
+    return tuple(sorted(f.name.removesuffix(".schema.json") for f in folder.iterdir()
+                        if f.name.endswith(".schema.json")))
+
+
+@cache
+def operation_schema(operation: str) -> dict[str, Any]:
+    if operation not in operation_names():
+        raise KeyError(f"no schema for operation {operation!r}")
+    text = resources.files(__package__).joinpath("operations", f"{operation}.schema.json").read_text(encoding="utf-8")
+    schema = json.loads(text)
+    Draft202012Validator.check_schema(schema)
+    return schema
+
+
+@cache
+def _registry() -> Registry:
+    """Every schema, by its ``$id``, so an operation's schema may refer to the others."""
+    found = [load_schema(n) for n in SCHEMA_NAMES] + [operation_schema(op) for op in operation_names()]
+    return Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in found)
+
+
+@cache
+def _operation_validator(operation: str) -> Draft202012Validator:
+    return Draft202012Validator(operation_schema(operation), registry=_registry())
+
+
+def validate_operation(operation: str, payload: Any) -> None:
+    """Raise :class:`SchemaError` if ``payload`` does not fit ``operation``'s schema."""
+    errors = sorted(_operation_validator(operation).iter_errors(payload), key=lambda e: list(e.absolute_path))
+    if errors:
+        lines = [f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message[:200]}" for e in errors]
+        raise SchemaError(f"{operation} payload does not fit its schema:\n  " + "\n  ".join(lines))
