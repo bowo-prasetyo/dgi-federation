@@ -36,6 +36,7 @@ from dgi.consensus import (
     make_recovery_vote,
     public_bytes,
 )
+from dgi.keys import KeyPair
 
 KEYS = [Ed25519PrivateKey.from_private_bytes(bytes([i + 1]) * 32) for i in range(4)]
 POINT = {"height": 41, "block_hash": "sha256:" + "ab" * 32, "app_hash": "sha256:" + "cd" * 32}
@@ -131,8 +132,10 @@ def test_a_validator_with_another_hash_seed_refuses_to_start(tmp_path):
     assert run("0").returncode != 0  # a genesis that names no environment
 
 
-OPERATORS = [{"operator_id": "checker-operator-1", "public_key": "ed25519:a"},
-             {"operator_id": "checker-operator-2", "public_key": "ed25519:b"}]
+# Real keys: the genesis takes an operator key only in its canonical text (ADR 0007 §39).
+KA, KB = (KeyPair.from_seed(bytes([i]) * 32).public for i in (1, 2))
+OPERATORS = [{"operator_id": "checker-operator-1", "public_key": KA},
+             {"operator_id": "checker-operator-2", "public_key": KB}]
 
 
 def test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart(tmp_path):
@@ -141,7 +144,7 @@ def test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart(t
     doc = _doc()
     doc["app_state"]["dgi"]["checker_operators"] = OPERATORS
     genesis = _load(tmp_path, doc)
-    assert genesis.checker_operators == (("checker-operator-1", "ed25519:a"), ("checker-operator-2", "ed25519:b"))
+    assert genesis.checker_operators == (("checker-operator-1", KA), ("checker-operator-2", KB))
     assert genesis_hash(genesis) != genesis_hash(_load(tmp_path, _doc(), "open.json"))
     restart = _load(tmp_path, restart_genesis(doc, POINT), "restart.json")
     assert restart.checker_operators == genesis.checker_operators
@@ -149,10 +152,11 @@ def test_the_checker_operators_are_read_from_the_genesis_and_kept_by_a_restart(t
 
 
 @pytest.mark.parametrize("listed, error", [
-    ({"checker-operator-1": "ed25519:a"}, GenesisMismatch),
+    ({"checker-operator-1": KA}, GenesisMismatch),
     ([{"operator_id": "checker-operator-1"}], GenesisMismatch),
     (OPERATORS[:1], GenesisError),
     ([OPERATORS[0], OPERATORS[0]], GenesisError),
+    ([OPERATORS[0], {"operator_id": "checker-operator-2", "public_key": "ed25519:b"}], GenesisError),
 ])
 def test_a_malformed_list_of_checker_operators_is_refused(tmp_path, listed, error):
     doc = _doc()

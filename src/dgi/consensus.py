@@ -242,13 +242,25 @@ class Recovery:
                 raise GenesisError(f"a recovery's {name} is a sha256 hash") from e
 
 
+def _is_key(text: Any) -> bool:
+    """A public key, in its one canonical spelling (ADR 0007 §39)."""
+    from .keys import decode_public_key
+
+    try:
+        decode_public_key(text)
+    except ValueError:
+        return False
+    return True
+
+
 def check_checker_operators(listed: tuple[tuple[str, str], ...]) -> None:
     """Amendment 10 item 4: a list of checker operators names each once, with a key, and names at
     least two, as two operators' attestations are the least that settles an outcome (§7.4 item 2)."""
     if not listed:
         return
-    if any(not (isinstance(o, str) and o and isinstance(k, str) and k) for o, k in listed):
-        raise GenesisError("a checker operator is an operator id and a public key")
+    if any(not (isinstance(o, str) and o and _is_key(k)) for o, k in listed):
+        raise GenesisError("a checker operator is an operator id and a public key, written canonically "
+                           "(ADR 0007 §39)")
     ids = [o for o, _ in listed]
     if len(set(ids)) != len(ids):
         raise GenesisError("a checker operator appears twice")
@@ -262,9 +274,9 @@ def check_validator_operators(validators: tuple[Validator, ...],
     and an operator has one key."""
     if not listed:
         return  # no operators named: the genesis's set is fixed (Amendment 17, §34.9)
-    if any(not (isinstance(k, str) and isinstance(o, str) and o and isinstance(ok, str) and ok)
-           for k, o, ok in listed):
-        raise GenesisError("a validator's operator is (validator key as hex, operator_id, operator public key)")
+    if any(not (isinstance(k, str) and isinstance(o, str) and o and _is_key(ok)) for k, o, ok in listed):
+        raise GenesisError("a validator's operator is (validator key as hex, operator_id, operator public key), "
+                           "the operator key written canonically (ADR 0007 §39)")
     named = [k for k, _, _ in listed]
     if len(set(named)) != len(named):
         raise GenesisError("a validator is named twice in validator_operators")
@@ -494,9 +506,12 @@ def _b64(value: Any, what: str) -> bytes:
     if not isinstance(value, str):
         raise ReportsError(f"a vote's {what} is base64 text")
     try:
-        return base64.b64decode(value.encode("ascii"), validate=True)
+        raw = base64.b64decode(value.encode("ascii"), validate=True)
     except (binascii.Error, UnicodeEncodeError) as e:
         raise ReportsError(f"a vote's {what} is not base64") from e
+    if base64.b64encode(raw).decode("ascii") != value:  # one spelling of the bytes (ADR 0007 §39)
+        raise ReportsError(f"a vote's {what} is not canonical base64")
+    return raw
 
 
 @dataclass(frozen=True)

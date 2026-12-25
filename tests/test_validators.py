@@ -169,6 +169,29 @@ def test_an_admission_needs_a_proof_of_possession_and_a_key_never_used_for_anyth
     c.refused("proposeValidator", as_operator, "must not be a node, operator")
 
 
+def respelled(public: str) -> str:
+    """Another text for the same key: the last character with an unused bit set. Python's decoder
+    takes it for the same 32 bytes (ADR 0007 §39)."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    return public[:-1] + alphabet[alphabet.index(public[-1]) | 1]
+
+
+def test_a_key_already_used_is_refused_under_another_spelling():
+    """Each key check compares texts: before §39 a validator key, or a node's or an operator's key,
+    respelled passed as never used, with a valid proof of possession by its holder."""
+    c = Chain()
+    op4 = c.new_operator("op-4")
+    node_key = key(f"node-{c.nodes}")
+    for holder in (c.vkeys[0], node_key, op4):
+        payload = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=holder,
+                                           power=10, valid_until=c.until())
+        body = dict(payload["body"], validator_key=respelled(holder.public))
+        assert body["validator_key"] != holder.public and raw(holder) == raw(holder)
+        payload = {"body": body, "operator_signature": op4.sign(NET, "proposeValidator", body),
+                   "validator_signature": holder.sign(NET, "proposeValidator/proof-of-possession", body)}
+        c.refused("proposeValidator", payload, "a validator key is an Ed25519 public key")
+
+
 def test_an_admission_approved_by_two_thirds_or_less_is_not_applied_and_expires():
     c = Chain()
     op4 = c.new_operator("op-4")
