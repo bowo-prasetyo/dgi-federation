@@ -10,10 +10,13 @@ Routine messages are never written to the registry (spec §6.1).
 from __future__ import annotations
 
 import secrets
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .keys import KeyPair, verify
 from .local_registry import LocalRegistry
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .gateway import Gateway
 
 MESSAGE_PURPOSE = "message"
 
@@ -25,8 +28,11 @@ class TransportError(Exception):
 
 
 class LocalBus:
-    def __init__(self, registry: LocalRegistry) -> None:
+    def __init__(self, registry: LocalRegistry, gateway: Gateway | None = None) -> None:
         self.registry = registry
+        # With a gateway, it says whose messages are taken: a node it has been told to stop is refused
+        # before the ledger records it (ADR 0010 §3 item 7).
+        self.senders = registry if gateway is None else gateway
         self._handlers: dict[str, Handler] = {}
         self._seen: set[str] = set()
         self.log: list[dict[str, Any]] = []  # delivered envelopes, for audit/debugging
@@ -53,7 +59,7 @@ class LocalBus:
         if body.get("network_id") != self.registry.network_id:
             raise TransportError("message for another network")
         sender = body.get("sender", "")
-        key = self.registry.sender_key(sender)
+        key = self.senders.sender_key(sender)
         if key is None:
             raise TransportError(f"sender {sender} is not an Active node or a known requester")
         if not verify(key, self.registry.network_id, MESSAGE_PURPOSE, body, env.get("signature", "")):

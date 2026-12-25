@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_artifact
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, hash_value
+from .gateway import Gateway, GatewayRefused, NodeAccess
 from .keys import KeyPair
 from .local_registry import LocalRegistry
 from .provenance import NodeSpec
@@ -84,12 +85,14 @@ class Produced:
 
 class FederationNode:
     def __init__(self, spec: NodeSpec, key: KeyPair, provider: ModelProvider, *, registry: LocalRegistry,
-                 store: ArtifactStore, bus: LocalBus, tasks: dict[str, Task], clock: Callable[[], int]) -> None:
+                 store: ArtifactStore, bus: LocalBus, tasks: dict[str, Task], clock: Callable[[], int],
+                 gateway: Gateway | None = None) -> None:
         self.spec = spec
         self.key = key
         self.provider = provider
         self.registry = registry
         self.store = store
+        self.gateway = gateway  # with one, the node reaches the store and its model only through it (ADR 0010)
         self.bus = bus
         self.tasks = tasks
         self.clock = clock
@@ -127,6 +130,20 @@ class FederationNode:
                 or status != "active":
             raise ValueError(f"grant {grant_id} does not authorise {self.node_id} to contribute:{role}")
 
+    def _access(self, workflow_id: str, grant_id: str | None) -> NodeAccess | None:
+        """The node's way through the gateway for one grant, or None without a gateway."""
+        if self.gateway is None:
+            return None
+        if grant_id is None:
+            raise ValueError(f"a gateway allows work only under a role grant; workflow {workflow_id} gave none")
+        return NodeAccess(self.gateway, self.node_id, self.key, workflow_id, grant_id,
+                          epoch=self.registry.authorization_epoch)
+
+    def _call_model(self, task: Task, workflow_id: str, grant_id: str | None,
+                    call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        access = self._access(workflow_id, grant_id)
+        return call() if access is None else access.call_model(hash_value(task.public_view()), call)
+
     def _next_sequence(self) -> int:
         self._seq = max(self._seq + 1, self.registry.next_sequence(self.node_id))
         return self._seq
@@ -138,7 +155,7 @@ class FederationNode:
             network_id=self.network_id, key=self.key, node_id=self.node_id, agent_id=self.spec.agent_id,
             model_provenance_id=self.spec.model.provenance_id, runtime_provenance_id=self.spec.runtime.provenance_id,
             workflow_id=workflow_id, artifact_type=artifact_type, content=canonical_bytes(content),
-            created_at=self.clock(), store=self.store,
+            created_at=self.clock(), store=self._access(workflow_id, grant_id) or self.store,
         )
         signer_seq = self._next_sequence()
         authorization: dict[str, Any] = {
@@ -174,7 +191,8 @@ class FederationNode:
     def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str, *, role: str,
               grant_id: str | None = None) -> Produced:
         self.check_grant(workflow_id, role, grant_id)
-        content = solution_content(task, self.provider, self.spec.model.model_id)
+        content = self._call_model(task, workflow_id, grant_id,
+                                   lambda: solution_content(task, self.provider, self.spec.model.model_id))
         if content["error"] is not None:
             self._no_answer(workflow_id, role, content["error"])
         return self.produce(workflow_id=workflow_id, artifact_type=artifact_type, content=content,
@@ -186,9 +204,10 @@ class FederationNode:
         author_key = self.registry.public_key(hypothesis.signer)
         if not verify_artifact(hypothesis, author_key, self.network_id):
             raise ValueError("refusing to review an artifact with an invalid signature")
-        hyp_content = json.loads(self.store.get(hypothesis.content_hash))  # integrity-checked read
+        store = self._access(workflow_id, grant_id) or self.store
+        hyp_content = json.loads(store.get(hypothesis.content_hash))  # integrity-checked read
         try:
-            result = self.provider.review(task, hyp_content)
+            result = self._call_model(task, workflow_id, grant_id, lambda: self.provider.review(task, hyp_content))
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,
                        "verdict": result["verdict"], "concerns": result["concerns"],
                        "own_answer": result.get("own_answer", ""),
@@ -207,9 +226,11 @@ class FederationNode:
         have no grants to withdraw from: there the error stays in the artifact, as before."""
         if workflow_id not in self.registry.state.workflows:
             return
-        raise NoAnswer(build_withdrawal_request(self.network_id, workflow_id=workflow_id, role=role,
-                                                node_id=self.node_id, reason="no_answer", signer_kind="node",
-                                                signer_id=self.node_id, key=self.key), error)
+        raise NoAnswer(self._withdrawal(workflow_id, role), error)
+
+    def _withdrawal(self, workflow_id: str, role: str) -> dict[str, Any]:
+        return build_withdrawal_request(self.network_id, workflow_id=workflow_id, role=role, node_id=self.node_id,
+                                        reason="no_answer", signer_kind="node", signer_id=self.node_id, key=self.key)
 
     # -- message handling ----------------------------------------------------------
     def _handle(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -226,6 +247,11 @@ class FederationNode:
             else:
                 raise ValueError(f"unsupported request kind {body['kind']!r}")
             reply: dict[str, Any] = {"artifact": out.artifact.to_dict(), "checkpoint": out.checkpoint}
+        except GatewayRefused as e:
+            # The node could not do the work: a liveness event, like a model that gives no answer (ADR 0004).
+            # If the gateway has stopped the node itself, it takes no reply from it either.
+            reply = {"no_answer": self._withdrawal(p["workflow_id"], p.get("role", "review")),
+                     "error": f"gateway: {e}"}
         except NoAnswer as e:
             reply = {"no_answer": e.request, "error": str(e)}
         return LocalBus.envelope(self.network_id, self.key, self.node_id, body["sender"], body["kind"] + ".reply",
