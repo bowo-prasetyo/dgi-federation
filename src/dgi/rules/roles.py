@@ -6,7 +6,6 @@ methods were moved here from it, unchanged."""
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from .. import acceptance, records, schemas, selection
@@ -26,6 +25,7 @@ from ..verification import (
 )
 from . import (
     _IDENTIFIER,
+    _SHA256,
     GRANT_TTL,
     MAX_SEED_DELAY,
     MIN_ATTESTATIONS,
@@ -37,7 +37,6 @@ from . import (
 # A checkpoint names a committed height, final under §6.1 (Amendment 19, §36.3 item 8). Ledgers written
 # before it said "local_mock", accepted only under ``ConsensusParams.local_mock_finality``.
 FINALITY_STATUS = "finalized"
-_TASK_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
 LEGACY_FINALITY_STATUS = "local_mock"
 # Why a role moved on without the holder's contribution (ADR 0004). Each is a liveness
 # event, never an epistemic result, and each names who may record it:
@@ -437,7 +436,7 @@ class RoleRules:
         # Each is read when the registration is applied: a task hash that was not checked here stopped
         # every validator in the block (ADR 0007 §41).
         th, tid = body["task_hash"], body["task_id"]
-        if not isinstance(th, str) or not _TASK_HASH.match(th):
+        if not isinstance(th, str) or not _SHA256.match(th):
             raise RegistryError("task_hash is a sha256: hash of 64 lowercase hexadecimal digits")
         if not isinstance(tid, str) or not _IDENTIFIER.match(tid):
             raise RegistryError("task_id is not a valid identifier")

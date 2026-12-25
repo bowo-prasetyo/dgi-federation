@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import cache, lru_cache
 from importlib import resources
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError, validators
 from referencing import Registry, Resource
 
 SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record",
@@ -16,6 +17,41 @@ SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenan
 
 class SchemaError(ValueError):
     pass
+
+
+def _ecma(pattern: str) -> re.Pattern[str]:
+    """A schema ``pattern`` as JSON Schema means it (ECMA-262, without flags), in Python: ``$`` matches
+    only at the end, never before a final newline, and ``\\d`` and ``\\w`` are ASCII. Each ``$`` outside a
+    character class becomes ``\\Z`` (ADR 0007 §42)."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            c = "\\Z"
+        out.append(c)
+        i += 1
+    return re.compile("".join(out), re.ASCII)
+
+
+_ecma_cached = cache(_ecma)
+
+
+def _pattern(validator, pattern, instance, schema):
+    if validator.is_type(instance, "string") and not _ecma_cached(pattern).search(instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+# Draft 2020-12, with ``pattern`` as the specification means it: Python's ``re`` lets ``$`` match before a
+# final newline, so the stock validator took ``"node-1\n"`` as an identifier (ADR 0007 §42).
+Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
 
 
 @lru_cache(maxsize=None)
@@ -30,7 +66,7 @@ def load_schema(name: str) -> dict[str, Any]:
 
 @lru_cache(maxsize=None)
 def _validator(name: str) -> Draft202012Validator:
-    return Draft202012Validator(load_schema(name))
+    return Validator(load_schema(name))
 
 
 def validate(name: str, payload: Any) -> None:
@@ -74,7 +110,7 @@ def _registry() -> Registry:
 
 @cache
 def _operation_validator(operation: str) -> Draft202012Validator:
-    return Draft202012Validator(operation_schema(operation), registry=_registry())
+    return Validator(operation_schema(operation), registry=_registry())
 
 
 def validate_operation(operation: str, payload: Any) -> None:

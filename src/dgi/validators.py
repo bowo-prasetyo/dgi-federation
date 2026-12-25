@@ -36,7 +36,8 @@ if TYPE_CHECKING:  # pragma: no cover
 # Updates take effect this many heights after the block that returns them (CometBFT).
 UPDATE_DELAY = 2
 STATUSES = ("active", "suspended", "exited")
-_GROUP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
+_GROUP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SHORT_TEXT = 200  # characters of a declared region, provider or p2p id
 
 # Proposal kinds: what an approved proposal does (§34.3 items 3 and 6).

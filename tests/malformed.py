@@ -2,7 +2,8 @@
 them (ADR 0007 §37 item 4).
 
 A copy changes one thing in a payload the state machine would apply: a value anywhere in it is
-replaced by one of another type or value, a field is deleted, or an object gains a field. Every
+replaced by one of another type or value, a field is deleted, an object gains a field, or a text gains
+a final newline, which a pattern ending in ``$`` would let through in Python (ADR 0007 §42). Every
 copy is valid canonical JSON, so the orderer's structure check lets it through to the state machine.
 Each must be refused with a ``RegistryError``; any other exception would stop the node (§10.5), and
 in a block, every validator.
@@ -10,8 +11,8 @@ in a block, every validator.
 A copy whose change is inside a signed body fails its signature check first, so the checks behind the
 signature never see it. The re-signed pass (ADR 0007 §41 item 3) signs each such copy again with the
 key that signed the original, as the holder of that key could, so those checks are reached too. The
-suite's signatures are logged as they are made (:func:`log_signatures`); a signature over a body that
-is not itself part of the payload is not re-signed.
+suite's signatures are logged as they are made (:func:`log_signatures`). A signed body is a part of the
+payload, or a part without its ``signatures``, as a checkpoint's signers sign it.
 """
 
 from __future__ import annotations
@@ -74,6 +75,8 @@ def mutants(payload: Any) -> Iterator[tuple[str, Any]]:
             yield f"{where} deleted", _deleted(payload, path)
         if isinstance(here, dict):
             yield f"{where} with an extra field", _replaced(payload, path, {**here, "zz_extra": 1})
+        if isinstance(here, str) and here:  # ADR 0007 §42
+            yield f"{where} with a final newline", _replaced(payload, path, here + "\n")
 
 
 def check_fits(operation: str, payload: Any) -> None:

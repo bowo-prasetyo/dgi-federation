@@ -38,7 +38,8 @@ SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT = "suspendNode", "reinstateNode", "re
 NODE_PROPOSALS = (SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT)
 # The withdrawal reasons a ledger signs once a node or a grant can no longer be used (§36.3 items 4 to 6).
 LEDGER_REASONS = ("suspended", "exited", "revoked")
-_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
+# \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
+_HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def _error(message: str) -> Exception:
