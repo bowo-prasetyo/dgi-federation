@@ -1,6 +1,6 @@
 # ADR 0005: A third independent solver for agreed answers
 
-- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is proposed as a design; nothing of it is built.
+- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is accepted as a design (2026-12-26); nothing of it is built yet.
 - **Depends on:** [ADR 0006](0006-synthesis-substance.md): before it, the registry took the third solver's recorded agreement on trust (found by the owner).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.3 (roles and independence), §4.5 (verification), §4.7 (statuses)
@@ -48,7 +48,7 @@ The easy factual recording (`nocheck-confirm`) is replayed the same way and desc
 
 ## 6. Amendment 1: the third solver is blind on the ledger too
 
-- **Status:** **Proposed** (2026-12-26), as a design. Nothing is built. Its checks (§6.6) are fixed here, before any code.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the three recommendations of §6.7. Proposed 2026-12-26. Nothing is built. Its checks (§6.6) are fixed here, before any code.
 - **Changes:** §2 items 3 to 5, [ADR 0006](0006-synthesis-substance.md) §7.2 items 1 and 2, and [ADR 0007](0007-consensus-boundary.md) §15.2 item 3 (a synthesis no longer cuts off an open third solver). Answers [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) §7 item 1.
 
 ### 6.1 What was found
@@ -125,6 +125,8 @@ Closing only the first would leave the answers one guess away. This amendment cl
 10. **On four CometBFT validators,** a workflow draws a third solver, which answers, and all four agree on the app hash. The malformed copies of the new operation (ADR 0007 §37, §41) are refused.
 
 ### 6.7 Decisions for the owner
+
+Decided 2026-12-26: all three as recommended.
 
 1. **A or B?** Recommended: **A**, the requester claims and proves later. B, always draw, is simpler and trusts nobody, for a quarter more model calls on hard questions.
 2. **Blind every signed content, or only under `third_agrees`?** Recommended: **every one**. It costs about 75 bytes, and it closes the same weakness for the derivation.
