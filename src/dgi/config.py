@@ -405,7 +405,7 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
         checkers.append((checker_id, checker_key))
     workflow = Workflow(registry, store, nodes, requester, cfg.selection,
                         allow_code_execution=cfg.allow_code_execution, checker_environment=checker_environment(cfg),
-                        run_label=run_label, checkers=checkers)
+                        run_label=run_label, checkers=checkers, gateway=gateway)
     if beacon is not None:
         # The runner relays the rounds its network waits on (ADR 0009 §3 item 5): from drand's relays
         # unless ``beacon_source`` names another source, such as a test beacon.

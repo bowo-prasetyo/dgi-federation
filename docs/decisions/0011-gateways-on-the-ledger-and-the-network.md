@@ -1,6 +1,6 @@
 # ADR 0011: Gateways on the ledger, and on the network
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built, and its build record (§9) is accepted (2026-12-26). Step 2 (§3.2) is not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built, and its build record (§9) is accepted (2026-12-26). Step 2 (§3.2) is built, and its build record (§10) is proposed (2026-12-26).
 - **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
 - **Date:** 2026-12-26
 - **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
@@ -177,3 +177,49 @@ Tests are in `tests/test_ledger_gateways.py` unless another file is named. All p
 - A new validator joining by state sync on CometBFT from a network that has a policy. The snapshot is checked in process.
 - A gateway whose own full node was restored from an old copy, on CometBFT. The node's own word that it is catching up is asked for, but only in-process tests exercise the case. It belongs to step 2, where each gateway gets such a node.
 - Running a whole federation through gateways on the ledger from a configuration: `[gateway] enabled` still uses a document, because a development network has no validators' operators to approve a policy (§3.1 item 8).
+
+## 10. Build record (step 2: on the network)
+
+- **Status:** **Proposed** (2026-12-26). For the owner to accept.
+
+Built on 2026-12-26. `dgi gateway serve` runs one gateway as a process of its own. Its server is in `src/dgi/gateway/server.py`, its callers' side in `client.py` and the pinned TLS in `tls.py`. `connect(federation, GatewayNetwork(…))` makes a federation's nodes and requester reach their models and every artifact through the ledger's gateways; none of them holds a store after that. No rule of the ledger changes. A federation without a gateway works as before, and one with the local gateway of ADR 0010 now collects through it too.
+
+### 10.1 Choices made in the build
+
+1. **What a repeat is.** A gateway keeps each caller's last request with its receipt, and rebuilds this from its log at a start. The same signed request again gets the same receipt. Everything is checked again except the sequence number and the share, so a node stopped in between gets nothing. A repeated write stores the artifact again, in case the first try ended before it was stored. Two threads of a node that send the same request get one receipt between them, for one use.
+2. **The requester has a name of its own at a gateway.** Its requests are counted as `requester/<id>`, which no node's id can be, so no node can use up its sequence numbers. No notice stops a requester, and a node stopped after its work was recorded does not take that work with it.
+3. **An artifact the gateway doesn't have costs nothing.** The answer is `not_held`, after the authorization checks, and the use is not counted. The caller then tries the other gateways.
+4. **When a caller goes to the next gateway:** when one is silent after three tries, has used its share, does not hold the artifact, or is stopped or not listed. Any other refusal would be the same everywhere. An artifact is asked for first where its checkpoint says it is. Other uses start at a gateway picked by the grant's id, so that they do not all start at the first.
+5. **A caller waits for a gateway behind its own ledger**, for as long as it waits for `pending`. Such a gateway may not know the grant yet, and would refuse it. It also asks again if another request of its own took the sequence number first.
+6. **The gateway asks its node in a separate thread.** A decision uses what the last look brought and never waits for the node. A view's age counts from when the look began, or from its last block's own time if that is earlier. So blocks a node fetches late do not make a view look new, and after a start the newest block must be at most 10 seconds old before the gateway acts.
+7. **Limits on strangers:** 64 connections, 16 from one address, 15 seconds for a whole exchange, 16 KiB of headers, 1 MiB for an artifact and 256 KiB for anything else. A call that fails for a reason nobody foresaw ends alone, and the gateway goes on. It stops for good if its log can't be written, its replica fails, or the ledger names other keys for it.
+8. **Notices are handed on by every gateway that takes one**, the sender included, until each has answered that it holds it. So a notice crosses each pair of gateways at most once in each direction. A gateway that was silent is asked again.
+9. **The store writes a file whole or not at all.** Before, a crash in the middle of a write left a part that blocked the same artifact for good.
+10. **The state directory must be closed to other users**, or the gateway does not start.
+
+### 10.2 The checks
+
+Tests are in `tests/test_gateway_network.py`, and in `tests/test_cometbft_gateway_network.py` where CometBFT is named. All pass.
+
+| Check (§5) | Tests | Result |
+|---|---|---|
+| 8. Network | `test_a_server_without_the_listed_key…`, `test_only_tls_1_3…`, `test_an_exchange_cut_anywhere…`, `test_a_repeat_gets_nothing…`, `test_the_last_use_of_a_share…`, `test_a_repeated_write…`, `test_oversized_malformed…`, `test_slow_and_idle_callers…`, `test_all_connections_together…`, `test_a_receipt_or_artifact…` | another server gets a handshake and no byte of a call. An exchange was cut at more than 30 points, both ways, and each use was counted once |
+| 9. Confinement | `test_a_derivation_node_on_the_gateways_host…` (CometBFT) | the node runs as another user on the gateway's own host. It is refused the store, the log, both keys and the process's memory. The gateway refuses it under its own grant, under two others', and in the reviewer's and the requester's names. The reviewer gets the hypothesis |
+| 10. Notices | `test_a_notice_given_to_one_gateway…`, `test_the_validators_notice…` | as fixed. Three gateways exchange seven messages, one of them to a gateway that was silent, and then none |
+| 11. Workflow, and item 12 | `test_a_federation_gives_the_same_results…`, `test_the_requester_collects…`, `test_a_requester_of_another_workflow…`, `test_a_role_that_moved…`, `test_a_notice_against_a_grant…` | the same roles, records and answers through two networked gateways. Nothing reached the process's own store |
+| 12. CometBFT | `test_a_workflow_an_outage…` | four validators, three gateways, each with its own full node: as fixed. All three logs reconcile |
+| 13. Faults | 59, put in one at a time | 57 each fail a test, five of them only after tests were added. Two change nothing that can be seen: a revocation is settled at a gateway before its grant's work can be collected, and no requester shares a node's id on the ledger |
+
+**A full node restored from an old copy**, which step 1 left open (§9.3): on CometBFT, `test_a_gateway_whose_full_node_is_restored…` puts a gateway's node back by 40 blocks or more, once under a running gateway and once with the gateway restarted. Each bound the gateway gave covered the chain's real height.
+
+### 10.3 What it costs, and what is left
+
+- **A gateway replays the chain from its genesis at each start**, and allows nothing until it is done. A start from a snapshot is not built.
+- **A clock more than 10 seconds ahead of the validators' keeps a gateway from starting to act.** It then answers `not_caught_up`.
+- **Whoever holds a caller's last signed request can send it again** and get the artifact it read, for as long as the grant is active. This follows from §3.2 item 11. TLS hides requests on the way, but a gateway's log and the caller's receipts hold them, so neither should be shown to others while a workflow runs.
+- **No command proposes or approves a policy**, or makes a gateway's keys. The operations are there, and the tests build them.
+- **`dgi gateway-reconcile` reads a local state directory only.** Logs of several gateways are reconciled from Python, as the tests do.
+- **An author can record a checkpoint for an artifact it never stored.** The reviewer then finds it at no gateway and loses its role, though the fault is the author's. ADR 0010 left this open too.
+- **If the gateway that holds an artifact is lost or stopped before the requester collects it**, the workflow can't be finished (§3.2 item 13).
+- **Nodes and requester still exchange their messages in one process.** This step puts the gateways on the network, not the nodes' message bus.
+- **Not measured:** many callers at once, and links slower than one machine's loopback.

@@ -26,6 +26,7 @@ from dgi.gateway import (
     ACTIONS,
     ALLOWED,
     CALL_MODEL,
+    COLLECT_ARTIFACT,
     PENDING,
     READ_ARTIFACT,
     REFUSED,
@@ -93,6 +94,8 @@ class Follower:
 class World:
     """A chain with a workflow assigned, and gateways following it."""
 
+    clock = True  # blocks come only when asked for; else one for each operation
+
     def __init__(self, monkeypatch, n: int = 1, *, params: ConsensusParams | None = None, **policy) -> None:
         cfg = load_config(ROOT / "configs" / "pool-mock.toml")
         self.cfg = replace(cfg, selection=replace(cfg.selection, deadline=DEADLINE))
@@ -106,7 +109,7 @@ class World:
 
         monkeypatch.setattr(config_module, "Genesis", genesis)
         self.tasks = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:3]
-        self.fed = build_federation(self.cfg, self.tasks, clock=True)
+        self.fed = build_federation(self.cfg, self.tasks, clock=self.clock)
         self.genesis = made["it"]
         self.registry, self.chain, self.net = self.fed.registry, self.fed.registry.orderer, self.fed.registry.network_id
         self.wid = self.assign(0)
@@ -249,8 +252,12 @@ def test_a_request_that_is_not_the_nodes_or_not_for_now_is_refused(world):
     assert w.ask(signer=key("someone")) == (REFUSED, "unauthenticated")
     assert w.ask(gateway_id="gw-9") == (REFUSED, "misaddressed")
     assert len(w.gw.log.lines) == 1  # nothing is logged for what no node signed
-    assert w.gw.decide(good).outcome == ALLOWED
-    assert w.gw.decide(good).reason == "replayed" and len(w.gw.log.lines) == 2
+    first = w.gw.decide(good)
+    assert first.outcome == ALLOWED
+    # The last request again gets its receipt, and counts for nothing (ADR 0011 §3.2 item 11); an older one, nothing.
+    assert w.gw.decide(good) == first and len(w.gw.log.lines) == 2
+    assert w.ask() == (ALLOWED, "authorized")
+    assert w.gw.decide(good).reason == "replayed" and len(w.gw.log.lines) == 3
     top = w.gw.view().upper
     assert w.ask(valid_until=top) == (REFUSED, "request_expired")
     assert w.ask(valid_until=top + w.policy.request_window + 1) == (REFUSED, "request_window")
@@ -303,7 +310,7 @@ def test_only_the_review_reads_and_only_its_own_workflows_hypothesis(world):
 # -- check 3: outage ----------------------------------------------------------------------------------
 
 def test_in_an_outage_bounded_uses_continue_strict_ones_wait_and_a_grant_still_ends(monkeypatch):
-    w = World(monkeypatch, limits={CALL_MODEL: 100, READ_ARTIFACT: 100, WRITE_ARTIFACT: 100})
+    w = World(monkeypatch, limits={CALL_MODEL: 100, READ_ARTIFACT: 100, WRITE_ARTIFACT: 100, COLLECT_ARTIFACT: 4})
     hypothesis = w.contribute("hypothesis")
     w.blocks()
     w.cut()
@@ -375,17 +382,17 @@ def test_the_shares_add_up_to_the_limit():
 
 @pytest.mark.parametrize(("n", "limit"), [(1, 3), (3, 7), (4, 2)])
 def test_gateways_cut_off_from_each_other_never_exceed_the_limit(monkeypatch, n, limit):
-    w = World(monkeypatch, n=n, limits={CALL_MODEL: limit, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1})
+    w = World(monkeypatch, n=n, limits={CALL_MODEL: limit, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1, COLLECT_ARTIFACT: 4})
     w.blocks()
     w.cut()
-    allowed, errors = [], []
+    allowed, errors = set(), []
 
     def hammer(i: int) -> None:
         try:
-            for _ in range(6):  # two threads a gateway: a sequence taken twice is refused, not counted twice
+            for _ in range(6):  # two threads a gateway: one request made twice is one use, with one receipt
                 d = w.gateways[i].decide(w.request(gw=i))
                 if d.outcome == ALLOWED:
-                    allowed.append(i)
+                    allowed.add((i, d.receipt["event"]["seq"]))
         except Exception as e:  # noqa: BLE001
             errors.append(e)
 
@@ -393,7 +400,7 @@ def test_gateways_cut_off_from_each_other_never_exceed_the_limit(monkeypatch, n,
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert not errors and len(allowed) == limit
-    assert {i: allowed.count(i) for i in range(n)} == {i: w.policy.share(f"gw-{i}", CALL_MODEL) for i in range(n)}
+    assert {i: sum(g == i for g, _ in allowed) for i in range(n)} == {i: w.policy.share(f"gw-{i}", CALL_MODEL) for i in range(n)}
     w.cut(False)
     w.blocks(3)
     assert w.report()["limits_exceeded"] == []
@@ -556,12 +563,14 @@ def _restart(w: World, path: Path, **kw) -> Gateway:
 
 
 def test_a_restart_remembers_counters_sequences_notices_and_the_view(monkeypatch, tmp_path):
-    w = World(monkeypatch, limits={CALL_MODEL: 2, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1})
+    w = World(monkeypatch, limits={CALL_MODEL: 3, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1, COLLECT_ARTIFACT: 4})
     path = tmp_path / "log.jsonl"
     _restart(w, path)
     w.blocks()
     old = w.request()
     assert w.gw.decide(old).outcome == ALLOWED
+    last = w.request()
+    receipt = w.gw.decide(last).receipt
     node, _ = w.role("derivation")
     nid = w.gw.accept_notice("suspendNode", w.suspend(node))
     w.cut()
@@ -569,6 +578,7 @@ def test_a_restart_remembers_counters_sequences_notices_and_the_view(monkeypatch
     w.now += 3 * INTERVAL
     _restart(w, path)
     assert w.gw.decide(old).reason == "replayed" and list(w.gw.notices) == [nid]
+    assert w.gw.decide(last).receipt == receipt  # the last one, again: the same receipt, and no other use
     # The age of the view goes on from where it was: the restart does not make it new.
     assert w.gw.view().observed_at == before.observed_at and w.gw.view().upper == before.upper + 3
     assert w.ask() == (ALLOWED, "authorized") and w.ask() == (REFUSED, "share_used")
@@ -796,7 +806,7 @@ def test_a_use_allowed_against_the_gateways_own_notice_is_a_violation(world):
 
 
 def test_the_report_shows_limits_exceeded_missing_logs_and_lost_receipts(monkeypatch):
-    w = World(monkeypatch, n=2, limits={CALL_MODEL: 2, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1})
+    w = World(monkeypatch, n=2, limits={CALL_MODEL: 2, READ_ARTIFACT: 1, WRITE_ARTIFACT: 1, COLLECT_ARTIFACT: 4})
     w.blocks()
     assert w.ask(gw=0) == (ALLOWED, "authorized") and w.ask(gw=1) == (ALLOWED, "authorized")
     receipt = w.gateways[1].log.lines[-1]
@@ -838,11 +848,13 @@ def test_a_federation_gives_the_same_records_through_a_gateway_and_its_log_is_re
     assert gated == plain
     gw = fed.gateway
     actions = [e["event"]["body"]["request"]["body"]["action"] for e in gw.log.lines[1:]]
-    # Each of three roles calls its model and writes; the review also reads the hypothesis.
-    assert {a: actions.count(a) for a in ACTIONS} == {CALL_MODEL: 18, WRITE_ARTIFACT: 18, READ_ARTIFACT: 6}
+    # Each of three roles calls its model and writes; the review also reads the hypothesis, and the requester
+    # collects what the three wrote.
+    assert {a: actions.count(a) for a in ACTIONS} == {CALL_MODEL: 18, WRITE_ARTIFACT: 18, READ_ARTIFACT: 6,
+                                                      COLLECT_ARTIFACT: 18}
     report = reconcile(Genesis(cfg.network_id), fed.registry.orderer.app.store.records(), gw.policy,
                        {gw.gateway_id: gw.log.lines})
-    assert _outcomes(report) == {"reaffirmed": 42} and report["limits_exceeded"] == []
+    assert _outcomes(report) == {"reaffirmed": 60} and report["limits_exceeded"] == []
 
 
 def test_a_node_the_gateway_refuses_gives_no_answer_and_the_role_moves_on(tasks):
@@ -893,7 +905,7 @@ def test_the_command_reconciles_a_state_directory(tmp_path, capsys):
     _fed, _ = _run(cfg, load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:1], state_dir=tmp_path)
     capsys.readouterr()
     assert main(args) == 0
-    assert json.loads(capsys.readouterr().out)["outcomes"]["reaffirmed"] == 7
+    assert json.loads(capsys.readouterr().out)["outcomes"]["reaffirmed"] == 10
     path = tmp_path / "gateway" / "gateway-1.jsonl"
     path.write_bytes(path.read_bytes().replace(b"allowed", b"refused", 1))
     assert main(args) == 1

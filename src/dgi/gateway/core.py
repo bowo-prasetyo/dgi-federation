@@ -23,8 +23,12 @@ from ..rules import operation_id
 from .authority import (
     MAY_BE_STALE,
     build_request,
+    caller,
+    contribution,
+    requester,
     restricted,
-    signed_by_node,
+    signed_by_caller,
+    targets,
     unauthorized,
 )
 from .log import EventLog, LogError
@@ -32,6 +36,7 @@ from .notices import NOTICES, NoticeRefused, check_notice, notice_ended
 from .policy import (
     ACTIONS,
     CALL_MODEL,
+    COLLECT_ARTIFACT,
     NO_POLICY,
     ON_THE_LEDGER,
     READ_ARTIFACT,
@@ -41,6 +46,7 @@ from .policy import (
     GatewayPolicy,
     Policies,
     PolicyError,
+    written_under,
 )
 from .source import OrdererSource, SourceUnavailable
 
@@ -51,6 +57,7 @@ if TYPE_CHECKING:  # pragma: no cover
 T = TypeVar("T")
 
 ALLOWED, REFUSED, PENDING = "allowed", "refused", "pending"
+NOT_HELD = "not_held"  # this gateway does not have the artifact: another may
 # How far the clock may step back without the gateway taking it for a rollback.
 CLOCK_TOLERANCE_MS = 1_000
 # How long a node goes on asking while the answer is ``pending``, and the pauses between (seconds): short
@@ -59,6 +66,10 @@ PATIENCE = 30.0
 FIRST_PAUSE, LONGEST_PAUSE = 0.1, 2.0
 # An anchor no block has recorded is sent again after this many heights.
 ANCHOR_RESEND = 5
+# How often a caller asks again because another request of its own took the sequence number.
+COLLISIONS = 20
+# After a start, the newest block must be no older than this for the replica to count as caught up.
+RECENT_MS = 10_000
 
 
 def wall_ms() -> int:
@@ -126,7 +137,8 @@ class Gateway:
         # Taken before the orderer's and the application's locks, which never take it.
         self.lock = threading.RLock()
         self._used: dict[tuple[str, str], int] = {}  # (grant, action) -> uses allowed here
-        self._sequences: dict[str, int] = {}  # node -> its last sequence seen here
+        self._sequences: dict[str, int] = {}  # caller -> its last sequence seen here
+        self._last: dict[str, dict[str, Any]] = {}  # caller -> the event of its last request
         self.notices: dict[str, dict[str, Any]] = {}  # notice id -> the notice, until it settles
         self._mark: dict[str, Any] | None = None  # the last view acted on
         self._mark_checked = False
@@ -161,16 +173,18 @@ class Gateway:
             raise PolicyError("the log was opened under another policy: a changed policy needs a new log, once the "
                               "grants issued before it have ended (ADR 0010 §7 item 1)")
         for line in self.log.lines[1:]:
-            self._apply_event(line["event"]["kind"], line["event"]["body"])
+            self._apply_event(line)
 
     def _open(self) -> None:
         self.log.append("open", {"policy": self.policy and self.policy.to_dict(),
                                  "policy_hash": self.policy and self.policy.hash})
 
-    def _apply_event(self, kind: str, body: dict[str, Any]) -> None:
+    def _apply_event(self, line: dict[str, Any]) -> None:
+        kind, body = line["event"]["kind"], line["event"]["body"]
         if kind == "decision":
             request = body["request"]["body"]
-            self._sequences[request["node_id"]] = request["sequence"]
+            who = caller(request)
+            self._sequences[who], self._last[who] = request["sequence"], line
             if body["outcome"] == ALLOWED:
                 self._used[(request["grant_id"], request["action"])] = body["use"]
         elif kind == "notice":
@@ -187,7 +201,7 @@ class Gateway:
             self._open()
         body = {**body, "view": view.record(), "at": now}
         line = self.log.append(kind, body)
-        self._apply_event(kind, line["event"]["body"])
+        self._apply_event(line)
         return line
 
     # -- the view (§3 item 4) ------------------------------------------------------------------------
@@ -215,20 +229,21 @@ class Gateway:
             except SourceUnavailable:
                 reachable = False
             self._last_sync = now
-        height = self.source.read(lambda m, h, a: h)
+        height, made = self.source.read(lambda m, h, a: (h, self.source.observed_at))
+        since = now if made is None else min(now, made)
         if self._seen is None:
             # The first look: how long the chain has been at this height is known only if the log says so.
             at = self._mark["observed_at"] if self._mark is not None and self._mark["height"] == height else None
             self._seen = (height, at)
         elif height > self._seen[0]:
-            self._seen = (height, now)
+            self._seen = (height, since)
         if self.policies.on_ledger:
             self._check_log()
             if reachable and at_the_tip and not self.caught_up:
                 # Only the end of the chain counts: old blocks run after a break are not news of it.
                 if self._first_height is None:
                     self._first_height = height
-                self.caught_up = height > self._first_height
+                self.caught_up = height > self._first_height and now - since <= RECENT_MS
         self._settle_notices(now)
         return reachable
 
@@ -286,9 +301,15 @@ class Gateway:
             return self.source.read(lambda m, h, a: self._view(m, h, a, now, back))
 
     # -- decisions (§3 items 3 and 5) ------------------------------------------------------------------
-    def next_sequence(self, node_id: str) -> int:
+    def next_sequence(self, who: str) -> int:
         with self.lock:
-            return self._sequences.get(node_id, 0) + 1
+            return self._sequences.get(who, 0) + 1
+
+    def standing(self, who: str) -> dict[str, int]:
+        """What a caller needs to make its next request: the heights held, and its sequence here."""
+        view = self.view()
+        return {"height": view.height, "upper": view.height if view.upper is None else view.upper,
+                "sequence": self.next_sequence(who)}
 
     def decide(self, request: Any) -> Decision:
         """Decide one use, and count it if it is allowed. The event is on disk when this returns."""
@@ -304,8 +325,16 @@ class Gateway:
             self._sync(now)
             if not self.caught_up:
                 return Decision(PENDING, "not_caught_up")
+            # The caller's last request, sent again because its answer was lost (ADR 0011 §3.2 item 11): it gets the
+            # same receipt and is not counted, but what it allowed must be allowed still.
+            last = self._last.get(caller(body))
+            again = last is not None and last["event"]["body"]["request"] == request
+            if again and last["event"]["body"]["outcome"] != ALLOWED:
+                return Decision(last["event"]["body"]["outcome"], last["event"]["body"]["reason"], last)
             view, outcome, reason, policy = self.source.read(
-                lambda m, h, a: self._judge(m, self._view(m, h, a, now, back), request))
+                lambda m, h, a: self._judge(m, self._view(m, h, a, now, back), request, again))
+            if again:
+                return Decision(outcome or REFUSED, reason, last if outcome == ALLOWED else None)
             if outcome is None:
                 return Decision(REFUSED, reason)
             action = body["action"]
@@ -317,23 +346,23 @@ class Gateway:
                 "reason": reason, "use": use, "policy_hash": policy and policy.hash}, view, now)
             return Decision(outcome, reason, receipt)
 
-    def _judge(self, machine: StateMachine, view: View, request: dict[str, Any]
+    def _judge(self, machine: StateMachine, view: View, request: dict[str, Any], again: bool
                ) -> tuple[View, str | None, str, GatewayPolicy | None]:
-        """(view, outcome, reason, the policy it was judged by). No outcome: not a new request of the node's,
-        and not logged."""
+        """(view, outcome, reason, the policy it was judged by). No outcome: not a new request of the caller's,
+        and not logged. ``again``: the caller's last one, whose use is counted already."""
         policy = self.policies.governing(machine, request["body"])
-        return (view, *self._outcome(machine, view, request, policy), policy)
+        return (view, *self._outcome(machine, view, request, policy, again), policy)
 
     def _outcome(self, machine: StateMachine, view: View, request: dict[str, Any],
-                 policy: GatewayPolicy | None) -> tuple[str | None, str]:
+                 policy: GatewayPolicy | None, again: bool) -> tuple[str | None, str]:
         body = request["body"]
-        if view.problem == "view_disputed" or not signed_by_node(machine, request):
+        if view.problem == "view_disputed" or not signed_by_caller(machine, request):
             return None, view.problem or "unauthenticated"
-        if body["sequence"] <= self._sequences.get(body["node_id"], 0):
+        if not again and body["sequence"] <= self._sequences.get(caller(body), 0):
             return None, "replayed"
         if view.problem is not None:
             return PENDING, view.problem
-        if self._noticed(body["node_id"], body["grant_id"]):
+        if self._noticed(*targets(body)):
             return REFUSED, "restricted_by_notice"
         reason = restricted(machine, body)
         if reason is not None:
@@ -362,12 +391,15 @@ class Gateway:
             return REFUSED, reason
         if idle is not None or policy is None:  # the grant is good, but not here
             return REFUSED, idle or NO_POLICY
-        if self._used.get((body["grant_id"], body["action"]), 0) >= policy.share(self.gateway_id, body["action"]):
+        if body["action"] in (READ_ARTIFACT, COLLECT_ARTIFACT) and self.store is not None \
+                and not self.store.has(body["resource"]):
+            return REFUSED, NOT_HELD
+        if not again and self._used.get((body["grant_id"], body["action"]), 0) >= policy.share(self.gateway_id, body["action"]):
             return REFUSED, "share_used"
         return ALLOWED, "authorized"
 
-    def _noticed(self, node_id: str, grant_id: str | None = None) -> bool:
-        return any(n["target"] in (["node", node_id], ["grant", grant_id]) for n in self.notices.values())
+    def _noticed(self, *what: list[str]) -> bool:
+        return any(n["target"] in what for n in self.notices.values())
 
     def sender_key(self, sender: str) -> str | None:
         """The key a message from ``sender`` must be signed with, or None if it may send none (best
@@ -375,38 +407,60 @@ class Gateway:
         with self.lock:
             now, back = self._now()
             self._sync(now)
-            if self._noticed(sender):
+            if self._noticed(["node", sender]):
                 return None
             return self.source.read(lambda m, h, a: None if self._problem(h, back) else m.sender_key(sender))
 
     # -- the resources (§3 item 2) -----------------------------------------------------------------------
-    def _allow(self, request: Any, action: str, resource: str | None = None) -> None:
+    def use(self, request: Any, data: bytes | None = None) -> tuple[Decision, bytes | None]:
+        """Decide a use and, if it is allowed, do the gateway's part of it: store ``data``, or return the
+        artifact asked for. A model call is its caller's to make (ADR 0011 §3.2 item 17)."""
         body = request.get("body") if isinstance(request, dict) else None
-        if not isinstance(body, dict) or body.get("action") != action or \
-                resource is not None and body.get("resource") != resource:
-            raise GatewayRefused(REFUSED, "the request is for another action or resource")
+        action = body.get("action") if isinstance(body, dict) else None
+        if (data is not None) != (action == WRITE_ARTIFACT) or \
+                data is not None and body.get("resource") != content_hash(data):
+            return Decision(REFUSED, "the request is for another action or resource"), None
+        store = None if action == CALL_MODEL else self._guarded_store()
         decision = self.decide(request)
+        if decision.outcome != ALLOWED or store is None:
+            return decision, None
+        if data is not None:
+            store.put(data)
+            return decision, None
+        return decision, store.get(body["resource"])  # checked against its hash by the store
+
+    def _done(self, request: Any, action: str, data: bytes | None = None) -> bytes | None:
+        body = request.get("body") if isinstance(request, dict) else None
+        if not isinstance(body, dict) or body.get("action") != action:
+            raise GatewayRefused(REFUSED, "the request is for another action or resource")
+        decision, out = self.use(request, data)
         if decision.outcome != ALLOWED:
             raise GatewayRefused(decision.outcome, decision.reason, decision.receipt)
+        return out
 
     def read_artifact(self, request: Any) -> bytes:
-        store = self._guarded_store()
-        self._allow(request, READ_ARTIFACT)
-        return store.get(request["body"]["resource"])  # checked against its hash by the store
+        return self._done(request, READ_ARTIFACT)
 
     def write_artifact(self, request: Any, data: bytes) -> str:
-        store = self._guarded_store()
-        self._allow(request, WRITE_ARTIFACT, content_hash(data))
-        return store.put(data)
+        self._done(request, WRITE_ARTIFACT, data)
+        return content_hash(data)
 
     def call_model(self, request: Any, call: Callable[[], T]) -> T:
-        self._allow(request, CALL_MODEL)
+        self._done(request, CALL_MODEL)
         return call()
 
     def _guarded_store(self) -> ArtifactStore:
         if self.store is None:
             raise RuntimeError("this gateway guards no artifact store")
         return self.store
+
+    def location(self, digest: str) -> str:
+        return self._guarded_store().location(digest)
+
+    def access(self, caller_id: str, key: KeyPair, workflow_id: str, grant_id: str, *, registry: Any) -> NodeAccess:
+        """A node's, or a requester's, way through this gateway for one grant. ``registry``: its own ledger."""
+        return NodeAccess(self, caller_id, key, workflow_id, grant_id, epoch=registry.authorization_epoch,
+                          height=registry.height)
 
     # -- notices: revocation before finality (§3 item 7) ---------------------------------------------------
     def accept_notice(self, operation: str, payload: Any, approvals: Iterable[Any] = ()) -> str:
@@ -444,6 +498,16 @@ class Gateway:
             self._record("notice", {"notice": {"id": nid, "operation": operation, "payload": payload,
                                                "approvals": approvals, **checked}}, view, now)
             return nid
+
+    def holds_notice(self, operation: str, payload: Any) -> bool:
+        with self.lock:
+            return any(n["operation"] == operation and n["payload"] == payload for n in self.notices.values())
+
+    def to_hand_on(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """The notices held, and the other gateways of the policies still in the state (ADR 0011 §3.2 item 14)."""
+        with self.lock:
+            notices = dict(self.notices)
+        return notices, self.source.read(lambda m, h, a: self.policies.others(m, self.gateway_id)) if notices else {}
 
     def _settle_notices(self, now: int) -> None:
         """Drop each notice the ledger now answers for, or that has ended (§3 item 7)."""
@@ -512,47 +576,88 @@ class Gateway:
 
 
 class NodeAccess:
-    """A node's way to the resources behind a gateway, for one grant: it signs each request. It has the
-    store's ``get`` and ``put``, so code that takes a store takes it. ``epoch``: the authorization epoch
-    the node has seen. The height its requests run from is the gateway's own: a wrong one costs only a
-    refusal, or a signature that stays valid longer at that gateway.
+    """A caller's way to the resources behind a gateway, for one grant: it signs each request. It has the
+    store's ``get``, ``put`` and ``location``, so code that takes a store takes it. ``gateway``: a
+    :class:`Gateway`, or :class:`dgi.gateway.client.RemoteGateway` for one on another host. ``epoch`` and
+    ``height``: the authorization epoch and the ledger height the caller has seen. The height its requests
+    run from is the gateway's own: a wrong one costs only a refusal, or a signature that stays valid longer
+    at that gateway.
 
     A use the gateway answers ``pending`` is asked for again, with a new request, for up to ``patience``
-    seconds (§3 item 5). Then the last answer is raised."""
+    seconds (ADR 0010 §3 item 5), as is a gateway that has not reached the caller's height. Then the last
+    answer is raised."""
 
-    def __init__(self, gateway: Gateway, node_id: str, key: KeyPair, workflow_id: str, grant_id: str, *,
-                 epoch: int, window: int = 100, patience: float = PATIENCE,
+    def __init__(self, gateway: Any, node_id: str, key: KeyPair, workflow_id: str, grant_id: str, *,
+                 epoch: int, height: int = 0, window: int = 100, patience: float = PATIENCE,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.gateway, self.node_id, self.key = gateway, node_id, key
         self.workflow_id, self.grant_id = workflow_id, grant_id
-        self.epoch, self.window = epoch, window
+        self.epoch, self.height, self.window = epoch, height, window
         self.patience, self.sleep = patience, sleep
 
-    def request(self, action: str, resource: str) -> dict[str, Any]:
+    def _request(self, action: str, resource: str, standing: dict[str, int]) -> dict[str, Any]:
         g = self.gateway
-        view = g.view()
         return build_request(g.network_id, gateway_id=g.gateway_id, node_id=self.node_id, key=self.key,
                              workflow_id=self.workflow_id, grant_id=self.grant_id, action=action, resource=resource,
-                             sequence=g.next_sequence(self.node_id), authorization_epoch=self.epoch,
-                             valid_until=(view.height if view.upper is None else view.upper) + self.window)
+                             sequence=standing["sequence"], authorization_epoch=self.epoch,
+                             valid_until=standing["upper"] + self.window)
 
-    def _use(self, action: str, resource: str, use: Callable[[dict[str, Any]], T]) -> T:
-        waited, pause = 0.0, FIRST_PAUSE
+    def _use(self, action: str, resource: str, data: bytes | None = None) -> bytes | None:
+        who = requester(self.node_id) if action == COLLECT_ARTIFACT else self.node_id
+        waited, pause, taken = 0.0, FIRST_PAUSE, 0
         while True:
-            try:
-                return use(self.request(action, resource))
-            except GatewayRefused as e:  # raised before the resource is touched
-                if e.outcome != PENDING or waited >= self.patience:
-                    raise
+            standing = self.gateway.standing(who)
+            last = waited >= self.patience
+            # A gateway behind the caller may not know its grant yet, and would refuse it.
+            if standing["height"] >= self.height or last:
+                decision, out = self.gateway.use(self._request(action, resource, standing), data)
+                if decision.outcome == ALLOWED:
+                    return out
+                if decision.reason == "replayed" and taken < COLLISIONS:
+                    taken += 1  # another of the caller's threads used the number first: nothing was counted
+                    continue
+                if decision.outcome != PENDING or last:
+                    raise GatewayRefused(decision.outcome, decision.reason, decision.receipt)
             pause = min(pause, self.patience - waited)
             self.sleep(pause)
             waited, pause = waited + pause, min(2 * pause, LONGEST_PAUSE)
 
     def get(self, digest: str) -> bytes:
-        return self._use(READ_ARTIFACT, digest, self.gateway.read_artifact)
+        return self._use(READ_ARTIFACT, digest)
+
+    def collect(self, digest: str) -> bytes:
+        """As the workflow's requester: what was written under the grant (ADR 0011 §3.2 item 12)."""
+        return self._use(COLLECT_ARTIFACT, digest)
 
     def put(self, data: bytes) -> str:
-        return self._use(WRITE_ARTIFACT, content_hash(data), lambda r: self.gateway.write_artifact(r, data))
+        digest = content_hash(data)
+        self._use(WRITE_ARTIFACT, digest, data)
+        return digest
+
+    def location(self, digest: str) -> str:
+        return self.gateway.location(digest)
 
     def call_model(self, task_hash: str, call: Callable[[], T]) -> T:
-        return self._use(CALL_MODEL, task_hash, lambda r: self.gateway.call_model(r, call))
+        self._use(CALL_MODEL, task_hash)
+        return call()
+
+
+class Collected:
+    """What the roles of one workflow contributed, for its requester, through ``gateway``: it has the store's
+    ``get``. Each artifact is collected once, and kept."""
+
+    def __init__(self, gateway: Any, registry: Any, requester_id: str, key: KeyPair, workflow_id: str) -> None:
+        self.gateway, self.registry, self.requester_id, self.key = gateway, registry, requester_id, key
+        self.workflow_id = workflow_id
+        self._held: dict[str, bytes] = {}
+
+    def get(self, digest: str) -> bytes:
+        if digest not in self._held:
+            machine, wf = self.registry.machine, self.registry.workflow(self.workflow_id)
+            role = next((r for r in wf.contributed if contribution(machine, wf, r) == digest), None)
+            grant_id = None if role is None else written_under(wf, role)
+            if grant_id is None:
+                raise GatewayRefused(REFUSED, f"no role of workflow {self.workflow_id} contributed {digest}")
+            self._held[digest] = self.gateway.access(self.requester_id, self.key, self.workflow_id, grant_id,
+                                                     registry=self.registry).collect(digest)
+        return self._held[digest]

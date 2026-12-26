@@ -53,6 +53,7 @@ from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
 from .canonical import hash_value
+from .gateway import Collected
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
 from .registry import (
@@ -434,8 +435,10 @@ class Workflow:
     def __init__(self, registry: LocalRegistry, store: ArtifactStore, nodes: dict[str, FederationNode],
                  requester: Requester, selection_config: selection.SelectionConfig, *, allow_code_execution: bool,
                  checker_environment: dict[str, Any], run_label: str = "",
-                 checkers: list[tuple[str, KeyPair]] | None = None) -> None:
+                 checkers: list[tuple[str, KeyPair]] | None = None, gateway: Any = None) -> None:
         self.registry = registry
+        self.gateway = gateway  # with one, the requester too reads only through it (ADR 0011 §3.2 item 12)
+        self._collected: Collected | None = None  # the workflow in progress's
         self.store = store
         self.nodes = nodes
         self.requester = requester
@@ -448,6 +451,14 @@ class Workflow:
         # On a drand network: where the runner fetches a named round's signature (ADR 0009 §3 item 5),
         # such as :class:`dgi.beacon.HttpRelay`; it returns None while the round is not published.
         self.beacon_source: Callable[[int], str | None] | None = None
+
+    def _contents(self, wid: str) -> Any:
+        """Where the requester reads what the workflow's roles contributed: it has the store's ``get``."""
+        if self.gateway is None:
+            return self.store
+        if self._collected is None or self._collected.workflow_id != wid:
+            self._collected = Collected(self.gateway, self.registry, self.requester.requester_id, self.requester.key, wid)
+        return self._collected
 
     def _workflow_id(self, task: Task) -> str:
         self._runs += 1
@@ -553,7 +564,7 @@ class Workflow:
         wf = self.registry.workflow(wid)
         carried = {}
         for role, answer in sorted(wf.checks["answer_roles"].items()):
-            text = self.store.get(answer["content_hash"]).decode("utf-8")
+            text = self._contents(wid).get(answer["content_hash"]).decode("utf-8")
             try:
                 self.registry.publish_answer(build_publish_answer(self.registry.network_id, workflow_id=wid,
                                                                   role=role, text=text))
@@ -628,26 +639,27 @@ class Workflow:
 
         # 4. Objective verification + 5. synthesis: a computation, submitted to the ledger.
         arts = {"hypothesis": hyp, "derivation": der, "review": rev}
+        contents = self._contents(wid)
         inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in arts.items()}
-        record = compute_synthesis(self.registry, self.store, task, wid, inputs,
+        record = compute_synthesis(self.registry, contents, task, wid, inputs,
                                    allow_code_execution=self.allow_code_execution)
         calls = 3
         wf = self.registry.workflow(wid)
         if record["status"] == "agreed" and acceptance.needs_third(acceptance.policy_of(wf.requirements)):
             # ADR 0005: the policy accepts agreement only if a third independent solver confirms it.
             # It is drawn now, from the ledger, and solves the task without seeing either answer.
-            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, input_contents(self.store, inputs)))
+            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, input_contents(contents, inputs)))
             third = self._contribute(wid, selection.CORROBORATION, "solve",
                                      {"task_id": task.task_id, "sequence": 4, "artifact_type": "corroboration"})
             if third is not None:
                 calls += 1
                 arts[selection.CORROBORATION] = third
                 inputs[selection.CORROBORATION] = {"checkpoint_id": third[1], "content_hash": third[0].content_hash}
-            record = compute_synthesis(self.registry, self.store, task, wid, inputs,
+            record = compute_synthesis(self.registry, contents, task, wid, inputs,
                                        allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
-                                                       self.checker_environment, input_contents(self.store, inputs)))
-        content = {role: json.loads(self.store.get(art.content_hash)) for role, (art, _) in arts.items()}
+                                                       self.checker_environment, input_contents(contents, inputs)))
+        content = {role: json.loads(contents.get(art.content_hash)) for role, (art, _) in arts.items()}
         return WorkflowResult(
             workflow_id=wid, task_id=task.task_id, record=record,
             checkpoint_ids=[cp for _, cp in arts.values()],

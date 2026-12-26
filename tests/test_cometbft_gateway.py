@@ -182,7 +182,7 @@ def test_a_federation_on_cometbft_works_through_a_gateway_from_its_first_request
             result = fed.workflow.run(task)
             assert fed.registry.any_workflow(result.workflow_id).withdrawals == []
         decisions = [e["event"]["body"] for e in fed.gateway.log.lines[1:]]
-        assert [d["outcome"] for d in decisions].count(ALLOWED) == 14
+        assert [d["outcome"] for d in decisions].count(ALLOWED) == 20  # ten for each task: the requester collects three
         assert {d["reason"] for d in decisions if d["outcome"] != ALLOWED} <= {"view_age_unknown"}
     finally:
         stop_network()

@@ -172,7 +172,7 @@ def test_an_rpc_failure_is_unsure_unless_the_request_cannot_have_arrived(tmp_pat
                           (urllib.error.URLError(TimeoutError("timed out")), True),
                           (ConnectionResetError(104, "reset"), True),
                           (ValueError("not JSON"), True)]:
-        def fail(url, error=error):
+        def fail(url, timeout, error=error):
             raise error
         monkeypatch.setattr(net_module, "_get", fail)
         answer = net.broadcast(TX, 0)

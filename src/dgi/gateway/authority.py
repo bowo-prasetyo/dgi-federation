@@ -9,7 +9,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..keys import KeyPair, verify
-from .policy import ACTIONS, CALL_MODEL, READ_ARTIFACT, READABLE
+from .policy import (
+    ACTIONS,
+    CALL_MODEL,
+    COLLECT_ARTIFACT,
+    READ_ARTIFACT,
+    READABLE,
+    written_under,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..registry import StateMachine
@@ -20,8 +27,8 @@ REQUEST_PURPOSE = "gatewayRequest"
 # second may only mean that the view is old.
 NODE_INACTIVE, GRANT_REVOKED, GRANT_OVER = "node_inactive", "grant_revoked", "grant_over"
 NOT_THE_SUBJECT, ROLE_NOT_ALLOWED, WRONG_RESOURCE = "not_the_subject", "role_not_allowed", "wrong_resource"
-UNKNOWN_GRANT, NOT_RECORDED = "unknown_grant", "not_recorded"
-MAY_BE_STALE = frozenset({UNKNOWN_GRANT, NOT_RECORDED})
+UNKNOWN_GRANT, NOT_RECORDED, ROLE_OPEN = "unknown_grant", "not_recorded", "role_open"
+MAY_BE_STALE = frozenset({UNKNOWN_GRANT, NOT_RECORDED, ROLE_OPEN})
 
 
 def build_request(network_id: str, *, gateway_id: str, node_id: str, key: KeyPair, workflow_id: str, grant_id: str,
@@ -33,16 +40,40 @@ def build_request(network_id: str, *, gateway_id: str, node_id: str, key: KeyPai
     return {"body": body, "signature": key.sign(network_id, REQUEST_PURPOSE, body)}
 
 
-def signed_by_node(machine: StateMachine, request: dict[str, Any]) -> bool:
-    """Signed with the key the node holds now, whatever the node's status."""
-    body = request["body"]
+def requester(requester_id: str) -> str:
+    """The name a gateway counts a requester's requests by. No node's id holds a slash."""
+    return f"requester/{requester_id}"
+
+
+def caller(body: dict[str, Any]) -> str:
+    """Who asks: a node, or for ``collect_artifact`` the requester that ``node_id`` then names."""
+    return requester(body["node_id"]) if body["action"] == COLLECT_ARTIFACT else body["node_id"]
+
+
+def caller_key(machine: StateMachine, body: dict[str, Any]) -> str | None:
+    """The key the caller holds now, whatever a node's status."""
+    if body["action"] == COLLECT_ARTIFACT:
+        return machine.state.requesters.get(body["node_id"])
     rec = machine.state.nodes.get(body["node_id"])
-    return rec is not None and verify(rec.public_key, machine.network_id, REQUEST_PURPOSE, body, request["signature"])
+    return None if rec is None else rec.public_key
+
+
+def signed_by_caller(machine: StateMachine, request: dict[str, Any]) -> bool:
+    body = request["body"]
+    key = caller_key(machine, body)
+    return key is not None and verify(key, machine.network_id, REQUEST_PURPOSE, body, request["signature"])
+
+
+def targets(body: dict[str, Any]) -> tuple[list[str], ...]:
+    """What a notice can stop, of a request: its node and its grant. No notice stops a requester."""
+    return () if body["action"] == COLLECT_ARTIFACT else (["node", body["node_id"]], ["grant", body["grant_id"]])
 
 
 def restricted(machine: StateMachine, body: dict[str, Any]) -> str | None:
     """Has an authority stopped the node or its grant, at the committed height? A restriction with an end
     holds until the height of its end is committed (§3 item 4)."""
+    if body["action"] == COLLECT_ARTIFACT:
+        return None  # what a grant's holder recorded before it was stopped stays the requester's to read
     if not machine.is_active(body["node_id"]):
         return NODE_INACTIVE
     wf = machine.state.workflows.get(body["workflow_id"])
@@ -61,6 +92,8 @@ def unauthorized(machine: StateMachine, body: dict[str, Any], upper: int) -> str
     grant = wf.grants.get(body["grant_id"]) if wf is not None else None
     if wf is None or grant is None:
         return UNKNOWN_GRANT
+    if body["action"] == COLLECT_ARTIFACT:
+        return _not_collectable(machine, wf, grant, body)
     if grant["subject"]["node_id"] != body["node_id"]:
         return NOT_THE_SUBJECT
     if wf.grant_status[body["grant_id"]] != "active":
@@ -76,7 +109,7 @@ def unauthorized(machine: StateMachine, body: dict[str, Any], upper: int) -> str
     if body["action"] == CALL_MODEL and body["resource"] != wf.body["task_hash"]:
         return WRONG_RESOURCE
     if body["action"] == READ_ARTIFACT:
-        recorded = [h for h in (_contribution(machine, wf, r) for r in READABLE.get(role, ())) if h is not None]
+        recorded = [h for h in (contribution(machine, wf, r) for r in READABLE.get(role, ())) if h is not None]
         if not recorded:
             return NOT_RECORDED
         if body["resource"] not in recorded:
@@ -84,7 +117,19 @@ def unauthorized(machine: StateMachine, body: dict[str, Any], upper: int) -> str
     return None
 
 
-def _contribution(machine: StateMachine, wf: Any, role: str) -> str | None:
+def _not_collectable(machine: StateMachine, wf: Any, grant: dict[str, Any], body: dict[str, Any]) -> str | None:
+    """Why the workflow's requester may not have the artifact yet, or at all (ADR 0011 §3.2 item 12)."""
+    if wf.body["requester_id"] != body["node_id"]:
+        return NOT_THE_SUBJECT
+    if any(a["role"] not in wf.contributed for a in wf.current):
+        return ROLE_OPEN
+    role = grant["capability"]["scope"]["role"]
+    if written_under(wf, role) != body["grant_id"]:
+        return NOT_RECORDED
+    return None if contribution(machine, wf, role) == body["resource"] else WRONG_RESOURCE
+
+
+def contribution(machine: StateMachine, wf: Any, role: str) -> str | None:
     """The content hash of what ``role`` contributed to the workflow, once recorded."""
     holder = wf.holder(role)
     if role not in wf.contributed or holder is None:

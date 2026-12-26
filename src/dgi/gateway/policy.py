@@ -29,6 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 STRICT, BOUNDED, BEST_EFFORT = "strict", "bounded", "best_effort"
 CALL_MODEL, READ_ARTIFACT, WRITE_ARTIFACT = "call_model", "read_artifact", "write_artifact"
+COLLECT_ARTIFACT = "collect_artifact"
 
 
 @dataclass(frozen=True)
@@ -42,11 +43,14 @@ ACTIONS = {
     CALL_MODEL: Action(BOUNDED, _EVERY_ROLE),
     READ_ARTIFACT: Action(STRICT, ("review",)),
     WRITE_ARTIFACT: Action(BOUNDED, _EVERY_ROLE),
+    # The requester's, not a node's: what its own workflow's roles contributed. The grant it names is the one
+    # the artifact was written under (ADR 0011 §3.2 item 12).
+    COLLECT_ARTIFACT: Action(STRICT, _EVERY_ROLE),
 }
 # Whose recorded contribution a role may read, in its own workflow. The derivation and the third solver
 # are blind (ADR 0001, ADR 0005).
 READABLE = {"review": ("hypothesis",)}
-DEFAULT_LIMITS = {CALL_MODEL: 4, READ_ARTIFACT: 16, WRITE_ARTIFACT: 4}
+DEFAULT_LIMITS = {CALL_MODEL: 4, READ_ARTIFACT: 16, WRITE_ARTIFACT: 4, COLLECT_ARTIFACT: 4}
 
 
 class PolicyError(ValueError):
@@ -67,6 +71,7 @@ class GatewayPolicy:
     request_window: int = 1_000  # a request is void at most this many heights ahead
     notice_ttl: int = 1_000  # an operator's notice the ledger never records lapses after this many heights
     ledger_hash: str | None = None  # a policy of the ledger (ADR 0011): the hash decisions name it by
+    listed: tuple[dict[str, Any], ...] = ()  # a policy of the ledger: each gateway as listed, with its address
 
     def __post_init__(self) -> None:
         if not isinstance(self.network_id, str) or not self.network_id:
@@ -118,7 +123,7 @@ class GatewayPolicy:
         """A policy the validators approved, as a gateway enforces it."""
         return cls(network_id, tuple((g["gateway_id"], g["public_key"]) for g in policy["gateways"]),
                    {a: policy["limits"][a] for a in ACTIONS}, policy["strict_max_age_ms"], policy["request_window"],
-                   policy["notice_ttl"], ledger_policy_hash(network_id, version, policy))
+                   policy["notice_ttl"], ledger_policy_hash(network_id, version, policy), tuple(policy["gateways"]))
 
     def lists(self, gateway_id: str) -> bool:
         return any(g == gateway_id for g, _ in self.gateways)
@@ -153,6 +158,13 @@ class Policies:
                                                                 policy_of(machine.state, version))
         return self._of_version[version]
 
+    def others(self, machine: StateMachine, gateway_id: str) -> dict[str, dict[str, Any]]:
+        """The other gateways of the ledger's policies still in the state, that have not been stopped, each as
+        last listed."""
+        state = machine.state
+        return {g["gateway_id"]: g for v in sorted(state.gateway_policies) for g in policy_of(state, v)["gateways"]
+                if g["gateway_id"] != gateway_id and gateway_of(state, g["gateway_id"])["stopped_at"] is None}
+
     def current(self, machine: StateMachine) -> GatewayPolicy | None:
         """The policy new grants come under: for what is about no grant, such as notices."""
         return self.document or self._version(machine, current_version(machine.state))
@@ -170,7 +182,7 @@ class Policies:
         if body["action"] == READ_ARTIFACT:
             reader = wf.grants.get(body["grant_id"])
             role = reader["capability"]["scope"]["role"] if reader is not None else None
-            ids = [_written_under(wf, r) for r in READABLE.get(role, ())]
+            ids = [written_under(wf, r) for r in READABLE.get(role, ())]
         for gid in ids:
             grant = wf.grants.get(gid)
             if grant is not None:
@@ -189,7 +201,7 @@ class Policies:
         return None if policy.lists(gateway_id) else UNLISTED
 
 
-def _written_under(wf: Any, role: str) -> str | None:
+def written_under(wf: Any, role: str) -> str | None:
     """The grant under which ``role`` made its contribution to the workflow, once recorded."""
     holder = wf.holder(role)
     if role not in wf.contributed or holder is None:

@@ -136,8 +136,7 @@ class FederationNode:
             return None
         if grant_id is None:
             raise ValueError(f"a gateway allows work only under a role grant; workflow {workflow_id} gave none")
-        return NodeAccess(self.gateway, self.node_id, self.key, workflow_id, grant_id,
-                          epoch=self.registry.authorization_epoch)
+        return self.gateway.access(self.node_id, self.key, workflow_id, grant_id, registry=self.registry)
 
     def _call_model(self, task: Task, workflow_id: str, grant_id: str | None,
                     call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -151,11 +150,12 @@ class FederationNode:
     # -- producing artifacts -------------------------------------------------------
     def produce(self, *, workflow_id: str, artifact_type: str, content: dict[str, Any], sequence: int,
                 parents: list[str], role: str, grant_id: str | None = None) -> Produced:
+        store = self._access(workflow_id, grant_id) or self.store
         artifact = sign_artifact(
             network_id=self.network_id, key=self.key, node_id=self.node_id, agent_id=self.spec.agent_id,
             model_provenance_id=self.spec.model.provenance_id, runtime_provenance_id=self.spec.runtime.provenance_id,
             workflow_id=workflow_id, artifact_type=artifact_type, content=canonical_bytes(content),
-            created_at=self.clock(), store=self._access(workflow_id, grant_id) or self.store,
+            created_at=self.clock(), store=store,
         )
         signer_seq = self._next_sequence()
         authorization: dict[str, Any] = {
@@ -173,7 +173,7 @@ class FederationNode:
             "artifact": {
                 "artifact_type": artifact_type,
                 "content_hash": artifact.content_hash,
-                "content_location": f"local-store:{artifact.content_hash}",
+                "content_location": store.location(artifact.content_hash),
                 "format": "application/json",
             },
             "participants": [self.participant(role)],
