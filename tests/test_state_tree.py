@@ -88,6 +88,11 @@ def populated() -> RegistryState:
     s.validator_proposals["vp-1"] = {"kind": "admit", "subject": "ed25519:v2", "approvals": []}
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "region": "", "provider": "", "p2p_id": ""}
     s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
+    s.gateways["gw-1"] = {"operator_id": "op-9", "public_key": "gk", "tls_public_key": "tk", "stopped_at": None,
+                          "anchor": None}  # ADR 0011
+    s.gateway_keys.update({"gk": "gw-1", "tk": "gw-1"})
+    s.gateway_policies[1] = {"from": 4, "policy": {"version": 1}}
+    s.gateway_policy_grants[1] = 5
     s.nodes["node-2"].suspensions = {"operator": {"reason_hash": "sha256:" + "0" * 64, "from": 3, "until": None},
                                      "validators": {"reason_hash": "sha256:" + "1" * 64, "from": 4, "until": 9}}
     s.nodes["node-2"].key_history = [[1, "k-old"], [5, "k2"]]

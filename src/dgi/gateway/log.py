@@ -26,8 +26,10 @@ class LogError(RuntimeError):
     """The log is damaged, or is not this gateway's, or can't be written. The gateway stops."""
 
 
-def check_events(lines: Iterable[Any], network_id: str, gateway_id: str, public_key: str) -> list[dict[str, Any]]:
-    """The events of a whole log, checked: every signature, number and link."""
+def check_events(lines: Iterable[Any], network_id: str, gateway_id: str,
+                 public_key: str | None) -> list[dict[str, Any]]:
+    """The events of a whole log, checked: every signature, number and link. Without a key, all but the
+    signatures: :func:`check_signatures` is then called once the key is known."""
     out: list[dict[str, Any]] = []
     prev = FIRST
     for n, line in enumerate(lines, start=1):
@@ -38,11 +40,22 @@ def check_events(lines: Iterable[Any], network_id: str, gateway_id: str, public_
             raise LogError(f"line {n} of the log is another gateway's or another network's")
         if event["seq"] != n or event["prev"] != prev:
             raise LogError(f"line {n} of the log does not follow the line before it")
-        if not verify(public_key, network_id, EVENT_PURPOSE, event, line["signature"]):
-            raise LogError(f"line {n} of the log is not signed by gateway {gateway_id}")
+        if public_key is not None:
+            _check_signature(line, public_key)
         prev = hash_value(line)
         out.append(line)
     return out
+
+
+def check_signatures(lines: Iterable[dict[str, Any]], public_key: str) -> None:
+    for line in lines:
+        _check_signature(line, public_key)
+
+
+def _check_signature(line: dict[str, Any], public_key: str) -> None:
+    event = line["event"]
+    if not verify(public_key, event["network_id"], EVENT_PURPOSE, event, line["signature"]):
+        raise LogError(f"line {event['seq']} of the log is not signed by gateway {event['gateway_id']}")
 
 
 def parse_lines(data: bytes, name: str) -> tuple[list[Any], int]:
@@ -76,6 +89,7 @@ class EventLog:
         self.path, self.witness = path, witness
         self.lines: list[dict[str, Any]] = []
         self.failed = False
+        self.witnessed = False  # the log was opened with a witness that names an event of it
         self._file: Any = None
         if path is None:
             self.head = FIRST
@@ -111,6 +125,7 @@ class EventLog:
             raise LogError(f"the witness {self.witness} is damaged") from e
         if not isinstance(seq, int) or not 1 <= seq <= len(self.lines) or hash_value(self.lines[seq - 1]) != head:
             raise LogError(f"the log does not hold event {seq} its witness names: it has been rolled back or replaced")
+        self.witnessed = True
 
     def append(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Write one event and return it once it is on disk. After a failed write nothing more is

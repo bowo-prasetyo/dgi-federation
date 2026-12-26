@@ -1,6 +1,6 @@
 # The operation schemas
 
-Each of the 34 operations the state machine takes has a JSON Schema (draft 2020-12) in
+Each of the 37 operations the state machine takes has a JSON Schema (draft 2020-12) in
 `src/dgi/schemas/operations/<operation>.schema.json`. A schema states the shape of the operation's
 payload: its fields, their types, and the formats of ids, keys, signatures and hashes. The schemas share
 their definitions through `src/dgi/schemas/operation_common.schema.json`.
@@ -75,7 +75,7 @@ less detail than the request: they are computed, never written by hand.
 ```python
 from dgi import schemas
 
-schemas.operation_names()                    # the 34 operations, sorted
+schemas.operation_names()                    # the 37 operations, sorted
 schemas.operation_schema("activateNode")     # the schema, as a dict
 schemas.validate_operation("activateNode", payload)   # raises schemas.SchemaError if it does not fit
 ```

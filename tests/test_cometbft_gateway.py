@@ -6,6 +6,9 @@ stops a node whose operator suspends it while no chain can record that. The vali
 the suspension is relayed and recorded, strict uses are allowed again, and the gateway's log, one of
 whose uses the chain overtook, is reconciled against the chain.
 
+The second test takes the gateway's policy from the ledger (ADR 0011 §3.1): the validators approve it with
+their consensus keys, the gateway anchors its log in a block, and an older copy of the log is refused.
+
 Skipped unless ``DGI_COMETBFT_BIN`` names a ``cometbft`` binary of the pinned version.
 """
 
@@ -40,14 +43,22 @@ from dgi.gateway import (
     REFUSED,
     Gateway,
     GatewayPolicy,
+    LogError,
     OrdererSource,
     build_request,
     reconcile,
+)
+from dgi.gateways import (
+    LIMITED_ACTIONS,
+    build_gateway_policy,
+    gateway_entry,
+    gateway_of,
 )
 from dgi.keys import KeyPair
 from dgi.nodes import build_suspend
 from dgi.orderer import encode_operation
 from dgi.registry import CODE_APPLIED
+from dgi.validators import build_approval, proposal_id
 
 REASON = "sha256:" + "cd" * 32
 STRICT_AGE = 3_000  # ms: some ten blocks here
@@ -175,3 +186,81 @@ def test_a_federation_on_cometbft_works_through_a_gateway_from_its_first_request
         assert {d["reason"] for d in decisions if d["outcome"] != ALLOWED} <= {"view_age_unknown"}
     finally:
         stop_network()
+
+
+GKEYS = tuple(KeyPair.from_seed(name.ljust(32, b"-")) for name in (b"gateway-operator", b"gateway-log", b"gateway-tls"))
+
+
+class PolicyFirst(Chain):
+    """The chain, with a gateway policy approved before the workflow is assigned."""
+
+    def _replay(self):
+        net = self.net
+        entry = gateway_entry("gw", operator_id="gateway-operator", operator_key=GKEYS[0].public,
+                              log_key=GKEYS[1].public, tls_key=GKEYS[2].public, address="gw.example:8443")
+        policy = build_gateway_policy(
+            self.net_id, operator_id=net.validator_operator(0), operator_key=net.operator_key(0), version=1,
+            gateways=[entry], limits=dict.fromkeys(LIMITED_ACTIONS, 4), valid_until=net.committed(0) + 5000,
+            new={"gw": GKEYS}, anchor_interval=5)
+        self.commit("proposeGatewayPolicy", policy)
+        for i in range(3):
+            self.commit("approveValidatorChange", build_approval(
+                self.net_id, proposal_id=proposal_id("proposeGatewayPolicy", policy["body"]),
+                validator_key=net.consensus_key(i)))
+        super()._replay()
+
+    def commit(self, operation: str, payload: dict) -> None:
+        found = self.net.commit(encode_operation(self.net_id, operation, payload))
+        assert found[2] == CODE_APPLIED, (operation, found)
+
+
+def test_the_validators_policy_an_anchor_in_a_block_and_a_log_rolled_back(cfg, tasks, tmp_path):  # noqa: F811
+    chain, path = PolicyFirst(cfg, tasks, tmp_path / "net"), tmp_path / "gw.jsonl"
+    try:
+        nid, genesis = chain.net_id, chain.genesis()
+        held = chain.role("hypothesis")
+        node = chain.fed.nodes[held["node_id"]]
+
+        def gateway() -> Gateway:
+            g = Gateway(None, "gw", GKEYS[1], OrdererSource(NetworkOrderer(chain.net, genesis)), log_path=path)
+            return g
+
+        def ask(g: Gateway) -> tuple[str, str]:
+            view = g.view()
+            d = g.decide(build_request(
+                nid, key=node.key, gateway_id="gw", node_id=held["node_id"], workflow_id=chain.wid,
+                grant_id=held["grant_id"], action=CALL_MODEL, resource=hash_value(tasks[0].public_view()),
+                sequence=g.next_sequence(held["node_id"]), authorization_epoch=view.epoch,
+                valid_until=(view.upper or view.height) + 100))
+            return d.outcome, d.reason
+
+        g = gateway()
+        _until("the first use", lambda: ask(g) == (ALLOWED, "authorized"))
+        g.close()
+        old = path.read_bytes()
+        g = gateway()
+        _until("three more uses", lambda: ask(g) == (REFUSED, "share_used"))
+        assert sum(e["event"]["body"].get("outcome") == ALLOWED for e in g.log.lines) == 4
+
+        def anchored() -> dict | None:
+            g.anchor()
+            return g.source.read(lambda m, h, a: gateway_of(m.state, "gw")["anchor"])
+
+        anchor = _until("anchor", anchored)
+        assert anchor["seq"] == len(g.log.lines) and anchor["head"] == g.log.head
+        top = max(e["event"]["body"]["view"]["upper"] or 0 for e in g.log.lines[1:])
+        _until("later blocks", lambda: g.sync() and g.view().height > top + 1)
+        report = reconcile(genesis, g.source.orderer.app.store.records(), None, {"gw": g.log.lines})
+        assert report["outcomes"]["reaffirmed"] == 4 and not report["findings"] and not report["anchor_faults"], report
+        assert not report["limits_exceeded"] and report["unanchored_events"] == {"gw": 0}, report
+        g.close()
+
+        # The disk is restored from before the last three uses: the gateway signs nothing on top of it.
+        path.write_bytes(old)
+        g = gateway()
+        with pytest.raises(LogError, match="rolled back"):
+            _until("refusal of the old log", lambda: g.sync() and False)
+        assert path.read_bytes() == old
+        g.close()
+    finally:
+        chain.close()

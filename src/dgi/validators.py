@@ -27,6 +27,7 @@ from .consensus import (
     consensus_key_bytes,
     consensus_key_text,
 )
+from .gateways import GATEWAY_POLICY
 from .keys import KeyPair, decode_public_key, verify
 from .nodes import NODE_PROPOSALS
 
@@ -291,7 +292,7 @@ class ValidatorRules:
             raise _error("this validator key has been used before: a consensus key is never used again "
                          "(ADR 0007 §34.3 item 2)")
         if key in self._other_keys():
-            raise _error("a validator key must not be a node, operator, checker, requester or supplier key "
+            raise _error("a validator key must not be a node, operator, checker, requester, supplier or gateway key "
                          "(ADR 0007 §34.3 item 2)")
         if not verify(key, self.network_id, f"{purpose}/proof-of-possession", body, signature):
             raise _error("invalid proof of possession of the validator key")
@@ -300,6 +301,7 @@ class ValidatorRules:
         s = self.state
         keys = set(s.operators.values()) | set(s.requesters.values()) | set(s.suppliers.values())
         keys |= set(s.node_keys)  # every key a node has held (Amendment 19)
+        keys |= set(s.gateway_keys)  # and every key of a gateway (ADR 0011)
         keys |= {c["public_key"] for c in s.checkers.values()}
         return keys
 
@@ -561,6 +563,9 @@ class ValidatorRules:
         state, kind, key = self.state, prop["kind"], prop["subject"]
         if kind in NODE_PROPOSALS:  # Amendment 19
             self._apply_node_proposal(prop, height)  # type: ignore[attr-defined]
+            return
+        if kind == GATEWAY_POLICY:  # ADR 0011
+            self._apply_gateway_policy(prop, height)  # type: ignore[attr-defined]
             return
         if kind == AFFILIATION:
             op = prop["operator_id"]

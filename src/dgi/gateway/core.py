@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from .. import schemas
 from ..canonical import content_hash, hash_value
+from ..gateways import build_anchor, current_policy, gateway_of
 from ..keys import KeyPair
 from ..rules import operation_id
 from .authority import (
@@ -26,15 +27,19 @@ from .authority import (
     signed_by_node,
     unauthorized,
 )
-from .log import EventLog
+from .log import EventLog, LogError
 from .notices import NOTICES, NoticeRefused, check_notice, notice_ended
 from .policy import (
     ACTIONS,
     CALL_MODEL,
+    NO_POLICY,
+    ON_THE_LEDGER,
     READ_ARTIFACT,
+    STOPPED,
     STRICT,
     WRITE_ARTIFACT,
     GatewayPolicy,
+    Policies,
     PolicyError,
 )
 from .source import OrdererSource, SourceUnavailable
@@ -52,6 +57,8 @@ CLOCK_TOLERANCE_MS = 1_000
 # at first, since the next block often settles it, then longer, since each request is an event in the log.
 PATIENCE = 30.0
 FIRST_PAUSE, LONGEST_PAUSE = 0.1, 2.0
+# An anchor no block has recorded is sent again after this many heights.
+ANCHOR_RESEND = 5
 
 
 def wall_ms() -> int:
@@ -93,24 +100,28 @@ class View:
 
 
 class Gateway:
-    """One gateway of a policy, over one source of the chain.
+    """One gateway, over one source of the chain. ``policy``: a document, for a network whose ledger has none
+    (ADR 0010); None: the policies the validators approved on the ledger, which also names its key and holds
+    its log's anchor (ADR 0011).
 
     ``store``: the artifact store it guards. ``log_path`` and ``witness_path``: see
     :class:`dgi.gateway.log.EventLog`; without a path the log is in memory. ``clock``: milliseconds.
     ``sync_interval_ms``: the least time between two looks at the chain."""
 
-    def __init__(self, policy: GatewayPolicy, gateway_id: str, key: KeyPair, source: OrdererSource, *,
+    def __init__(self, policy: GatewayPolicy | None, gateway_id: str, key: KeyPair, source: OrdererSource, *,
                  store: ArtifactStore | None = None, log_path: Path | None = None, witness_path: Path | None = None,
                  clock: Callable[[], int] = wall_ms, sync_interval_ms: int = 0) -> None:
-        if policy.key(gateway_id) != key.public:
+        if policy is not None and policy.key(gateway_id) != key.public:
             raise PolicyError(f"the policy names another key for gateway {gateway_id}")
-        if policy.network_id != source.network_id:
+        if policy is not None and policy.network_id != source.network_id:
             raise PolicyError(f"the policy is for network {policy.network_id}, not {source.network_id}")
         if not source.exact and source.block_interval_ms <= 0:
             raise PolicyError("the genesis sets no pause between blocks: nothing bounds the heights a gateway "
                               "can't see (ADR 0010 §3 item 4)")
         self.policy, self.gateway_id, self.source, self.store = policy, gateway_id, source, store
-        self.network_id = policy.network_id
+        self.network_id = source.network_id
+        self.policies = Policies(self.network_id, policy)
+        self.key = key
         self.clock, self.sync_interval_ms = clock, sync_interval_ms
         # Taken before the orderer's and the application's locks, which never take it.
         self.lock = threading.RLock()
@@ -122,7 +133,13 @@ class Gateway:
         self._time = 0  # the latest time acted on
         self._last_sync: int | None = None
         self._seen: tuple[int, int | None] | None = None  # the height held, and when it was first seen
-        self.log = EventLog(policy.network_id, gateway_id, key, log_path, witness_path)
+        # On the ledger's policies, nothing is allowed or logged until the chain has been seen to move since
+        # the start: a machine restored whole would not know its log is an old one (ADR 0011 §3.1 item 5).
+        self._first_height: int | None = None
+        self._anchor_checked: dict[str, Any] | None = None  # the last anchor found in the log
+        self._anchor_sent: int | None = None  # the height at which the last one was sent
+        self.log = EventLog(self.network_id, gateway_id, key, log_path, witness_path)
+        self.caught_up = policy is not None or source.exact or self.log.witnessed
         try:
             self._replay()
         except BaseException:
@@ -136,14 +153,19 @@ class Gateway:
     def _replay(self) -> None:
         """Rebuild what the gateway knew from its log, or open a new one with the policy."""
         if not self.log.lines:
-            self.log.append("open", {"policy": self.policy.to_dict(), "policy_hash": self.policy.hash})
-            return
+            if self.policy is not None:
+                self._open()
+            return  # on the ledger's policies, with the first event: an empty log may be a lost one
         first = self.log.lines[0]["event"]
-        if first["kind"] != "open" or first["body"]["policy_hash"] != self.policy.hash:
+        if first["kind"] != "open" or first["body"]["policy_hash"] != (self.policy and self.policy.hash):
             raise PolicyError("the log was opened under another policy: a changed policy needs a new log, once the "
                               "grants issued before it have ended (ADR 0010 §7 item 1)")
         for line in self.log.lines[1:]:
             self._apply_event(line["event"]["kind"], line["event"]["body"])
+
+    def _open(self) -> None:
+        self.log.append("open", {"policy": self.policy and self.policy.to_dict(),
+                                 "policy_hash": self.policy and self.policy.hash})
 
     def _apply_event(self, kind: str, body: dict[str, Any]) -> None:
         if kind == "decision":
@@ -161,6 +183,8 @@ class Gateway:
 
     def _record(self, kind: str, body: dict[str, Any], view: View, now: int) -> dict[str, Any]:
         """Log an event, then act on it: the counters never run ahead of the disk."""
+        if not self.log.lines:
+            self._open()
         body = {**body, "view": view.record(), "at": now}
         line = self.log.append(kind, body)
         self._apply_event(kind, line["event"]["body"])
@@ -182,9 +206,11 @@ class Gateway:
             return self._sync(now)
 
     def _sync(self, now: int) -> bool:
-        reachable = True
+        reachable, at_the_tip = True, False
         if self._last_sync is None or now - self._last_sync >= self.sync_interval_ms:
             try:
+                # Asked before the blocks are run, so that they reach at least as far as the answer.
+                at_the_tip = self.caught_up or not self.source.behind()
                 self.source.sync()
             except SourceUnavailable:
                 reachable = False
@@ -196,8 +222,34 @@ class Gateway:
             self._seen = (height, at)
         elif height > self._seen[0]:
             self._seen = (height, now)
+        if self.policies.on_ledger:
+            self._check_log()
+            if reachable and at_the_tip and not self.caught_up:
+                # Only the end of the chain counts: old blocks run after a break are not news of it.
+                if self._first_height is None:
+                    self._first_height = height
+                self.caught_up = height > self._first_height
         self._settle_notices(now)
         return reachable
+
+    def _check_log(self) -> None:
+        """Stop, for good, if the ledger knows the gateway by another key, or if the log does not hold the
+        event the ledger has an anchor for: the log is an old copy, or another's (ADR 0011 §3.1 item 5)."""
+        record = self.source.read(lambda m, h, a: gateway_of(m.state, self.gateway_id))
+        if record is None:
+            return
+        anchor = record["anchor"]
+        if record["public_key"] != self.key.public:
+            self.log.failed = True
+            raise PolicyError(f"the ledger names another key for gateway {self.gateway_id}")
+        if anchor is None or anchor == self._anchor_checked:
+            return
+        seq = anchor["seq"]
+        if seq > len(self.log.lines) or hash_value(self.log.lines[seq - 1]) != anchor["head"]:
+            self.log.failed = True
+            raise LogError(f"the log does not hold event {seq}, which the ledger has anchored: it has been rolled back "
+                           "or replaced")
+        self._anchor_checked = anchor
 
     def _view(self, machine: StateMachine, height: int, app_hash: str, now: int, clock_back: bool) -> View:
         observed = self._seen[1] if self._seen is not None and self._seen[0] == height else None
@@ -250,7 +302,9 @@ class Gateway:
         with self.lock:
             now, back = self._now()
             self._sync(now)
-            view, outcome, reason = self.source.read(
+            if not self.caught_up:
+                return Decision(PENDING, "not_caught_up")
+            view, outcome, reason, policy = self.source.read(
                 lambda m, h, a: self._judge(m, self._view(m, h, a, now, back), request))
             if outcome is None:
                 return Decision(REFUSED, reason)
@@ -260,42 +314,57 @@ class Gateway:
                 use = self._used.get((body["grant_id"], action), 0) + 1
             receipt = self._record("decision", {
                 "request": request, "class": ACTIONS[action].consistency_class, "outcome": outcome,
-                "reason": reason, "use": use, "policy_hash": self.policy.hash}, view, now)
+                "reason": reason, "use": use, "policy_hash": policy and policy.hash}, view, now)
             return Decision(outcome, reason, receipt)
 
-    def _judge(self, machine: StateMachine, view: View, request: dict[str, Any]) -> tuple[View, str | None, str]:
-        """(view, outcome, reason). No outcome: not a new request of the node's, and not logged."""
+    def _judge(self, machine: StateMachine, view: View, request: dict[str, Any]
+               ) -> tuple[View, str | None, str, GatewayPolicy | None]:
+        """(view, outcome, reason, the policy it was judged by). No outcome: not a new request of the node's,
+        and not logged."""
+        policy = self.policies.governing(machine, request["body"])
+        return (view, *self._outcome(machine, view, request, policy), policy)
+
+    def _outcome(self, machine: StateMachine, view: View, request: dict[str, Any],
+                 policy: GatewayPolicy | None) -> tuple[str | None, str]:
         body = request["body"]
         if view.problem == "view_disputed" or not signed_by_node(machine, request):
-            return view, None, view.problem or "unauthenticated"
+            return None, view.problem or "unauthenticated"
         if body["sequence"] <= self._sequences.get(body["node_id"], 0):
-            return view, None, "replayed"
+            return None, "replayed"
         if view.problem is not None:
-            return view, PENDING, view.problem
+            return PENDING, view.problem
         if self._noticed(body["node_id"], body["grant_id"]):
-            return view, REFUSED, "restricted_by_notice"
+            return REFUSED, "restricted_by_notice"
         reason = restricted(machine, body)
         if reason is not None:
-            return view, REFUSED, reason
+            return REFUSED, reason
+        idle = self.policies.not_serving(machine, self.gateway_id, policy)
+        if idle in (STOPPED, ON_THE_LEDGER):
+            return REFUSED, idle
         if view.upper is None:
-            return view, PENDING, "view_age_unknown"
+            return PENDING, "view_age_unknown"
+        windows = policy or self.policies.current(machine)
+        if windows is None:
+            return REFUSED, NO_POLICY
         if body["valid_until"] <= view.upper:
-            return view, REFUSED, "request_expired"
-        if body["valid_until"] > view.upper + self.policy.request_window:
-            return view, REFUSED, "request_window"
+            return REFUSED, "request_expired"
+        if body["valid_until"] > view.upper + windows.request_window:
+            return REFUSED, "request_window"
         reason = unauthorized(machine, body, view.upper)
         if reason is not None and reason not in MAY_BE_STALE:
-            return view, REFUSED, reason
+            return REFUSED, reason
         if ACTIONS[body["action"]].consistency_class == STRICT:
-            if view.age_ms is None or view.age_ms > self.policy.strict_max_age_ms:
-                return view, PENDING, "view_too_old"
+            if view.age_ms is None or view.age_ms > windows.strict_max_age_ms:
+                return PENDING, "view_too_old"
             if body["authorization_epoch"] > view.epoch:
-                return view, PENDING, "view_behind_request"
+                return PENDING, "view_behind_request"
         if reason is not None:
-            return view, REFUSED, reason
-        if self._used.get((body["grant_id"], body["action"]), 0) >= self.policy.share(self.gateway_id, body["action"]):
-            return view, REFUSED, "share_used"
-        return view, ALLOWED, "authorized"
+            return REFUSED, reason
+        if idle is not None or policy is None:  # the grant is good, but not here
+            return REFUSED, idle or NO_POLICY
+        if self._used.get((body["grant_id"], body["action"]), 0) >= policy.share(self.gateway_id, body["action"]):
+            return REFUSED, "share_used"
+        return ALLOWED, "authorized"
 
     def _noticed(self, node_id: str, grant_id: str | None = None) -> bool:
         return any(n["target"] in (["node", node_id], ["grant", grant_id]) for n in self.notices.values())
@@ -357,6 +426,8 @@ class Gateway:
         with self.lock:
             now, back = self._now()
             self._sync(now)
+            if not self.caught_up:
+                raise NoticeRefused("the gateway has not caught up with the chain since it started")
             if nid in self.notices:
                 raise NoticeRefused("the gateway already enforces this notice")
 
@@ -364,8 +435,10 @@ class Gateway:
                 view = self._view(machine, height, app_hash, now, back)
                 if view.problem == "view_disputed":
                     raise NoticeRefused(view.problem)
-                return view, check_notice(machine, height, operation, payload, approvals,
-                                          self.policy.notice_ttl)
+                policy = self.policies.current(machine)
+                if policy is None:
+                    raise NoticeRefused(NO_POLICY)
+                return view, check_notice(machine, height, operation, payload, approvals, policy.notice_ttl)
 
             view, checked = self.source.read(check)
             self._record("notice", {"notice": {"id": nid, "operation": operation, "payload": payload,
@@ -374,7 +447,7 @@ class Gateway:
 
     def _settle_notices(self, now: int) -> None:
         """Drop each notice the ledger now answers for, or that has ended (§3 item 7)."""
-        if not self.notices:
+        if not self.notices or not self.caught_up:
             return
 
         def settled(machine: StateMachine, height: int, app_hash: str) -> tuple[View, list[tuple[str, str]]]:
@@ -405,6 +478,37 @@ class Gateway:
                 except SourceUnavailable:
                     return admitted
         return admitted
+
+    # -- the log's anchor (ADR 0011 §3.1 item 4) ------------------------------------------------------------
+    def anchor(self) -> bool:
+        """Send the log's head to the ledger if one is due; whether a validator admitted it. Call it again as
+        blocks pass. Nothing is sent while the last one waits for its block, or with no event since it."""
+        if not self.policies.on_ledger or not self.sync():
+            return False
+        with self.lock:
+            seq = len(self.log.lines)
+            height = self.source.read(lambda m, h, a: h if self._anchor_due(m, h, seq) else None)
+            if height is None:
+                return False
+            payload = build_anchor(self.network_id, gateway_id=self.gateway_id, seq=seq, head=self.log.head,
+                                   key=self.key)
+        try:  # without the lock, as in relay()
+            admitted = self.source.submit("anchorGatewayLog", payload)
+        except SourceUnavailable:
+            return False
+        if admitted:
+            self._anchor_sent = height
+        return admitted
+
+    def _anchor_due(self, machine: StateMachine, height: int, seq: int) -> bool:
+        record, policy = gateway_of(machine.state, self.gateway_id), current_policy(machine.state)
+        if not self.caught_up or not seq or record is None or policy is None or record["stopped_at"] is not None:
+            return False
+        last = record["anchor"]
+        if last is not None and (seq <= last["seq"] or height + 1 < last["height"] + policy["anchor_interval"]):
+            return False
+        return self._anchor_sent is None or height >= self._anchor_sent + ANCHOR_RESEND \
+            or last is not None and last["height"] > self._anchor_sent  # the last one sent is recorded
 
 
 class NodeAccess:

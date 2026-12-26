@@ -45,6 +45,16 @@ class OrdererSource:
             # block, its application has stopped and ``read`` raises.
             raise SourceUnavailable(str(e)) from e
 
+    def behind(self) -> bool:
+        """Whether the node the blocks come from says it is still catching up with the chain itself."""
+        asked = getattr(self.orderer, "catching_up", None)
+        if asked is None:
+            return False
+        try:
+            return asked()
+        except (OSError, HTTPException, ValueError, RuntimeError) as e:
+            raise SourceUnavailable(str(e)) from e
+
     def read(self, fn: Callable[[Any, int, str], T]) -> T:
         """Run ``fn(machine, height, app_hash)`` on committed state."""
         app = self.orderer.app
