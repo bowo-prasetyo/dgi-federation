@@ -1,0 +1,135 @@
+# ADR 0011: Gateways on the ledger, and on the network
+
+- **Status:** **Proposed** (2026-12-26). Nothing is built. The owner's decisions are in §8.
+- **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
+- **Date:** 2026-12-26
+- **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
+- **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) and [ADR 0005](0005-third-independent-solver.md) (blind solvers), [ADR 0006](0006-synthesis-substance.md) (the synthesis carries what the nodes signed)
+
+## 1. Context
+
+A gateway decides each use of a resource from its own replica of the ledger (ADR 0010). Three things are still taken on trust:
+- which gateways exist and what they enforce is a document agreed off the ledger;
+- a gateway's log is evidence only as long as nobody restores an old copy of it;
+- the nodes and the store share one process, so a node can go around the gateway.
+
+This part settles all three. The first two change consensus.
+
+## 2. What was found
+
+Items 1 to 5 were measured or read on the code at `main` after ADR 0010 §10.6. None is a fault in what ADR 0010 claims, except where item 6 says so.
+
+1. **A gateway restored from an old log doubles its limit, and reconciliation reports nothing wrong.** With a limit of 4, a gateway allowed 4 uses, was restarted from a copy of its log made before them, and allowed 4 more. The report on its log: 4 `reaffirmed`, no limit exceeded. Only the callers' receipts, or a witness file that was not restored too, would show it.
+2. **A policy changed while grants are open breaks the limit.** A gateway alone in a policy may allow 4 model calls per grant. If the policy then lists a new gateway before it, the new one may allow 2 more under the same grant: 6 under a limit of 4. ADR 0010 §7 item 1 avoids this by waiting for every older grant to end, up to 10,000 heights.
+3. **Most reads do not pass the gateway.** In three mock workflows with the gateway on, 3 of 36 artifact reads went through it: the reviewers'. The other 33 are the requester's, which publishes the answers and computes the synthesis straight from the store. With the store on another host, no workflow could finish.
+4. **With more gateways than uses, some gateways can do nothing.** Shares are `floor(limit / n)`, plus one for the first few. With the default limit of 4 writes and 5 gateways, the fifth may never store anything.
+5. **The follower trusts the validator it asks.** `NetworkOrderer.follow` runs the blocks it is given and compares app hashes, but checks no validator's signature. That is sound when the validators are local processes. Over a network, whoever answers could feed a gateway a chain of its own, against ADR 0010 §3 item 1.
+6. **The third solver's blindness does not hold on the ledger.** `assignCorroboration` carries the hypothesis's and derivation's signed contents (ADR 0006 §7.2), and is the operation that draws the third solver. In a mock `high_stakes` run of 30 tasks, a third solver was drawn 10 times, and all 10 times both answers were in the blocks when it was asked. Its prompt does not hold them, so recorded results are unaffected, but a hostile node could read them. ADR 0005 §2 item 5 and ADR 0010 §3 item 2 say more than this supports. **This ADR does not fix it** (§7 item 1): it needs a change to ADR 0005's draw, not to gateways.
+
+## 3. Decision
+
+### 3.1 On the ledger
+
+1. **The policy is state, in numbered versions.** `proposeGatewayPolicy` carries a whole policy: its version, which must be the next; the gateways in order; the limits and windows of ADR 0010; an anchor interval; and a list of earlier gateways to stop at once.
+   - An active validator's operator proposes it, and it applies with approvals from more than two thirds of the active power, through the existing `approveValidatorChange`.
+   - Each gateway is listed with its id, its operator, its log key, its TLS key and its address. A gateway new to the ledger signs the proposal with both keys, and its operator signs it too. It keeps its id and keys from one policy to the next. No other gateway, node, operator or validator may ever use them, and a gateway that changes a key is a new gateway.
+   - Several proposals for one version may be open, one per proposer. The first to pass takes the version and the others can no longer apply. If only one could be open, one hostile validator could block every change by holding the place.
+   - A policy lists at most 16 gateways, and every limit is at least the number of gateways, so none has a share of zero (§2 item 4).
+
+2. **A grant keeps the policy it was issued under.** A policy approved in block h governs grants valid from h + 1 on. Every model call and write under a grant is judged by the policy in force at its `valid_from`: its gateways, shares and limits. A gateway that knows a grant has the block that issued it, and so its policy too: no gateway can be wrong about its share, however old its view. A grant issued before the first policy can't be used at a gateway.
+   - **A read is judged by the policy of the grant the artifact was written under**, because that policy's gateways hold it. The right to read still comes from the reader's own grant. Otherwise a reviewer drawn after a change could find the hypothesis on a gateway its own policy does not list. A workflow records one hypothesis, so one policy governs a reviewer's reads and the limit holds.
+   - A gateway that a new policy leaves out serves what was issued and written under the earlier ones, then has nothing left to do.
+   - A replaced policy leaves the state once no workflow in the state has a grant issued under it. Finished workflows already retire (ADR 0007 Amendment 14), so old policies do not pile up.
+
+3. **A gateway can be stopped at once.** Its operator does it with `exitGateway`, and the validators with the policy's stop list. It is final. **Its share of open grants is lost, not passed on**: nobody can know what it used, so giving it away could break the limit. A change of policy and a stop both advance the authorization epoch.
+
+4. **A gateway anchors its log.** `anchorGatewayLog` records the number and hash of its latest event, signed with its log key. It must be higher than the last one recorded, and at least the policy's anchor interval (100 heights by default) after it. The state keeps each gateway's latest anchor. A gateway with no new events sends none. One operation is about 320 bytes, so three busy gateways add about 10 bytes per block.
+
+5. **A gateway checks its log against its anchor before it allows anything.**
+   - If its log does not hold the anchored event, it stops.
+   - After a start, it allows nothing until its replica has caught up with a recent block. Otherwise a machine restored whole, replica and log together, would not know of the anchor. **So a gateway restarted during an outage stays closed until the chain is back**, unless it has a witness file that matches its log. Gateways that did not restart go on.
+
+6. **Reconciliation takes the policies and anchors from the blocks**, so it needs no policy document. It adds:
+   - `anchor_mismatch`: an anchored event is missing from the log, or is another. The gateway is faulty.
+   - `anchored_too_early`: an event is under an anchor recorded below the height the event says it was decided on. The gateway is faulty.
+   - for each gateway, how many events no anchor covers yet. This is information, not a fault.
+
+7. **A gateway's operator runs no nodes**, and an operator that runs nodes can't list a gateway. Whoever runs a gateway can read what is stored there. An operator with both could read the hypothesis from its own disk while its other node holds the derivation. Checker operators are already bound this way, and may run gateways.
+
+8. **No genesis change.** A network starts with no policy, and its validators approve the first. While it has none, its state root is unchanged by this ADR. A network whose genesis names no validator operators has nobody to approve one, and keeps ADR 0010's local document: that covers development runs.
+
+### 3.2 On the network
+
+9. **A gateway is a process of its own**, `dgi gateway serve`, that alone holds the store, the log and its keys. Nodes and requesters reach it over HTTPS. A `NodeAccess` over the network has the same methods as today's, so `FederationNode` does not change.
+
+10. **TLS 1.3, pinned to the key on the ledger.** The client accepts exactly the TLS key the policy lists, and no certificate authority is involved. What a reviewer reads must not be readable on the way, or the blind solvers are not blind. The caller is known by the signature on its request, as today. Tried with the libraries the project already has: a client given another key's server closed before it sent anything. The TLS key is not the log key, so nothing signed for a connection can be taken for a log event.
+
+11. **A lost answer costs no second use.** If the connection breaks after the gateway counted a use, the caller sends the same signed request again. A gateway that finds the request to be the node's latest gives the same receipt, and the artifact again if it was a read, without counting. It first checks that the node and grant are still allowed. Only when a gateway stays silent does the caller go to the next one.
+
+12. **The requester reads through the gateway too.** A new action, `collect_artifact`, strict, signed by the requester: for a workflow it registered, the contributions the ledger records, once no role drawn so far is open. The request names the grant the artifact was written under, and the limit is per such grant. Nobody else needs the store: a synthesis already carries the contents on the ledger, so calibration scores can be built from there.
+
+13. **Each gateway has its own store.** A checkpoint's `content_location` names the gateway that holds the artifact, and a reader goes there. If that gateway is lost, so is the artifact, and the role that needed it moves on by its deadline. Copies on several gateways are Phase 4's (independent storage replication).
+
+14. **Gateways pass notices on.** A gateway that accepts a notice sends it to the other gateways of the policies still in the state, until it settles. Each one checks it in full, so this adds no trust. A notice it already has is not passed on again.
+
+15. **The gateway follows its own full node.** A CometBFT node that is not a validator runs beside it and checks the validators' signatures itself (§2 item 5). The test network can already run such a node.
+
+16. **Limits on strangers.** Size and time limits apply before anything is parsed, and signatures are checked before anything is written to disk. Requests that fail authentication are not logged, as now.
+
+17. **Model calls: decided and logged by the gateway, made by the node.** The gateway counts and signs the decision, then the node calls its own provider with its own key. This does not confine model calls (§8 decision 3).
+
+## 4. What it proves, and what it does not
+
+- **Proved, for artifacts on another host:** a node that never gets a gateway's keys or disk can read only what its grant allows.
+- **Proved by anyone from the blocks:** which policy governed each use, and that a log was not rolled back past its last anchor.
+- **Not proved: what happened after the last anchor.** A log rolled back by less than one interval loses events that only receipts can show. In an outage nothing is anchored, so this stretch is as long as the outage.
+- **Not proved: that a gateway logs everything**, as in ADR 0010 §4.
+- **Not covered: model calls.** An operator with its own provider account can call its model without asking.
+- **Not covered: ties nobody declares.** Item 7 stops one operator from being both. It can't see two operators that work together.
+- **Trusted: a gateway's operator with what is stored there.** It can read and leak it. Encrypting artifacts for their reader is discussed in §6.
+
+## 5. Checks, fixed before the build
+
+1. **Policy:** a policy applies with more than two thirds of the power and not with less. A wrong version, a missing or false signature, a reused id or key, a limit below the number of gateways and a seventeenth gateway are refused. Of two open proposals for a version, one applies. A proposal left open by one validator blocks nobody.
+2. **Limits across changes:** over random sequences of policies, stops and uses, with gateways at different heights, no grant is used more than its policy's limit. The case of §2 item 2 is one of them. A reviewer drawn after a change reads a hypothesis written before it.
+3. **Stops:** a stopped gateway allows nothing once it sees the stop. What it allowed before seeing it is `overtaken`. Its share is not usable elsewhere.
+4. **Anchors:** a lower or equal number, one too soon, another key's and a stopped gateway's are refused.
+5. **Rollback:** the case of §2 item 1, with an anchor in between, is refused at start; if the check is bypassed, reconciliation gives `anchor_mismatch`. A log and replica restored together allow nothing until the chain is seen. A rollback shorter than an interval is shown to pass, so the limit of the claim is on record.
+6. **Separation:** an operator can't have both a node and a gateway, whichever comes first.
+7. **State:** policies leave the state when due. Replay, snapshots and state sync give the same root. A network that never has a policy keeps the root it has today.
+8. **Network:** a server with another key gets nothing. An answer cut off at each point, then asked for again, is counted once. A node suspended in between gets nothing. Oversized, slow and malformed requests stop nobody else.
+9. **Confinement:** with gateway and nodes as separate processes and the store closed to the nodes' user, a derivation node that tries the disk, the gateway and another node's grant gets no hypothesis.
+10. **Notices:** one given to one gateway is enforced by the others while the chain is stopped, and none goes round for ever.
+11. **The workflow:** the mock evaluation gives the same results through a networked gateway as without one, and no artifact is read outside it.
+12. **On CometBFT:** four validators and three gateways, each with its own full node. The validators approve a policy, a workflow runs, the validators stop and bounded work goes on, one gateway is stopped, and the policy is replaced when they return. All logs reconcile.
+13. **Faults put in one at a time** into the new rules are each caught by a test.
+
+**Order of the build.** Step 1 is §3.1, with checks 1 to 7: it changes consensus and can be reviewed alone. Step 2 is §3.2, with the rest. Each step gets its own pull request and build record.
+
+## 6. Considered and not chosen
+
+- **The policy in the genesis.** Simple, but a lost gateway key would need a new chain.
+- **Judging a use by the newest policy.** It lets a new limit act at once, but two gateways at different heights would then compute different shares, and the limit could be exceeded (§2 item 2). A stop acts at once instead.
+- **Passing a stopped gateway's share on.** It would need its final count, from the party that was stopped.
+- **A separate operation for each gateway added or removed.** Shares depend on the whole list, so a partial change is a change for all. One operation states what the validators approve.
+- **Anchoring every event.** It closes the last gap, but makes every use wait for a block, and an outage would stop all work.
+- **Refusing uses when too many events have no anchor.** It would bound the gap in an outage, by ending the bounded work ADR 0010 exists to keep going.
+- **Ordinary web certificates.** They add certificate authorities as parties to trust, for a key the ledger already names.
+- **Encrypting each artifact for its reader.** The reviewer is known when the hypothesis is written, but a replacement or the requester is not, so keys would need handing on later. It is the real answer to a dishonest gateway, and can be added on top of this design.
+- **Checking the validators' signatures in our own code**, instead of running a full node. That is a light client: more code of ours in the most sensitive place, for the price of one process.
+
+## 7. What it does not settle
+
+1. **The third solver's blindness (§2 item 6).** It needs an amendment to ADR 0005: the draw must show the registry that the answers agree without publishing them. Recommended next, before part 3, whatever is decided here.
+2. **Part 3:** incident containment narrower than a whole node or grant, and node discovery.
+3. **Messages between nodes** still use the in-process bus. Nodes on separate hosts need that, too.
+4. **Copies of artifacts, unused shares and lost gateways' artifacts:** Phase 4.
+5. **What a faulty gateway costs its operator.** Reconciliation finds the fault; the validators can stop the gateway. No penalty follows.
+6. **The size of a log**, still read whole on start (ADR 0010 §7 item 7). An anchor is a natural place to cut one later.
+
+## 8. The owner's decisions
+
+1. **Who changes the policy.** Recommended: **more than two thirds of the validators' power**, as for validators and nodes. The alternative is a gateway authority named in the genesis: faster, but a new root of trust.
+2. **May a gateway's operator also run nodes?** Recommended: **no** (§3 item 7). The cost is that a network needs at least one more operator, or a checker's. The alternative is to forbid it per workflow, which needs the draw to know where artifacts are stored.
+3. **Who makes the model call.** Recommended: **the node, after the gateway's decision** (§3 item 17). The alternative is that the gateway makes it. That would confine only models whose sole key the gateway holds, and would hand operators' provider keys and prompts to another operator.
+4. **A gateway restarted during an outage.** Recommended: **closed until the chain is back, unless its witness matches** (§3 item 5). The alternative is to let it work from its log alone, which keeps it available and accepts the rollback of §2 item 1 in that case.
