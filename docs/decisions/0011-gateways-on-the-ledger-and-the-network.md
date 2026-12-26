@@ -1,6 +1,6 @@
 # ADR 0011: Gateways on the ledger, and on the network
 
-- **Status:** **Proposed** (2026-12-26). Nothing is built. The owner's decisions are in §8.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Nothing is built yet.
 - **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
 - **Date:** 2026-12-26
 - **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
@@ -128,6 +128,8 @@ Items 1 to 5 were measured or read on the code at `main` after ADR 0010 §10.6. 
 6. **The size of a log**, still read whole on start (ADR 0010 §7 item 7). An anchor is a natural place to cut one later.
 
 ## 8. The owner's decisions
+
+All four were decided as recommended (2026-12-26).
 
 1. **Who changes the policy.** Recommended: **more than two thirds of the validators' power**, as for validators and nodes. The alternative is a gateway authority named in the genesis: faster, but a new root of trust.
 2. **May a gateway's operator also run nodes?** Recommended: **no** (§3 item 7). The cost is that a network needs at least one more operator, or a checker's. The alternative is to forbid it per workflow, which needs the draw to know where artifacts are stored.
