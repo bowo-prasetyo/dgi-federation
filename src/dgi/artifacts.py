@@ -91,7 +91,7 @@ def sign_artifact(
     artifact_type: str,
     content: bytes,
     created_at: int,
-    store: ArtifactStore,
+    store: Any,  # an ArtifactStore, or a node's way to one through a gateway (ADR 0010)
     media_type: str = "application/json",
 ) -> SignedArtifact:
     digest = store.put(content)

@@ -26,6 +26,8 @@ Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident rec
 
 All of this runs as local processes on one machine, in the tests and CI. It has not been run across machines, and no live `quicknet` round has been verified yet (ADR 0009 item 14). Operator independence is still declared, not attested.
 
+Phase 3 (operational and constitutional integration) has its first part proposed and built, under [ADR 0010](docs/decisions/0010-authorization-gateways.md): an **authorization gateway**, off by default. It decides each model call, artifact read and artifact write from its own replica of the ledger. When the chain is down, work within fixed limits continues, reading another node's work waits, and an operator's signed suspension takes effect before the chain records it. Its signed log is reconciled with the ledger afterwards. See [An authorization gateway](#an-authorization-gateway).
+
 What Phase 1 built, and still runs:
 
 - A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. By default a node whose record against its co-solvers shows it is the weaker solver is kept out of the solving roles (configuration F, [§14.8](docs/decisions/0001-task-scoped-role-assignment.md#148-adoption)); a new pool builds those records by running calibration tasks through the normal protocol with `dgi run --state-dir`. The original three-node setup with fixed roles still runs unchanged.
@@ -73,6 +75,23 @@ dgi run --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl
 ```bash
 dgi verify-ledger --state-dir .dgi --network-id dgi-local-mock
 ```
+
+### An authorization gateway
+
+Add this to a configuration to put a gateway between its nodes and their models, the artifact store and the message bus:
+
+```toml
+[gateway]
+enabled = true
+```
+
+Results are the same as without it. With `--state-dir`, the gateway keeps a signed log there. This judges every use in that log against the ledger, and exits with 1 on a violation, a dispute or an exceeded limit:
+
+```bash
+dgi gateway-reconcile --state-dir .dgi --network-id dgi-local-mock
+```
+
+In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)).
 
 ### Task-scoped roles: a pool and the A–F experiment
 

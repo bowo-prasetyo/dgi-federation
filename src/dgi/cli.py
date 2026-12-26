@@ -353,6 +353,35 @@ def _cmd_calibration(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reconcile(args: argparse.Namespace) -> int:
+    """Judge a gateway's log against the ledger beside it (ADR 0010 §3 item 9)."""
+    from .config import GATEWAY_ID, gateway_log
+    from .consensus import Genesis
+    from .gateway import GatewayPolicy, reconcile
+    from .gateway.log import parse_lines
+    from .orderer import BlockStore
+
+    state = Path(args.state_dir)
+    path, blocks = gateway_log(state, GATEWAY_ID), state / "registry.blocks.sqlite"
+    for needed in (path, blocks):
+        if not needed.exists():
+            print(f"no {needed}", file=sys.stderr)
+            return 2
+    try:
+        lines, _ = parse_lines(path.read_bytes(), path.name)
+        # The policy the log was opened with. Its hash is printed: whoever relies on the report compares it
+        # with the policy they agreed to.
+        policy = GatewayPolicy.from_dict(lines[0]["event"]["body"]["policy"])
+        report = reconcile(Genesis(args.network_id), BlockStore(blocks, args.network_id, "application").records(),
+                           policy, {GATEWAY_ID: lines})
+    except (ValueError, LookupError, TypeError, RuntimeError) as e:
+        print(f"INVALID: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2, sort_keys=True))
+    bad = report["outcomes"]["violation"] or report["outcomes"]["disputed"] or report["limits_exceeded"]
+    return 1 if bad else 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     if not path.exists():
@@ -727,6 +756,12 @@ def main(argv: list[str] | None = None) -> int:
                                    "(ADR 0006); the registry takes their outcomes as recorded")
     p.add_argument("--code-execution", action="store_true", help="with --tasks: run model-written code checks")
     p.set_defaults(func=_cmd_verify)
+
+    p = sub.add_parser("gateway-reconcile", help="judge the gateway's log in a state directory against its ledger "
+                                                 "(ADR 0010); a config turns the gateway on with [gateway] enabled")
+    p.add_argument("--state-dir", required=True)
+    p.add_argument("--network-id", required=True)
+    p.set_defaults(func=_cmd_reconcile)
 
     p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
                                           "(ADR 0007 §34.3 item 9)")

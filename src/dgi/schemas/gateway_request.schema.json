@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/gateway_request.schema.json",
+  "title": "DGI gateway request (ADR 0010 §3 item 3)",
+  "description": "A node's signed request to use a resource behind a gateway, under one of its role grants. Never on the ledger.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["body", "signature"],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["network_id", "gateway_id", "node_id", "workflow_id", "grant_id", "action", "resource", "sequence",
+                   "authorization_epoch", "valid_until"],
+      "properties": {
+        "network_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "gateway_id": {"$ref": "#/$defs/identifier"},
+        "node_id": {"$ref": "#/$defs/identifier"},
+        "workflow_id": {"$ref": "#/$defs/identifier"},
+        "grant_id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "action": {"enum": ["call_model", "read_artifact", "write_artifact"]},
+        "resource": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "sequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "authorization_epoch": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "valid_until": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "signature": {"type": "string", "maxLength": 128}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}
+  }
+}

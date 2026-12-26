@@ -25,6 +25,7 @@ from typing import Any
 
 from .artifacts import ArtifactStore
 from .consensus import Genesis
+from .gateway import Gateway, GatewayPolicy, OrdererSource
 from .keys import KeyPair
 from .node import FederationNode, LogicalClock
 from .provenance import (SYNTHETIC_DATA_VALUES, ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions,
@@ -46,6 +47,7 @@ from .verification import code_pytest
 from .workflow import Requester, Workflow
 
 REQUESTER_ID = "requester-local"
+GATEWAY_ID = "gateway-1"  # the one gateway of a federation that runs with [gateway] enabled (ADR 0010)
 # Checkers attest the checks the state machine does not settle itself (ADR 0007 §7.4, Amendment 8).
 # Their operators run no nodes, so they never hold a solving role in a workflow (§7.4 item 3). A
 # config may name its own under [[checkers]]; these are used when it names none.
@@ -85,6 +87,7 @@ class FederationConfig:
     baseline_node: str = ""  # node whose model the single-model baselines use
     code_sandbox: str = "bubblewrap"  # where model-written code runs: "bubblewrap" or "none" (code_pytest)
     checkers: tuple[tuple[str, str], ...] = DEFAULT_CHECKERS  # (checker_id, operator_id)
+    gateway: bool = False  # nodes reach their models and the artifact store through a gateway (ADR 0010)
 
     def baseline_node_id(self) -> str:
         """The node whose model the single-model baselines use: ``[evaluation] baseline_node``,
@@ -207,6 +210,9 @@ def load_config(path: Path) -> FederationConfig:
             or any(o in node_operators for _, o in checkers):
         raise ValueError("[[checkers]] needs distinct checker ids under at least two operators that run no nodes "
                          "(ADR 0007 §7.4 items 2 and 3)")
+    gateway = raw.get("gateway", {})
+    if set(gateway) - {"enabled"} or not isinstance(gateway.get("enabled", False), bool):
+        raise ValueError("[gateway] takes one key, enabled, true or false")
     return FederationConfig(
         network_id=raw["network_id"],
         nodes=nodes,
@@ -216,6 +222,7 @@ def load_config(path: Path) -> FederationConfig:
         selection=_selection(raw, nodes),
         baseline_node=baseline,
         checkers=checkers,
+        gateway=gateway.get("enabled", False),
     )
 
 
@@ -230,6 +237,7 @@ class Federation:
     workflow: Workflow
     requester: Requester
     operator_keys: dict[str, KeyPair] = field(default_factory=dict, repr=False)
+    gateway: Gateway | None = None
 
     def register_supplier(self, supplier_id: str, supplier_key: KeyPair) -> None:
         """Register a calibration supplier under the operator of the federation's requester, so the
@@ -245,6 +253,10 @@ class Federation:
 
     def baseline(self) -> FederationNode:
         return self.nodes[self.config.baseline_node_id()]
+
+
+def gateway_log(state_dir: Path, gateway_id: str) -> Path:
+    return state_dir / "gateway" / f"{gateway_id}.jsonl"
 
 
 def _key(cfg: FederationConfig, state_dir: Path | None, name: str) -> KeyPair:
@@ -335,7 +347,13 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
                              orderer=orderer, genesis=Genesis(cfg.network_id, checker_operators=checker_operators,
                                                               beacon=beacon), time_source=time_source)
     store = ArtifactStore(state_dir / "artifacts" if state_dir else None)
-    bus = LocalBus(registry)
+    gateway = None
+    if cfg.gateway:
+        gateway_key = key(f"gateway-{GATEWAY_ID}")
+        gateway = Gateway(GatewayPolicy(cfg.network_id, ((GATEWAY_ID, gateway_key.public),)), GATEWAY_ID, gateway_key,
+                          OrdererSource(registry.orderer), store=store,
+                          log_path=gateway_log(state_dir, GATEWAY_ID) if state_dir else None)
+    bus = LocalBus(registry, gateway)
     clock = LogicalClock()
     task_map = {t.task_id: t for t in tasks}
     nodes: dict[str, FederationNode] = {}
@@ -365,7 +383,7 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
             registry.update_provenance(build_provenance_update(cfg.network_id, spec, op_key, existing))
         built[spec.node_id] = provider
         nodes[spec.node_id] = FederationNode(spec, node_key, provider, registry=registry, store=store, bus=bus,
-                                             tasks=task_map, clock=clock)
+                                             tasks=task_map, clock=clock, gateway=gateway)
 
     requester = Requester(REQUESTER_ID, key("requester"), bus, cfg.network_id, clock)
     if cfg.nodes and REQUESTER_ID not in registry.state.requester_operators:
@@ -395,4 +413,4 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
 
         workflow.beacon_source = beacon_source if beacon_source is not None else HttpRelay(beacon, relays_from_env())
     operator_keys = {name.removeprefix("operator-"): k for name, k in keys.items() if name.startswith("operator-")}
-    return Federation(cfg, registry, store, bus, nodes, built, workflow, requester, operator_keys)
+    return Federation(cfg, registry, store, bus, nodes, built, workflow, requester, operator_keys, gateway)
