@@ -166,7 +166,7 @@ Checks 1 to 9 are in `tests/test_gateway.py` and check 10 is in `tests/test_come
 
 ## 10. Amendment 1: a notice's authority is asked again on every height
 
-- **Status:** **Proposed** (2026-12-26), with its build. It amends §3 items 7 and 9.
+- **Status:** **Accepted** (2026-12-26), by the owner, as built, with its build record (§10.5). Proposed the same day. It amends §3 items 7 and 9.
 
 ### 10.1 What was found
 
