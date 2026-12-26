@@ -222,6 +222,10 @@ class NetworkOrderer:
     def _source(self) -> int:
         return self._running()[0]
 
+    def catching_up(self) -> bool:
+        """Whether the node the blocks come from is still fetching blocks the others have."""
+        return bool(self.net.rpc(self._source(), "status")["sync_info"]["catching_up"])
+
     # -- following ----------------------------------------------------------------------
     def follow(self, until: int | None = None) -> list[tuple[Block, list[Result]]]:
         """Run every committed block after the follower's height, up to ``until`` (by default the

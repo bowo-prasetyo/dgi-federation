@@ -205,6 +205,14 @@ class RegistryState:
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its declared affiliation {"group", "version", "region", "provider", "p2p_id"} (§34.3 item 6).
     validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Gateways (ADR 0011 §3.1): gateway_id -> {"operator_id", "public_key", "tls_public_key", "stopped_at",
+    # "anchor": None or {"seq", "head", "height"}}, never removed; every key one has held -> its gateway.
+    gateways: dict[str, dict[str, Any]] = field(default_factory=dict)
+    gateway_keys: dict[str, str] = field(default_factory=dict)
+    # Policy version -> {"from": the first height of the grants it governs, "policy"}: the current one, and
+    # those a grant in the state was issued under; and how many such grants there are for each version.
+    gateway_policies: dict[int, dict[str, Any]] = field(default_factory=dict)
+    gateway_policy_grants: dict[int, int] = field(default_factory=dict)
 
     # -- the state commitment (ADR 0007 Amendment 11) ------------------------------
     # Every collection field is held in a tracked container that logs (path, key) of each entry it
@@ -262,7 +270,7 @@ COLLECTIONS = (
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
-    "beacon_relayable",
+    "beacon_relayable", "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

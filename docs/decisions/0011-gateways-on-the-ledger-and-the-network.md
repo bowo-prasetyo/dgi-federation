@@ -1,6 +1,6 @@
 # ADR 0011: Gateways on the ledger, and on the network
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built; its build record (§9) is **Proposed**. Step 2 (§3.2) is not built.
 - **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
 - **Date:** 2026-12-26
 - **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
@@ -135,3 +135,45 @@ All four were decided as recommended (2026-12-26).
 2. **May a gateway's operator also run nodes?** Recommended: **no** (§3 item 7). The cost is that a network needs at least one more operator, or a checker's. The alternative is to forbid it per workflow, which needs the draw to know where artifacts are stored.
 3. **Who makes the model call.** Recommended: **the node, after the gateway's decision** (§3 item 17). The alternative is that the gateway makes it. That would confine only models whose sole key the gateway holds, and would hand operators' provider keys and prompts to another operator.
 4. **A gateway restarted during an outage.** Recommended: **closed until the chain is back, unless its witness matches** (§3 item 5). The alternative is to let it work from its log alone, which keeps it available and accepts the rollback of §2 item 1 in that case.
+
+## 9. Build record (step 1: on the ledger)
+
+- **Status:** **Proposed** (2026-12-26), for the owner to accept.
+
+Built on 2026-12-26. The ledger's rules are in `src/dgi/gateways.py`, with three new operations: `proposeGatewayPolicy`, `exitGateway` and `anchorGatewayLog`. A gateway made without a policy document (`Gateway(None, …)`) takes its policies from the ledger, and `reconcile(…, None, …)` takes them from the blocks. Nothing changes for a network with no policy.
+
+### 9.1 Choices made in the build
+
+1. **"Caught up" means the end of the chain has moved since the start.** A gateway acts once it has run every block its node has, seen the node say it is not catching up itself, and then seen a newer block. Until then it answers `pending`, `not_caught_up`, takes no notice, and writes nothing to its log. The first version counted any newer height, so a connection that broke halfway through the old blocks was enough to open the gateway before it reached the anchor. That was found on review and fixed, with a test for each way it can happen.
+2. **The first line of a log is written with its first event**, not when the gateway starts. A log that is missing may have been lost, and a new first line would hide that.
+3. **A log that does not match its anchor stops the gateway for good**, as does another log key than the ledger's. An operator who has lost a log stops the gateway with `exitGateway` and lists a new one.
+4. **An approved policy is checked again when it applies**, and dropped if it no longer meets the rules: for example, if a listed operator has registered a node since. This is what the validators' other proposals already do.
+5. **An operator may list a gateway once all its nodes have exited.** An operator that has ever had a gateway registers no nodes, even after the gateway is stopped, because it may still hold what was stored there.
+6. **A gateway in no policy that still governs a grant can't anchor.** It has nothing left to do, and this keeps old gateways from adding to the chain.
+7. **A policy also sets a limit for `collect_artifact`**, which only step 2 uses. Including it now means that step 2 changes no rule of the ledger.
+8. **A document and a ledger policy are never both in force.** A gateway run from a document refuses every use once the ledger has a policy, and reconciliation refuses the document.
+9. **Two more findings** from reconciliation: `judged_by_another_policy`, when a gateway's log names a policy other than the one that governs the use, and `gateway_not_in_policy`. Both are violations.
+10. **An anchor is 400 bytes as sent**, not about 320 as §3.1 item 4 estimated. Three busy gateways add about 12 bytes per block, not 10.
+
+### 9.2 The checks
+
+Tests are in `tests/test_ledger_gateways.py` unless another file is named. All pass.
+
+| Check (§5) | Tests | Result |
+|---|---|---|
+| 1. Policy | `test_a_policy_applies…`, `test_a_policy_that_breaks_a_rule…`, `test_sixteen_gateways…`, `test_a_listed_gateway_keeps…`, `test_of_two_open_proposals…`, `test_a_policy_whose_rules_break…` | as fixed |
+| 2. Limits across changes | `test_no_sequence_of_policies…`, `test_a_grant_keeps_its_policy…`, `test_a_reviewer_drawn_after_a_change…` | six random sequences of 120 steps over four gateways, some cut off: no grant passed its limit. The case of §2 item 2 allows 4 uses, not 6 |
+| 3. Stops | `test_a_gateway_is_stopped_by…`, `test_a_stopped_gateway_allows_nothing…` | as fixed |
+| 4. Anchors | `test_an_anchor_rises…`, `test_anchors_are_sent_when_due…` | as fixed |
+| 5. Rollback | `test_a_log_rolled_back_past…`, `test_a_log_replaced_or_cut…`, `test_a_gateway_restarted_in_an_outage…`, `test_old_blocks_run_after_a_start…`, `test_a_witness_lets…`, `test_a_rollback_shorter…`, `test_an_event_dated…` | as fixed. A rollback after the last anchor allowed 7 uses under a limit of 4 with a clean report; only the callers' receipts showed it |
+| 6. Separation | `test_an_operator_with_a_gateway…`, and the refusals of check 1 | both ways, and for every kind of key |
+| 7. State | `test_a_replaced_policy_leaves…`, `test_a_network_without_a_policy…`, `tests/test_state_tree.py`, `tests/test_state_sync.py` | as fixed. The tests also replay every block and rebuild the root from nothing |
+| 13. Faults | 38, put in one at a time | each now fails a test. Three did not at first: a replaced log longer than its anchor, a log cut below it, and an event dated at exactly the anchor's height. Tests were added for them |
+
+**On CometBFT**, ahead of check 12: in `tests/test_cometbft_gateway.py`, four validators approve a policy with their consensus keys, a gateway uses up its limit and anchors its log in a block, the report is clean, and an older copy of the log is refused at start.
+
+### 9.3 Not checked
+
+- A new validator joining by state sync on CometBFT from a network that has a policy. The snapshot is checked in process.
+- A gateway whose own full node was restored from an old copy, on CometBFT. The node's own word that it is catching up is asked for, but only in-process tests exercise the case. It belongs to step 2, where each gateway gets such a node.
+- Running a whole federation through gateways on the ledger from a configuration: `[gateway] enabled` still uses a document, because a development network has no validators' operators to approve a policy (§3.1 item 8).

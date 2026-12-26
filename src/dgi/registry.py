@@ -60,6 +60,7 @@ from . import selection
 from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
 from .consensus import ConsensusParams, answer_role_key, beacon_round_key, role_key
+from .gateways import GatewayRules
 from .nodes import NodeRules
 from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _EXPIRY_SUFFIX,
@@ -197,6 +198,9 @@ ONE_TIME_KEYS: dict[str, str] = {
     "reinstateNode": "as suspendNode",
     "revokeCapability": "the open proposal, then the grant, revoked once",
     "exitNode": "the node's status, to Exited, one way",
+    "proposeGatewayPolicy": "the policy's version, which must be the next; and valid_until",
+    "exitGateway": "the gateway's stop, one way",
+    "anchorGatewayLog": "the event's number, above the gateway's last anchor",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -273,7 +277,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
+class StateMachine(ValidatorRules, NodeRules, GatewayRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
                    SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -481,6 +485,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
         else:
             del state.workflows_by_task[task_hash]
         del state.workflows[wid]
+        self._policy_released(wf)  # ADR 0011 §3.1 item 2
         self.touched["workflows"].discard(wid)
         self.archive[wid] = {"retired_at": height, "workflow": wf, "checkpoints": checkpoints}
 
@@ -680,6 +685,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
             "missedSynthesis": self._validate_missed_synthesis,
             **self._validator_handlers(),
             **self._node_handlers(),
+            **self._gateway_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -898,6 +904,7 @@ class StateMachine(ValidatorRules, NodeRules, BeaconRules, RoleRules, CommitReve
                 open_sets.setdefault(state.supplier_operators[c["supplier_id"]], {})[sid] = c["commit_height"]
         if open_sets != {op: dict(sets) for op, sets in state.calibration_open.items()}:
             raise RuntimeError("calibration_open differs from the calibration sets neither revealed nor missed")
+        self.check_gateways()
         for entries in state.schedule.values():  # Amendment 16: a reveal entry names its operator
             for kind, wid, *extra in entries:
                 if kind == "reveal" and (len(extra) != 1 or extra[0] not in state.operators):

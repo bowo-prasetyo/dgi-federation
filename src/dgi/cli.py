@@ -370,8 +370,9 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     try:
         lines, _ = parse_lines(path.read_bytes(), path.name)
         # The policy the log was opened with. Its hash is printed: whoever relies on the report compares it
-        # with the policy they agreed to.
-        policy = GatewayPolicy.from_dict(lines[0]["event"]["body"]["policy"])
+        # with the policy they agreed to. None: the policies on the ledger (ADR 0011), read from the blocks.
+        document = lines[0]["event"]["body"]["policy"]
+        policy = None if document is None else GatewayPolicy.from_dict(document)
         report = reconcile(Genesis(args.network_id), BlockStore(blocks, args.network_id, "application").records(),
                            policy, {GATEWAY_ID: lines})
     except (ValueError, LookupError, TypeError, RuntimeError) as e:
@@ -379,7 +380,8 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
     bad = report["outcomes"]["violation"] or report["outcomes"]["disputed"] or report["limits_exceeded"] \
-        or report["malformed_events"] or any(n["outcome"] in ("violation", "disputed") for n in report["notices"])
+        or report["malformed_events"] or report["anchor_faults"] \
+        or any(n["outcome"] in ("violation", "disputed") for n in report["notices"])
     return 1 if bad else 0
 
 

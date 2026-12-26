@@ -42,7 +42,7 @@ from dgi.gateway import (
     build_request,
     reconcile,
 )
-from dgi.gateway.log import EVENT_PURPOSE
+from dgi.gateway.log import EVENT_PURPOSE, EventLog
 from dgi.nodes import (
     BY_VALIDATORS,
     build_exit_node,
@@ -897,6 +897,12 @@ def test_the_command_reconciles_a_state_directory(tmp_path, capsys):
     path = tmp_path / "gateway" / "gateway-1.jsonl"
     path.write_bytes(path.read_bytes().replace(b"allowed", b"refused", 1))
     assert main(args) == 1
+    # A log opened on the ledger's policies, beside a ledger that has none (ADR 0011).
+    path.unlink()
+    EventLog(cfg.network_id, "gateway-1", key("some-gateway-key"), path).append(
+        "open", {"policy": None, "policy_hash": None})
+    capsys.readouterr()
+    assert main(args) == 1 and "the ledger has no gateway gateway-1" in capsys.readouterr().err
 
 
 def test_the_gateway_table_takes_only_enabled(tmp_path):

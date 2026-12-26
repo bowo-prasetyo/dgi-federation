@@ -536,6 +536,7 @@ class RoleRules:
             self.state.open_grants[g["grant_id"]] = wf.workflow_id
             records.apply_assigned(self.state.records, node_id=g["subject"]["node_id"])
         self.state.issuer_sequence += len(grants)
+        self._policy_used(grants)  # type: ignore[attr-defined]  (ADR 0011 §3.1 item 2)
 
     def _operator_of(self, wf: WorkflowState, body: dict[str, Any]) -> str:
         holder = wf.holder(body.get("role", ""))

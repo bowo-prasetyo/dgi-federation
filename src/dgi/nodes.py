@@ -201,6 +201,7 @@ class NodeRules:
         for key in keys:
             if key in self.state.node_keys:
                 raise _error("this key has been a node's key: it is used for nothing else (ADR 0007 §36.3 item 1)")
+        self.not_a_gateway_key(*keys)  # type: ignore[attr-defined]
 
     def node_key_free(self, key: str) -> None:
         """A key never used by a node, and no operator, validator, checker, requester or supplier key
@@ -214,6 +215,7 @@ class NodeRules:
             raise _error("a node key must not be an operator, checker, requester or supplier key "
                          "(ADR 0007 §36.3 item 1)")
         self._not_a_validator_key(key)  # type: ignore[attr-defined]
+        self.not_a_gateway_key(key)  # type: ignore[attr-defined]
 
     # -- the operations ---------------------------------------------------------------------------
     def _validate_rotate_key(self, payload: Any):
@@ -436,7 +438,9 @@ class NodeRules:
             raise RegistryError("invalid operator signature")
         if not verify(body["node_public_key"], self.network_id, "registerNode/proof-of-possession", body, payload["node_signature"]):
             raise RegistryError("invalid node proof of possession")
+        self.runs_no_gateway(operator_id)  # type: ignore[attr-defined]
         self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
+        self.not_a_gateway_key(body["node_public_key"])  # type: ignore[attr-defined]
         self.not_a_node_key(body["operator_public_key"])
         if body["node_public_key"] in self.state.node_keys:
             raise RegistryError("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
