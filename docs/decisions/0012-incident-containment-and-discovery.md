@@ -1,0 +1,187 @@
+# ADR 0012: Incident containment, and finding each other
+
+- **Status:** Proposed (2026-12-26). Nothing is built. The owner's decisions are in §8.
+- **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
+- **Date:** 2026-12-26
+- **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
+- **Related:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0004](0004-liveness.md) (liveness)
+
+## 1. Context
+
+Today the network can answer an incident in two ways: suspend a whole node, or revoke one open grant. Both can take effect at a gateway before the chain records them (ADR 0010 §3 item 7). The specification asks for instructions that are narrow, name their incident and evidence, and expire (§11.4).
+
+It also asks for node discovery. Gateways run on their own hosts since ADR 0011, but nodes and requesters still exchange messages inside one process.
+
+This is the third and last part of Phase 3.
+
+## 2. What was found
+
+Each item was measured on `main` after pull request 204, except where it says "read". **Items 1 to 4 are faults in what is already built.**
+
+1. **One validator can shield a node, a grant or a validator.** Only one proposal may be open for each subject. A validator's operator proposed a useless two-block suspension of a node. The other three were then refused their real one, on the ledger and as a notice at a gateway, though they held 75% of the power. The place can be held for 10,000 heights and taken again when it is free. The same worked against the removal of a validator, by a proposal of that validator's own operator. The others can clear the place by approving the useless proposal, but then race for the next one. ADR 0011 §3.1 item 1 avoided this for gateway policies only.
+
+2. **An operator can change a draw after its randomness is public, at no cost.** A draw skips nodes that are not Active when it is recorded. An operator with two nodes in the pool saw that the first would be drawn as hypothesis, suspended it, let the draw be recorded, and reinstated it in the next operation. Its second node got the role. Nothing was counted, and the operator was not excluded. This is the "decline to redraw" that ADR 0001 §4.3 forbids. Read: replacements and the third solver's draw use the same rule, and `exitNode` has the same effect once.
+
+3. **A node can be charged for silence the validators imposed.** A node suspended by the validators can't work. If nobody records the `suspended` withdrawal, anyone may record a `missed_deadline` once the deadline has passed. In the test it was counted against the node while it was still suspended.
+
+4. **The liveness gate has no way back.** A node over it (more than 25% missed, from 20 grants on) is not drawn. Its counts change only with new grants, so they never improve. It returns only when fewer than three operators are left. This is the fault that ADR 0007 §44 fixed in two other gates. An operator can register a new node instead, so the gate is hard on an honest node and easy to avoid for another.
+
+5. **Nothing is narrower than a node, except one grant.** A node suspected of leaking what it reviews loses its solving roles too, in every workflow. In a mock pool of six nodes with three workflows open, one node held three roles.
+
+6. **Work already recorded can't be stopped.** A hypothesis was recorded, and its author was then suspended for it. The reviewer was still allowed to read it, and the review was recorded. A used grant can't be revoked.
+
+7. **Several nodes take several rounds.** A proposer has one proposal open at a time, and a proposal names one node.
+
+8. **An operator can't take a node out of service gently.** It can suspend it, which drops the roles it holds, or leave it in the draw.
+
+9. **An instruction doesn't name its incident.** It carries one hash, `reason_hash`, of a document whose form is not defined. Nothing ties two instructions about one incident together.
+
+10. **Nodes can't be reached from another host.** Read: the ledger lists every node and key but no address, and a request names its task by an id that the node looks up in a local file.
+
+## 3. Decision
+
+### 3.1 Step 0: the four faults
+
+1. **Any number of proposals may be open for one subject, one for each proposer.** What a proposal is based on (`version`, `last_change`, the grant's status) is already checked again when it passes. So the first to pass takes effect and the rest are dropped. A gateway takes a notice whatever other proposals are open for its subject.
+
+2. **An operator's own act changes no draw of a pool already frozen.**
+   - A draw reads an operator's suspension or exit as it was when the workflow was registered. A node suspended since then is still drawn.
+   - Its role then moves on by the withdrawal that exists today, which excludes its operator from the rest of the workflow.
+   - If the operator suspended the node, or took it out, after the pool was frozen, that withdrawal counts as `withdrawn` in the liveness record, as it does when an operator gives a role up openly.
+   - A node suspended when the pool was frozen isn't in it, and reinstating it doesn't add it. That is so today.
+   - A suspension by the validators still acts on every draw at once.
+
+3. **No silence is counted against a node that the validators had stopped.** A `missed_deadline` still moves the role on. It is not counted if the validators' suspension, revocation or containment (§3.2) barred the node from the role at any height of its turn.
+
+4. **A node over the liveness gate may hold one role at a time.** A draw takes it only if it has no other open grant. Counts are never reset. A node at 6 missed of 20 is back under the gate after 4 roles done. This is ADR 0007 §44's rule, for nodes.
+
+These four change consensus. They are independent of the rest and useful without it.
+
+### 3.2 Step 1: containment
+
+5. **`containNodes` bars nodes from roles.** One operation names:
+   - from 1 to 16 nodes;
+   - one or more of the roles `hypothesis`, `derivation`, `review` and `corroboration`;
+   - whether it also stops the **open work** in those roles, or only new roles;
+   - the height at which it ends, at most `node_suspension_max` (100,000) ahead;
+   - the incident (item 9).
+
+   A role is what a gateway derives each action from (ADR 0010 §3 item 2), so barring the role bars its actions. Barring `review` alone stops a node reading other nodes' work, and leaves it solving.
+
+6. **Who may use it.** The same two authorities as for a suspension:
+
+   | | The validators, by more than two thirds of the power | The node's operator, for its own nodes |
+   |---|---|---|
+   | Acts on | every draw from then on, and open work if it says so | pools frozen after it, never open work |
+   | Ends | by itself at its height, or sooner by `releaseNodes` | when the operator lifts it |
+   | Before finality | as a notice at a gateway | not needed: it stops no open work |
+
+   The operator's own form is a way to take a node out of service: it finishes what it holds and gets nothing new. For an emergency the operator has `suspendNode`.
+
+7. **What it does to work in progress.** Under a containment that stops open work, a contribution in a barred role is refused on the ledger and at gateways, and the role moves on by a withdrawal with the new reason `contained`, signed by no one, as `suspended` is. It is not counted as silence. As for a suspension, the operator is excluded from the rest of that workflow.
+
+8. **`stopWorkflow` ends one workflow whose recorded work can't be trusted.** By the validators only.
+   - The workflow ends with no status. Its grants close, and its artifacts can no longer be read or collected through a gateway.
+   - Nobody owes it anything more: no reveal, claim or synthesis is counted as missed, against a node or the requester. What was counted before stays.
+   - It is final for that workflow. The requester may register the task again at once.
+   - It can be a notice. In an outage, a reviewer then doesn't read the artifact.
+   - A workflow that has already ended can't be stopped (§7 item 1).
+
+9. **Every instruction names its incident.** The new operations carry `incident_id`, a `reason_code` from a fixed list, and `reason_hash`. The incident record behind the hash gets a defined form: identifier, reason code, what was seen and when, and the hashes of the evidence. `suspendNode` and `revokeCapability` keep their form, and refer to the same record by the same hash. `releaseNodes` carries a reason code too: `unfounded`, `resolved` or `superseded`.
+
+10. **An incident report is a computation.** `dgi incidents` reads the blocks and the gateways' logs. For each incident it lists every instruction, who approved it, when it held at each gateway and on the ledger, how often it was renewed, and how it ended. A containment that ran out is shown as **ended without review**. Nothing new is kept in the state for this.
+
+11. **Limits on the state.** A node has at most one containment from each authority; a newer one replaces it. Their operations use the node's two existing versions, so neither authority can block the other. In a containment of several nodes, one whose version has moved on is left out and the others are contained. No genesis changes, and a network that never contains anything keeps its state root.
+
+### 3.3 Step 2: messages through the gateways
+
+12. **A node needs no address.** A message is left at the gateways, and its recipient collects it from there. The ledger already names every gateway with its address and TLS key, and every node with its key. So whoever has the genesis and one full node can find everyone, and there is no directory that could lie. A node can run behind a home router, or in a hosted notebook as this project's experiments do.
+
+13. **What may be left.** The envelope is today's, signed by its sender. A gateway takes two messages for each open grant: the requester's request to the node that holds it, and that node's reply. It checks both against its own replica. So a stranger can leave nothing, and a node can be asked for nothing the ledger did not assign to it. A stopped node can neither leave nor collect one.
+
+14. **A sender leaves its message at every gateway of the grant's policy**, and a recipient asks each of them. One honest gateway that can be reached is enough. A repeated message is recognised by its id. Messages are best effort, as in ADR 0010: they are not logged, and they go when the role's turn ends.
+
+15. **The request carries the task**, as the nodes see it, without its checks. The node compares it with the task hash on the ledger before it does anything.
+
+16. **A node records its own work.** It submits its checkpoint, or its `no_answer`, to the ledger itself. Today the requester does this for it, so a requester that keeps an answer back makes its author look silent.
+
+17. **`dgi node serve`** runs one node as a process: its key, its model, its own full node, and a loop that looks for grants, collects the request, works and records. The workflow code doesn't change, since the new bus has the same `request` as the present one.
+
+## 4. Every limit, and its way out
+
+| Limit | Way out | Depends on |
+|---|---|---|
+| Containment by the validators | ends at its height; `releaseNodes` sooner | nobody |
+| Containment by the operator | the operator lifts it | the operator alone |
+| Open work stopped | the node may be drawn in any workflow registered later, once the containment has ended | nobody |
+| `stopWorkflow` | register the task again | the requester alone; it adds nothing to a gate |
+| The liveness gate | one role at a time until the share is met | the node's own work, and being drawn |
+| The place of an open proposal | another proposer needs no place | nobody |
+| An enforced notice during an outage | see below | the chain coming back |
+
+**During an outage a restriction does not end at its height**, because the height doesn't move (ADR 0010 §3 item 4). In a test, a suspension for 10 heights still held after 5,000 block intervals. This stays as it is. Ending it by a clock could end it too early. It also costs little: no new role is assigned in an outage, and the grants a node holds run out by the clock anyway.
+
+## 5. What it proves, and what it does not
+
+- **Proved by the ledger:** which nodes were barred from what, by whom, for which incident, from when and until when, and that no barred node was drawn or had work accepted in that time.
+- **Not proved: that a containment was justified.** The ledger holds a hash of the record, not the evidence. More than two thirds of the power can contain an honest node again and again. The report shows it.
+- **Not covered: what a node already knows.** Barring a reviewer doesn't make it forget.
+- **Not covered: a way round a gateway,** where the node and the store share a process.
+- **Trusted: a gateway's operator with the messages left there,** as with artifacts. A request holds the task, and a reply holds signatures and hashes but no answer.
+- **Not proved: that a requester sent its request.** A node that gets none is recorded as silent (§7 item 2).
+
+## 6. Checks, fixed before the build
+
+**Step 0**
+1. With a useless proposal open for a node, a grant and a validator, the others' proposal is taken and applied, on the ledger and as a notice. The loser is dropped. Every kind of proposal is tried in pairs, both orders, in one block and in two.
+2. For each draw (assignment, replacement, third solver): an operator's suspension, reinstatement and exit after the pool is frozen change nothing in the result. The case of §2 item 2 gives the first node the role. A validators' suspension still changes it.
+3. The case of §2 item 3 counts nothing. A deadline missed with no restriction in the node's turn counts as today.
+4. A node over the gate gets one role, no second while it is open, and is back under the gate after the number of roles the arithmetic gives.
+
+**Step 1**
+
+5. Each role barred alone and together: draws, grants, contributions and gateway actions, with and without open work.
+6. More than two thirds of the power is needed, on the ledger and as a notice. An operator contains only its own nodes, and can't stop open work or change a draw of a frozen pool.
+7. **Each row of §4 is reached by operations alone.** No test edits the state to get there.
+8. A stopped workflow: reads and collection refused, nothing counted as missed for anyone, in each stage a workflow can be in. The task registers again.
+9. Sixteen nodes in one operation; one of them changed in between, and the rest are contained.
+10. Notices of both new operations: taken, enforced, handed on, settled, lapsed and reconciled, in an outage too.
+11. The report on a run with several incidents matches what was done, from the blocks and logs alone.
+12. Replay, snapshots and state sync give the same root. A network that contains nothing keeps the root it has after step 0.
+
+**Step 2**
+
+13. A stranger, a node without the grant and a stopped node can leave and collect nothing. Too large, repeated and malformed messages stop nobody else.
+14. With all gateways but one silent or hiding messages, the workflow completes.
+15. A requester that never records a node's work doesn't stop it being recorded.
+16. The mock evaluation gives the same results as on the present bus.
+17. On CometBFT: four validators, two gateways, a requester, and each node as its own process with no port open. One node is barred from reviewing halfway, and one workflow is stopped.
+
+**All steps:** faults put into the new rules one at a time are each caught by a test.
+
+## 7. What it does not settle
+
+1. **Answers already accepted.** When an incident shows that a finished workflow was contaminated, its result stays as recorded. Marking it is a matter for the knowledge layer.
+2. **A requester that sends nothing.** Its node is recorded as silent. This is older than this ADR. It needs the task to be shown as available before a deadline counts.
+3. **The accused operator's right to see the record.** The ledger gives it the incident's id and reason code, and a hash. Nothing makes the validators show it the rest. That belongs to the constitutional process of Phase 5.
+4. **Containing a model, a provider or an operator as such.** Whoever proposes lists the nodes, at most 16 at a time. A node registered later isn't covered.
+5. **Finding full nodes.** CometBFT's own peer exchange does that.
+
+## 8. The owner's decisions
+
+1. **Fix the four faults first (§3.1), in a pull request of their own?** Recommended: **yes**. They are in what already runs, and containment would rest on items 1 to 3. The alternative is to build them with step 1.
+2. **Who may contain.** Recommended: **the operator for its own nodes, and more than two thirds of the power for any**, as for a suspension. The alternative is to let a smaller group act for a short time. It is faster, but it could keep chosen nodes out of chosen draws, and the draws are what the results rest on.
+3. **How narrow.** Recommended: **by role**. The alternative is by single action or by kind of task. A node barred from one action of a role can't finish the role, so it would only fail more slowly. Barring by kind of task can be added later.
+4. **Contaminated work.** Recommended: **stop the whole workflow and register the task again**. The alternative is to redraw only the role whose work is bad. It saves some calls, but whoever has read the bad work would carry it into the same workflow.
+5. **How messages travel.** Recommended: **through the gateways** (§3.3). The alternative is that each node publishes an address and accepts connections. That needs no gateway, but every node then has a port open to the world, and nodes behind a router or in a notebook can't take part. This choice also means that a network without gateways keeps the in-process bus.
+
+**Order of the build:** step 0, step 1, step 2, each with its own pull request and build record.
+
+## 9. Considered and not chosen
+
+- **A security authority named in the genesis.** ADR 0007 §36.6 and ADR 0010 §6 declined it, as a new root of trust. Nothing found here changes that.
+- **Holding one artifact, without ending its workflow.** The reviewer would wait until its deadline passed, and lose its role through no fault of its own.
+- **A list of incidents in the state.** No rule would read it, and it would grow. The blocks hold it already.
+- **A limit on how often a containment is renewed.** The same power could open a new incident instead. The report shows renewals.
+- **Signed address records kept at gateways.** They would work, and a false one would be found by its signature. They solve only half: the node must still accept connections.
+- **Dropping messages, with nodes working from the ledger alone.** The task's text isn't on the ledger, and putting it there would publish every task for good.
