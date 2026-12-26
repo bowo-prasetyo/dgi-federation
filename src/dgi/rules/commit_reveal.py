@@ -15,7 +15,7 @@ from ..keys import verify
 from ..operations import checks_commitment
 from ..state import WorkflowState
 from ..verification import CheckResult, comparison_task
-from . import _IDENTIFIER, RegistryError
+from . import _IDENTIFIER, GRANT_TTL, RegistryError
 
 # Commit and reveal (ADR 0007 §7, §11.3 to §11.5). A salt shorter than this is refused: a check
 # on mistakes, not on entropy (§11.5.1 item 6).
@@ -23,7 +23,7 @@ MIN_SALT_HEX = 32  # 128 bits
 MAX_SALT_HEX = 128
 # The missed-reveal gate (§11.4 item 3): once the requesters of an operator have this many
 # workflows with a real check past their reveal deadline, an operator with more than this share
-# missed may not register new ones.
+# missed registers new ones one at a time (§44).
 REVEAL_GATE_MIN = 20
 REVEAL_GATE_PERMILLE = 100
 # The outcomes a check may settle on, and the longest method or detail an attestation may give.
@@ -34,10 +34,41 @@ MAX_ATTESTED_TEXT = 2000  # characters of an attested method or detail
 class CommitRevealRules:
     """The rules for commit and reveal, mixed into the state machine."""
 
-    def _check_checked_registration(self, body: dict[str, Any]) -> None:
+    def _on_probation(self, kept: str, body: dict[str, Any], total: str, bad: str, what: str) -> bool:
+        """The gate on an operator's record, and its way back (ADR 0007 §44). With at least
+        ``REVEAL_GATE_MIN`` counted and more than ``REVEAL_GATE_PERMILLE`` of them bad, its requesters
+        register one such workflow at a time: only new ones bring the share down, so refusing every one
+        would shut the operator out for good. True if this registration is that one.
+
+        While that workflow is undecided the next waits, even if the share has fallen: its good half is
+        counted before it is known to be bad."""
+        operator = self.state.requester_operators[body["requester_id"]]
+        rec = getattr(self.state, kept).get(operator, {total: 0, bad: 0})
+        over = rec[total] >= REVEAL_GATE_MIN and rec[bad] * 1000 > REVEAL_GATE_PERMILLE * rec[total]
+        wid = rec.get("probation")
+        if wid is not None and self._undecided(wid):
+            raise RegistryError(f"operator {operator} is over the gate, {rec[bad]} of {rec[total]} {what}, more than "
+                                f"{REVEAL_GATE_PERMILLE / 10:g}%, or was when it registered workflow {wid}: its "
+                                "requesters register one such workflow at a time, and that one is not decided "
+                                "(ADR 0007 §44)")
+        return over
+
+    def _undecided(self, wid: str) -> bool:
+        """Whether the workflow registered on probation can still turn out bad, or holds its place until
+        it can. A checked one is decided by its reveal, made or recorded missed. Another is decided when
+        it ends; if a node never hands over what it signed, it cannot, so without a claim it holds its
+        place for ``GRANT_TTL`` heights at most (ADR 0007 §44)."""
+        wf = self.state.workflows.get(wid)
+        if wf is None or wf.ended_at is not None:
+            return False
+        if wf.checks is not None:
+            return wf.checks["revealed"] is None and not wf.checks["missed_reveal"]
+        return wf.claim is not None or self._exec_height() < wf.height + GRANT_TTL
+
+    def _check_checked_registration(self, body: dict[str, Any]) -> bool:
         """A workflow with a real check (ADR 0007 §7.1 item 1, §11.4 items 2 and 3): it carries a
         commitment to its checks, its requester is tied to a registered operator, and that
-        operator is not over the missed-reveal gate."""
+        operator passes the missed-reveal gate. Returns whether it does so on probation."""
         commitment = body.get("checks_commitment")
         if not isinstance(commitment, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", commitment):
             raise RegistryError("a workflow for a task with a real check carries the salted hash of its checks "
@@ -46,25 +77,18 @@ class CommitRevealRules:
         if operator is None:
             raise RegistryError(f"requester {body['requester_id']} is not registered by an operator: only such a "
                                 "requester may register a workflow with a real check (ADR 0007 §11.4 item 2)")
-        rec = self.state.reveal_records.get(operator, {"due": 0, "missed": 0})
-        if rec["due"] >= REVEAL_GATE_MIN and rec["missed"] * 1000 > REVEAL_GATE_PERMILLE * rec["due"]:
-            raise RegistryError(f"operator {operator}'s requesters missed {rec['missed']} of {rec['due']} reveals, above "
-                                f"{REVEAL_GATE_PERMILLE / 10:g}%: no new workflow with a real check until the share "
-                                "falls (ADR 0007 §11.4 item 3)")
+        return self._on_probation("reveal_records", body, "due", "missed", "reveals missed")
 
-    def _check_claims(self, body: dict[str, Any]) -> None:
+    def _check_claims(self, body: dict[str, Any]) -> bool:
         """A workflow whose policy may ask for a third solver (ADR 0005 §6.2 items 7 and 8): its
         requester, who will claim that the answers agree, is tied to a registered operator, and that
-        operator is not over the gate for claims that were false or never proved."""
+        operator passes the gate for claims that were false or never proved. Returns whether it does so
+        on probation."""
         operator = self.state.requester_operators.get(body["requester_id"])
         if operator is None:
             raise RegistryError(f"requester {body['requester_id']} is not registered by an operator: only such a "
                                 "requester may ask for a third solver (ADR 0005 §6.2 item 8)")
-        rec = self.state.claim_records.get(operator, {"made": 0, "bad": 0})
-        if rec["made"] >= REVEAL_GATE_MIN and rec["bad"] * 1000 > REVEAL_GATE_PERMILLE * rec["made"]:
-            raise RegistryError(f"{rec['bad']} of {rec['made']} claims of agreement by operator {operator}'s requesters "
-                                f"were false or not proved, above {REVEAL_GATE_PERMILLE / 10:g}%: no new workflow "
-                                "that may ask for a third solver until the share falls (ADR 0005 §6.2 item 7)")
+        return self._on_probation("claim_records", body, "made", "bad", "claims of agreement false or not proved")
 
     def _validate_requester(self, payload: dict[str, Any]):
         body = payload.get("body") if isinstance(payload, dict) else None

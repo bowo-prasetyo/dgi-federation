@@ -460,17 +460,21 @@ class RoleRules:
         if not isinstance(comparison, dict) or not set(comparison) <= set(COMPARISON_KEYS) \
                 or not isinstance(comparison.get("type"), str):
             raise RegistryError(f"comparison names how answers are compared: a 'type', and only {COMPARISON_KEYS}")
-        if acceptance.needs_third(acceptance.policy_of(body["requirements"])):
-            self._check_claims(body)
+        probation: list[Any] = []  # the records in which this workflow is the operator's one at a time (§44)
+        if acceptance.needs_third(acceptance.policy_of(body["requirements"])) and self._check_claims(body):
+            probation.append(self.state.claim_records)
         checked = not check_is_derivable(comparison)
         if checked:
-            self._check_checked_registration(body)
+            if self._check_checked_registration(body):
+                probation.append(self.state.reveal_records)
         elif "checks_commitment" in body:
             raise RegistryError("a task without a real check commits to no checks")
         pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
+            for kept in probation:
+                kept[self.state.requester_operators[rid]]["probation"] = wid
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
                                                       pool=pool, pool_hash=hash_value(pool))
             self.state.workflows_by_task.setdefault(body["task_hash"], []).append(wid)
