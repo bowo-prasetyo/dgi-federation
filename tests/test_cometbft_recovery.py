@@ -25,6 +25,7 @@ import test_cometbft
 from test_cometbft import Chain, _all_lazy
 
 from dgi.cometbft.app import GenesisMismatch, load_genesis
+from dgi.cometbft.net import LocalNet
 from dgi.cometbft.recovery import (
     RecoveryRefused,
     load_package,
@@ -41,15 +42,61 @@ cfg, tasks = test_cometbft.cfg, test_cometbft.tasks  # the same fixtures
 
 def _halt(net):
     """Stop the chain cleanly: every application exits just after committing the same height
-    (a crash point of the tests), and the validators stop with it. Returns that height."""
-    height = net.height(0) + 4
-    for i in range(net.n):
-        net.crash(i, "committed", height)
-    net.wait(lambda: all(node.app.poll() is not None for node in net.nodes), timeout=60, what="the crash")
+    (a crash point of the tests), and the validators stop with it. Returns that height.
+
+    A validator a moment behind the others can be left without the votes for that height: those who
+    have them are gone, and it waits for ever. The chain is then started again, to stop at a later one."""
+    for _ in range(5):
+        height = net.height(0) + 4
+        for i in range(net.n):
+            net.crash(i, "committed", height)
+        net.wait(lambda: any(node.app.poll() is not None for node in net.nodes), timeout=60, what="the crash")
+        try:
+            net.wait(lambda: all(node.app.poll() is not None for node in net.nodes), timeout=10, what="the last crash")
+            break
+        except TimeoutError:
+            net.stop()
+            for i in range(net.n):  # far off, until the chain runs and the next height is chosen
+                net.crash(i, "committed", height + 10**6)
+            net.start()
+            net.wait_ready()
+            net.wait_height(height + 1)
+    else:
+        raise AssertionError("the validators never stopped at one height")
     net.stop()
     for node in net.nodes:
         (node.app_home / "crash.json").unlink()
     return height
+
+
+def test_a_validator_a_moment_behind_does_not_keep_the_chain_from_halting(tmp_path, monkeypatch):
+    """The harness's own race, made certain: one validator is away while the others commit and are gone."""
+    net = LocalNet(tmp_path / "net", "late-net").init()
+    late, crash, heights = net.n - 1, net.crash, []
+
+    def hold(i: int, point: str, height: int) -> None:
+        crash(i, point, height)
+        if i == late and not heights:
+            heights.append(height)
+            net.wait(lambda: net.committed(late) >= height - 1, what="the height before the crash")
+            net.stop(late)
+            net.wait(lambda: any(node.app.poll() is not None for node in net.nodes[:late]), what="another's crash")
+            for node in net.nodes[:late]:  # one of these can be left behind in the same way: end them all
+                for proc in (node.cmt, node.app):
+                    proc.kill()
+                    proc.wait()
+            net.start(late)
+
+    monkeypatch.setattr(net, "crash", hold)
+    try:
+        net.start()
+        net.wait_ready()
+        net.wait_height(2)
+        height = _halt(net)
+        assert height > heights[0] and [stop_point(n.app_home, load_genesis(n.home / "config" / "genesis.json"))["height"]
+                         for n in net.nodes] == [height] * net.n
+    finally:
+        net.stop()
 
 
 def test_a_chain_no_validator_can_continue_recovers_under_a_certificate(cfg, tasks, tmp_path):

@@ -141,3 +141,4 @@ jobs:
           path: |
             .cmt-tmp/**/*.log
             .cmt-tmp/**/*.out
+          include-hidden-files: true  # .cmt-tmp itself is one: without this, nothing was ever uploaded
