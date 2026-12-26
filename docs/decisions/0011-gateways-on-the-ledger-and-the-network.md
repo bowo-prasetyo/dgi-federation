@@ -1,6 +1,6 @@
 # ADR 0011: Gateways on the ledger, and on the network
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built, and its build record (§9) is accepted (2026-12-26). Step 2 (§3.2) is built, and its build record (§10) is proposed (2026-12-26).
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built, and its build record (§9) is accepted (2026-12-26). Step 2 (§3.2) is built, and its build record (§10) is accepted (2026-12-26).
 - **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
 - **Date:** 2026-12-26
 - **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
@@ -180,7 +180,7 @@ Tests are in `tests/test_ledger_gateways.py` unless another file is named. All p
 
 ## 10. Build record (step 2: on the network)
 
-- **Status:** **Proposed** (2026-12-26). For the owner to accept.
+- **Status:** **Accepted** (2026-12-26), by the owner, as built. Proposed the same day.
 
 Built on 2026-12-26. `dgi gateway serve` runs one gateway as a process of its own. Its server is in `src/dgi/gateway/server.py`, its callers' side in `client.py` and the pinned TLS in `tls.py`. `connect(federation, GatewayNetwork(…))` makes a federation's nodes and requester reach their models and every artifact through the ledger's gateways; none of them holds a store after that. No rule of the ledger changes. A federation without a gateway works as before, and one with the local gateway of ADR 0010 now collects through it too.
 
