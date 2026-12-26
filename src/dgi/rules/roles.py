@@ -11,8 +11,9 @@ from typing import Any
 from .. import acceptance, diversity, records, schemas, selection
 from ..beacon import DRAW
 from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
+from ..incidents import barred_from, open_work_stopped, work_stopped_between
 from ..keys import verify
-from ..nodes import LEDGER_REASONS
+from ..nodes import BY_OPERATOR, LEDGER_REASONS
 from ..operations import checkpoint_signing_body, register_by_of, task_key
 from ..state import WorkflowState
 from ..tasks import Task
@@ -46,7 +47,7 @@ LEGACY_FINALITY_STATUS = "local_mock"
 #   missed_deadline  anyone, unsigned: the registry checks it against its own height (the
 #                    grant expired with nothing recorded). A requester's claim that a node
 #                    was unavailable is no longer accepted: it could swap a role holder.
-WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline", "suspended", "exited", "revoked")
+WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline", *LEDGER_REASONS)
 
 
 def _check_requirements(req: Any) -> None:
@@ -163,7 +164,8 @@ class RoleRules:
             raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
                                 f"{wf.height + wf.body['seed_delay']})")
         result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements,
-                                self.stopped_nodes(wf.pool), self._on_trial(wf))
+                                self.stopped_nodes(wf.pool), self._on_trial(wf),
+                                self.barred_by_validators(wf.pool))
         body = {
             "network_id": self.network_id,
             "workflow_id": workflow_id,
@@ -189,11 +191,13 @@ class RoleRules:
         excluded = wf.withdrawn_operators | {self._operator_of(wf, body)}
         if body["role"] == selection.CORROBORATION:
             result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                            wf.current, excluded, self.stopped_nodes(wf.pool), self._on_trial(wf))
+                                            wf.current, excluded, self.stopped_nodes(wf.pool), self._on_trial(wf),
+                                            self.barred_by_validators(wf.pool))
         else:
             result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                            wf.current, body["role"], excluded,
-                                           self.stopped_nodes(wf.pool), self._on_trial(wf))
+                                           self.stopped_nodes(wf.pool), self._on_trial(wf),
+                                           self.barred_by_validators(wf.pool))
         new = next((a for a in result["assignments"] if a["role"] == body["role"]), None)
         proof = hash_value({"request": request, "result": result})
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
@@ -208,7 +212,8 @@ class RoleRules:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
         result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                         wf.current, wf.withdrawn_operators,
-                                        self.stopped_nodes(wf.pool), self._on_trial(wf))
+                                        self.stopped_nodes(wf.pool), self._on_trial(wf),
+                                        self.barred_by_validators(wf.pool))
         body = {"network_id": self.network_id, "workflow_id": workflow_id, "signature": signature,
                 "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
@@ -310,6 +315,7 @@ class RoleRules:
         grant, status = wf.grants.get(grant_id), wf.grant_status.get(grant_id)
         if grant is None:
             raise RegistryError(f"unknown grant {grant_id} for workflow {wf.workflow_id}")
+        self.still_running(wf)
         p = participants[0]
         if grant["subject"]["node_id"] != p["node_id"]:
             raise RegistryError(f"grant {grant_id} was issued to {grant['subject']['node_id']}, not {p['node_id']}")
@@ -319,6 +325,9 @@ class RoleRules:
             raise RegistryError(f"grant {grant_id} is {status}")
         if grant_id in wf.authority_revoked:
             raise RegistryError(f"grant {grant_id} was revoked by the validators (ADR 0007 §36.3 item 5)")
+        if open_work_stopped(self.state.nodes[p["node_id"]], p["role"], self._exec_height()):
+            raise RegistryError(f"node {p['node_id']} is contained: the validators stop its open work in {p['role']} "
+                                "(ADR 0012 §3.2 item 7)")
         height = self._exec_height()
         if not grant["constraints"]["valid_from"] <= height <= grant["constraints"]["expires_at"]:
             raise RegistryError(f"grant {grant_id} is not valid at height {height}")
@@ -356,8 +365,9 @@ class RoleRules:
         any height of its turn. Its operator suspending it, or taking it out, since the pool was frozen is a
         withdrawal like any other (ADR 0012 §3.1 items 2 and 3)."""
         start, last = self._turn(wf, role, node_id)
-        if grant_id in wf.authority_revoked or \
-                self.stopped_by_validators(node_id, start, min(last, self._exec_height())):
+        last = min(last, self._exec_height())
+        if grant_id in wf.authority_revoked or self.stopped_by_validators(node_id, start, last) \
+                or work_stopped_between(self.state.nodes[node_id], role, start, last):
             return None
         return "withdrawn" if reason in LEDGER_REASONS else reason
 
@@ -433,6 +443,10 @@ class RoleRules:
             rec = liveness.get(entry["node_id"], {})
             if any(rec.get(k, 0) for k in records.LIVENESS_EVENTS):
                 entry["liveness_records"] = {k: v for k, v in rec.items() if k != records.LAST_EVENT}
+        for entry in pool:  # what its operator keeps it out of, as it is now (ADR 0012 §3.2 item 6)
+            barred = barred_from(self.state.nodes[entry["node_id"]], BY_OPERATOR, self._exec_height())
+            if barred:
+                entry["barred"] = list(barred)
         self._mark_trials(pool, requirements, liveness)
         if requirements["mode"] in selection.CO_FAILURE_MODES:
             # Configuration G only (ADR 0001 §16): which pairs failed together.
@@ -533,6 +547,7 @@ class RoleRules:
         if request and payload["network_id"] != self.network_id:
             raise RegistryError("role assignment for a different network")
         wf = self.workflow(str(payload.get("workflow_id", "")))
+        self.still_running(wf)
         if wf.assignment is not None:
             raise RegistryError(f"workflow {wf.workflow_id} already has a role assignment")
         deadline = self.assignment_deadline(wf)
@@ -598,6 +613,7 @@ class RoleRules:
         if payload["network_id"] != self.network_id:
             raise RegistryError("corroboration assignment for a different network")
         wf = self.workflow(str(payload["workflow_id"]))
+        self.still_running(wf)
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
         if not acceptance.needs_third(acceptance.policy_of(wf.requirements)):
@@ -714,6 +730,7 @@ class RoleRules:
         wf = self.workflow(str(body["workflow_id"]))
         if body["network_id"] != self.network_id:
             raise RegistryError("withdrawal for a different network")
+        self.still_running(wf)
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
         if body["reason"] not in WITHDRAWAL_REASONS:
@@ -725,7 +742,7 @@ class RoleRules:
                                 "withdrawn")
         signers = {"withdrawn": ("operator", operator), "no_answer": ("node", body["node_id"]),
                    "missed_deadline": ("ledger", ""), "suspended": ("ledger", ""), "exited": ("ledger", ""),
-                   "revoked": ("ledger", "")}
+                   "revoked": ("ledger", ""), "contained": ("ledger", "")}
         if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
             raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' by the node itself; "
                                 "'missed_deadline' by no one (signer_kind 'ledger', empty signer_id), as the "
@@ -737,7 +754,7 @@ class RoleRules:
             if payload["signature"] != "":
                 raise RegistryError("a missed deadline carries no signature")
         elif body["reason"] in LEDGER_REASONS:  # Amendment 19, §36.3 items 4 to 6
-            self.ledger_withdrawal_allowed(wf, body["reason"], body["node_id"], grant_id)
+            self.ledger_withdrawal_allowed(wf, body["reason"], body["role"], body["node_id"], grant_id)
             if payload["signature"] != "":
                 raise RegistryError(f"a {body['reason']!r} withdrawal is signed by the ledger: no signature")
         else:
@@ -803,6 +820,7 @@ class RoleRules:
         if payload["network_id"] != self.network_id:
             raise RegistryError("synthesis for a different network")
         wf = self.workflow(str(payload["workflow_id"]))
+        self.still_running(wf)
         if operation_id("recordSynthesis", payload) in wf.synthesis_ids:
             raise RegistryError(f"this synthesis is already recorded for workflow {wf.workflow_id}")
         if wf.assignment is None or wf.outcome == "insufficient":

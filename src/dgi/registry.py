@@ -61,6 +61,7 @@ from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
 from .consensus import ConsensusParams, answer_role_key, beacon_round_key, role_key
 from .gateways import GatewayRules
+from .incidents import IncidentRules
 from .nodes import NodeRules
 from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _EXPIRY_SUFFIX,
@@ -199,6 +200,10 @@ ONE_TIME_KEYS: dict[str, str] = {
     "reinstateNode": "as suspendNode",
     "revokeCapability": "the open proposal, then the grant, revoked once",
     "exitNode": "the node's status, to Exited, one way",
+    "containNodes": "the nodes' operator versions, or for the validators the open proposal and valid_until, and once "
+                    "applied the nodes' validators versions",
+    "releaseNodes": "as containNodes",
+    "stopWorkflow": "the open proposal and valid_until, then the workflow, stopped once",
     "proposeGatewayPolicy": "the policy's version, which must be the next; and valid_until",
     "exitGateway": "the gateway's stop, one way",
     "anchorGatewayLog": "the event's number, above the gateway's last anchor",
@@ -278,7 +283,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, NodeRules, GatewayRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
+class StateMachine(ValidatorRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
                    SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -462,6 +467,8 @@ class StateMachine(ValidatorRules, NodeRules, GatewayRules, BeaconRules, RoleRul
             return "its registration has not expired"
         if wid in state.unclosed or wid in state.answer_pending or self.comparison_pending(wf):
             return "a role or an answer of it is still open"
+        if wf.stopped is not None and wid in state.queued():
+            return "it waits in the settlement queue"
         if any(state.open_grants.get(gid) == wid for gid in wf.grants):
             return "a grant of it is still open"
         # Only a set of the operator that registered its requester can count it (Amendment 16, §33.3 item 3).
@@ -691,6 +698,7 @@ class StateMachine(ValidatorRules, NodeRules, GatewayRules, BeaconRules, RoleRul
             **self._validator_handlers(),
             **self._node_handlers(),
             **self._gateway_handlers(),
+            **self._incident_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:

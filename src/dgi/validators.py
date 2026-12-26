@@ -28,6 +28,7 @@ from .consensus import (
     consensus_key_text,
 )
 from .gateways import GATEWAY_POLICY
+from .incidents import INCIDENT_PROPOSALS
 from .keys import KeyPair, decode_public_key, verify
 from .nodes import NODE_PROPOSALS
 
@@ -564,6 +565,9 @@ class ValidatorRules:
         state, kind, key = self.state, prop["kind"], prop["subject"]
         if kind in NODE_PROPOSALS:  # Amendment 19
             self._apply_node_proposal(prop, height)  # type: ignore[attr-defined]
+            return
+        if kind in INCIDENT_PROPOSALS:  # ADR 0012
+            self._apply_incident_proposal(prop, height)  # type: ignore[attr-defined]
             return
         if kind == GATEWAY_POLICY:  # ADR 0011
             self._apply_gateway_policy(prop, height)  # type: ignore[attr-defined]

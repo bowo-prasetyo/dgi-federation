@@ -129,6 +129,7 @@ class CommitRevealRules:
         wf = self.workflow(str(payload["workflow_id"]))
         if wf.checks is None:
             raise RegistryError(f"workflow {wf.workflow_id} has no real check: it has no {what}")
+        self.still_running(wf)
         return wf
 
     def _validate_publish_answer(self, payload: dict[str, Any]):
@@ -287,6 +288,7 @@ class CommitRevealRules:
         if body["network_id"] != self.network_id:
             raise RegistryError("attestation for a different network")
         wf = self.workflow(str(body["workflow_id"]))
+        self.still_running(wf)
         cr = wf.checks
         if cr is None or cr["revealed"] is None or self.comparison_pending(wf):
             raise RegistryError(f"workflow {wf.workflow_id} has no compared checks to attest yet: the outcomes left "

@@ -589,6 +589,7 @@ def _node_view(machine: Any, node_id: str) -> dict[str, Any] | None:
         return None
     return {"node_id": node_id, "operator_id": rec.operator_id, "public_key": rec.public_key,
             "status": machine.node_status(node_id, machine.state.height + 1), "suspensions": rec.suspensions,
+            "containments": rec.containments,
             "key_history": rec.key_history, "exited_at": rec.exited_at}
 
 

@@ -37,6 +37,17 @@ class SettlementRules:
         each acts on its own, or not at all, once its workflow has retired (Amendment 16, §33.3 item 5)."""
         self.state.schedule.setdefault(str(height), []).append([kind, wid, *extra])
 
+    def _unschedule(self, height: int, kind: str, wid: str) -> None:
+        """Take back a workflow's entry of this kind, if its height has not come."""
+        entries = self.state.schedule.get(str(height))
+        if entries is None:
+            return
+        rest = [e for e in entries if e[:2] != [kind, wid]]
+        if rest:
+            self.state.schedule[str(height)] = rest
+        else:
+            del self.state.schedule[str(height)]
+
     def _run_schedule(self, height: int) -> None:
         """At ``height``, before any operation of its block: record the answers missed at their
         deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
@@ -154,7 +165,7 @@ class SettlementRules:
         neither on the ledger nor missed. They count toward ``G_max`` from the contribution on, so
         a role turning from open to answer-pending never raises the count (§10.6.3 item 11)."""
         cr = wf.checks
-        if cr is None or wf.outcome == "insufficient" or cr["settled_at"] is not None:
+        if cr is None or wf.outcome in ("insufficient", "stopped") or cr["settled_at"] is not None:
             return []
         if cr["closed_at"] is None:
             return [r for r in records.SOLVING_ROLES if r in wf.contributed]
@@ -179,6 +190,11 @@ class SettlementRules:
         queue = state.settlement_queue
         while state.settlement_head < state.settlement_tail and budget > 0:
             wf = state.workflows[queue[state.settlement_head]]
+            if wf.stopped is not None:  # nothing of it is compared, and it holds up nobody (ADR 0012 §3.2 item 8)
+                budget -= 1
+                del queue[state.settlement_head]
+                state.settlement_head += 1
+                continue
             if self.beacon is not None and not self._points_ready(wf):
                 break  # the head waits for its r*, and the queue behind it (ADR 0009 §3 item 6)
             if self._uncompared(wf):
@@ -252,7 +268,7 @@ class SettlementRules:
     def comparison_pending(self, wf: WorkflowState) -> bool:
         """Whether a revealed workflow still waits in the settlement queue (Amendment 9)."""
         cr = wf.checks
-        return cr is not None and cr["revealed"] is not None and bool(self._uncompared(wf))
+        return cr is not None and wf.stopped is None and cr["revealed"] is not None and bool(self._uncompared(wf))
 
     def _compare(self, wf: WorkflowState, height: int, budget: int) -> int:
         """The bounded comparison (§11.5) for as many of a workflow's uncompared answers as the

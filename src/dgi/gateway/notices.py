@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..incidents import CONTAIN_NODES, STOP_WORKFLOW, open_work_stopped
 from ..keys import verify
 from ..nodes import BY_VALIDATORS
 from ..rules import RegistryError
@@ -15,7 +16,7 @@ from ..validators import latest_power, power_at, proposal_id
 if TYPE_CHECKING:  # pragma: no cover
     from ..registry import StateMachine
 
-NOTICES = ("suspendNode", "exitNode", "rotateKey", "revokeCapability")
+NOTICES = ("suspendNode", "exitNode", "rotateKey", "revokeCapability", CONTAIN_NODES, STOP_WORKFLOW)
 ANSWERED, LAPSED, UNAUTHORIZED = "answered", "lapsed", "unauthorized"
 
 
@@ -32,7 +33,9 @@ def check_notice(machine: StateMachine, height: int, operation: str, payload: di
                  approvals: list[Any], notice_ttl: int) -> dict[str, Any]:
     """The notice's target and when it ends, if the ledger would apply it to its state now."""
     body = payload["body"]
-    collective = operation == "revokeCapability" or body.get("authority") == BY_VALIDATORS
+    if operation == CONTAIN_NODES and (body.get("authority") != BY_VALIDATORS or body.get("open_work") is not True):
+        raise NoticeRefused("a containment that stops no open work has nothing to stop at a gateway")
+    collective = operation in ("revokeCapability", STOP_WORKFLOW) or body.get("authority") == BY_VALIDATORS
     open_proposal = None
     if collective:
         open_proposal = machine.state.validator_proposals.get(proposal_id(operation, body))
@@ -55,6 +58,15 @@ def check_notice(machine: StateMachine, height: int, operation: str, payload: di
 
 def notice_terms(operation: str, body: dict[str, Any], height: int, notice_ttl: int) -> dict[str, Any]:
     """What a notice taken at ``height`` stops, by whose authority, and when it ends at the latest."""
+    if operation == STOP_WORKFLOW:
+        return {"target": ["workflow", body["workflow_id"]], "authority": "validators", "version": None,
+                "ends_at": body["valid_until"]}
+    if operation == CONTAIN_NODES:
+        if body["authority"] != BY_VALIDATORS or body["open_work"] is not True:
+            raise TypeError("the containment stops nothing at a gateway")
+        named = {n["node_id"]: n["version"] for n in body["nodes"]}
+        return {"target": ["nodes", named, list(body["roles"])], "authority": "validators", "version": None,
+                "ends_at": min(body["valid_until"], body["until"])}
     if operation == "revokeCapability":
         return {"target": ["grant", body["grant_id"]], "authority": "validators", "version": None,
                 "ends_at": body["valid_until"]}
@@ -106,8 +118,16 @@ def notice_ended(machine: StateMachine, height: int, notice: dict[str, Any]) -> 
     """``answered``: the ledger has moved past what the notice names, so it holds the notice's effect or
     another at its version. ``lapsed``: the ledger can no longer apply it, or has not in time.
     ``unauthorized``: the validators who approved it no longer have the power to. None: it holds."""
-    kind, target = notice["target"]
-    if kind == "grant":
+    kind, target = notice["target"][:2]
+    if kind == "workflow":
+        workflow = machine.state.workflows.get(target)
+        if workflow is None or workflow.ended_at is not None:  # stopped, or ended before it could be
+            return ANSWERED
+    elif kind == "nodes":  # until the ledger has moved past every node named
+        recs = [(machine.state.nodes[n], v) for n, v in target.items()]
+        if not any(rec.validators_version == v and rec.status != "Exited" for rec, v in recs):
+            return ANSWERED
+    elif kind == "grant":
         workflow = machine.state.workflows.get(notice["payload"]["body"]["workflow_id"])
         if workflow is None or workflow.grant_status.get(target) != "active" or target in workflow.authority_revoked:
             return ANSWERED
@@ -123,3 +143,17 @@ def notice_ended(machine: StateMachine, height: int, notice: dict[str, Any]) -> 
     if notice["authority"] == "validators" and not _still_authorized(machine, height, notice):
         return UNAUTHORIZED
     return None
+
+
+def containment_applied(machine: StateMachine, notice: dict[str, Any], height: int) -> bool:
+    """Whether the containment that the notice names took effect in block ``height``."""
+    body = notice["payload"]["body"]
+    said = ("roles", "open_work", "until", "incident_id", "reason_code", "reason_hash")
+    held = (machine.state.nodes[n].containments.get(BY_VALIDATORS) for n in notice["target"][1])
+    return any(c is not None and c["from"] == height and all(c[k] == body[k] for k in said) for c in held)
+
+
+def containment_over(machine: StateMachine, notice: dict[str, Any], height: int) -> bool:
+    """Whether none of the nodes named is stopped any more in a role named."""
+    _, named, roles = notice["target"]
+    return not any(open_work_stopped(machine.state.nodes[n], r, height + 1) for n in named for r in roles)

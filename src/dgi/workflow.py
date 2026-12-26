@@ -53,7 +53,8 @@ from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
 from .canonical import hash_value, parse_json
-from .gateway import Collected
+from .gateway import Collected, GatewayRefused
+from .incidents import STOPPED, open_work_stopped
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
 from .registry import (
@@ -85,7 +86,7 @@ from .verification import (
 )
 
 SYNTHESIS_METHOD = "dgi.workflow.synthesize@" + METHOD_REFERENCE
-NOT_RUN = ("insufficient_participants", "pending")
+NOT_RUN = ("insufficient_participants", "pending", STOPPED)
 
 
 @dataclass
@@ -99,12 +100,12 @@ class WorkflowResult:
     model_calls: int
     artifacts: dict[str, SignedArtifact] = field(default_factory=dict)
     roles: dict[str, str] = field(default_factory=dict)  # role -> node_id that contributed it
-    assignment_outcome: str = ""  # assigned | assigned_weaker | insufficient
+    assignment_outcome: str = ""  # assigned | assigned_weaker | insufficient | stopped
     withdrawals: int = 0
 
     @property
     def ran(self) -> bool:
-        """False when the workflow did not run (insufficient participants)."""
+        """False when the workflow gave no result: too few participants, or stopped by the validators."""
         return self.status not in NOT_RUN
 
     @property
@@ -499,7 +500,7 @@ class Workflow:
         while self.registry.seed_for(wid) is None:
             if self.registry.machine.beacon is not None:
                 self._await_round(wid, DRAW)
-                if self.registry.workflow(wid).outcome == "unassigned":
+                if self.registry.workflow(wid).outcome in ("unassigned", STOPPED):
                     return
                 continue
             self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
@@ -541,11 +542,11 @@ class Workflow:
         wf = self.registry.workflow(wid)
         while True:
             holder = wf.holder(role)
-            if holder is None or wf.outcome == "insufficient":
+            if holder is None or wf.outcome in ("insufficient", STOPPED):
                 return None
             node_id = holder["node_id"]
             grant_id = self.registry.active_grant(wf, role, node_id)
-            stopped = self._stopped(wf, node_id, grant_id)
+            stopped = self._stopped(wf, role, node_id, grant_id)
             if stopped is not None:  # it can record nothing: the role moves on without waiting for its deadline
                 self.registry.record_withdrawal(self.registry.prepare_withdrawal(build_withdrawal_request(
                     self.registry.network_id, workflow_id=wid, role=role, node_id=node_id, reason=stopped,
@@ -565,13 +566,17 @@ class Workflow:
             self.registry.record_checkpoint(rep["checkpoint"])
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
 
-    def _stopped(self, wf: Any, node_id: str, grant_id: str | None) -> str | None:
+    def _stopped(self, wf: Any, role: str, node_id: str, grant_id: str | None) -> str | None:
         """Why the ledger says the holder of a role can't contribute, as a withdrawal's reason, or None. A draw
         may name a node that its operator has suspended or taken out (ADR 0012 §3.1 item 2)."""
         if grant_id in wf.authority_revoked:
             return "revoked"
         status = self.registry.machine.node_status(node_id)
-        return status.lower() if status in ("Suspended", "Exited") else None
+        if status in ("Suspended", "Exited"):
+            return status.lower()
+        machine = self.registry.machine
+        # In the block to come, as the node's status is.
+        return "contained" if open_work_stopped(machine.state.nodes[node_id], role, self.registry.height + 1) else None
 
     def _reveal(self, task: Task, wid: str) -> None:
         """Once no role of the workflow is open: publish each contributed answer, then reveal the
@@ -620,6 +625,14 @@ class Workflow:
 
     def _not_run(self, task: Task, wid: str, calls: int) -> WorkflowResult:
         wf = self.registry.workflow(wid)
+        if wf.stopped is not None:
+            record = {"task_id": task.task_id, "status": STOPPED, "accepted_answer": None, "accepted_from": None,
+                      "review": {"verdict": "none", "concerns": []}, "stopped": dict(wf.stopped),
+                      "limitations": [("the validators stopped the workflow: it has no status, and its task can be "
+                                       "registered again (ADR 0012 §3.2 item 8)")]}
+            return WorkflowResult(workflow_id=wid, task_id=task.task_id, record=record, checkpoint_ids=[],
+                                  hypothesis_answer=None, derivation_answer=None, model_calls=calls,
+                                  assignment_outcome=STOPPED, withdrawals=len(wf.withdrawals))
         unmet = list(wf.assignment["unmet"]) if wf.assignment["outcome"] == "insufficient" else \
             [f"{w['role']}: no replacement for {w['node_id']} ({w['reason']})" for w in wf.withdrawals
              if w["outcome"] == "insufficient"]
@@ -636,8 +649,17 @@ class Workflow:
 
     def run(self, task: Task) -> WorkflowResult:
         wid = self._workflow_id(task)
+        try:
+            return self._run(task, wid)
+        except (RegistryError, GatewayRefused, TransportError):
+            # The validators may stop a workflow between any two steps; each step after is then refused.
+            if wid not in self.registry.state.workflows or self.registry.workflow(wid).stopped is None:
+                raise
+            return self._not_run(task, wid, len(self.registry.workflow(wid).contributed))
+
+    def _run(self, task: Task, wid: str) -> WorkflowResult:
         self._assign(task, wid)
-        if self.registry.workflow(wid).outcome == "insufficient":
+        if self.registry.workflow(wid).outcome in ("insufficient", STOPPED):
             return self._not_run(task, wid, 0)
 
         # 1. Hypothesis and 2. independent derivation: neither sees the other.

@@ -93,6 +93,12 @@ Results are the same as without it. With `--state-dir`, the gateway keeps a sign
 dgi gateway-reconcile --state-dir .dgi --network-id dgi-local-mock
 ```
 
+This lists each incident: what the validators or an operator ordered, who approved it, when it held on the ledger and at each gateway, and how it ended ([ADR 0012](docs/decisions/0012-incident-containment-and-discovery.md)):
+
+```bash
+dgi incidents --state-dir .dgi --network-id dgi-local-mock
+```
+
 In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)). A gateway of its own process does. Once the validators have approved it, run it beside a full CometBFT node that is not a validator ([ADR 0011 §3.2](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md#32-on-the-network)):
 
 ```bash

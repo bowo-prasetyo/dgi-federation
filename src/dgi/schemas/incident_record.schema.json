@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/incident_record.schema.json",
+  "title": "incident_record",
+  "description": "What an instruction's reason_hash is the hash of (ADR 0012 §3.2 item 9). Kept off the ledger.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evidence",
+    "incident_id",
+    "network_id",
+    "observed",
+    "reason_code"
+  ],
+  "properties": {
+    "evidence": {
+      "type": "array",
+      "description": "The hashes of the evidence.",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    },
+    "incident_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "network_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "observed": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "what"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          },
+          "what": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "reason_code": {
+      "enum": [
+        "abuse",
+        "compromise",
+        "disclosure",
+        "false_claim",
+        "maintenance",
+        "malfunction",
+        "manipulation",
+        "other"
+      ]
+    }
+  }
+}
