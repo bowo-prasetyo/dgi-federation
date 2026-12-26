@@ -95,7 +95,7 @@ Reproduced on the code before this amendment: a forced draw on a workflow whose 
 
 ### 7.2 Decision
 
-> **Items 1 and 2 are replaced by [ADR 0005 §6](0005-third-independent-solver.md) (Amendment 1, build proposed 2026-12-26).** The contents showed the third solver both answers. The draw now carries the requester's signed claim, and the first synthesis proves it. A node that was never asked is still not charged.
+> **Items 1 and 2 are replaced by [ADR 0005 §6](0005-third-independent-solver.md) (Amendment 1, built and accepted 2026-12-26).** The contents showed the third solver both answers. The draw now carries the requester's signed claim, and the first synthesis proves it. A node that was never asked is still not charged.
 
 1. **`assignCorroboration` carries the signed contents** of the hypothesis, derivation and review. Each must be the content its role's holder signed (its checkpoint's content hash).
 2. **The registry draws a third solver only if those contents establish agreement.**

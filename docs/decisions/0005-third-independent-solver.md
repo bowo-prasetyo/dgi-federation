@@ -1,6 +1,6 @@
 # ADR 0005: A third independent solver for agreed answers
 
-- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is accepted as a design (2026-12-26). Its build (§7) is **proposed**, 2026-12-26.
+- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is accepted as a design (2026-12-26). Its build (§7) is accepted (2026-12-26).
 - **Depends on:** [ADR 0006](0006-synthesis-substance.md): before it, the registry took the third solver's recorded agreement on trust (found by the owner).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.3 (roles and independence), §4.5 (verification), §4.7 (statuses)
@@ -134,7 +134,7 @@ Decided 2026-12-26: all three as recommended.
 
 ## 7. The build of Amendment 1
 
-- **Status:** **Proposed** (2026-12-26). It builds §6.2 as accepted, with the two refinements of §7.2, and fixes one older fault (§7.3).
+- **Status:** **Accepted** (2026-12-26), by the owner, as written. Proposed 2026-12-26. It builds §6.2 as accepted, with the two refinements of §7.2, and fixes one older fault (§7.3).
 
 ### 7.1 What was built
 
