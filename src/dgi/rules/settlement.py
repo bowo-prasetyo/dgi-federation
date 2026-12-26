@@ -5,12 +5,11 @@ comparison and attested outcomes. :class:`SettlementRules` is mixed into
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from .. import acceptance, records
 from ..beacon import DRAW, POINTS
-from ..canonical import hash_value
+from ..canonical import hash_value, parse_json
 from ..operations import _result, check_result_dict
 from ..state import WorkflowState
 from ..verification import CheckResult, bounded
@@ -208,7 +207,7 @@ class SettlementRules:
     @staticmethod
     def _answer_content(text: str) -> dict[str, Any] | None:
         try:
-            content = json.loads(text)
+            content = parse_json(text)
         except ValueError:
             return None
         return content if isinstance(content, dict) else None

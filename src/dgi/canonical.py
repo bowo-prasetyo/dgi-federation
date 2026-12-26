@@ -16,9 +16,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 HASH_PREFIX = "sha256:"
+# How deep JSON from others may nest, as every validator counts it (ADR 0007 §43): "[]" is one level.
+# The deepest operation the protocol makes has 8.
+MAX_NESTING = 32
+_STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)', re.DOTALL)  # one left open runs to the end
+_NOT_BRACKETS = re.compile(r"[^\[\]{}]+")
 
 
 class CanonicalizationError(ValueError):
@@ -43,6 +49,19 @@ def _check(value: Any, path: str = "$") -> None:
             _check(item, f"{path}.{key}")
         return
     raise CanonicalizationError(f"unsupported type {type(value).__name__} at {path}")
+
+
+def parse_json(text: str, limit: int = MAX_NESTING) -> Any:
+    """JSON from others: ``json.loads``, once the text is known to nest at most ``limit`` levels.
+    Raises ``ValueError`` for either. Python's own bound, the recursion limit, raises another error, at a
+    depth that depends on its version and on the caller, and a library may lift it (ADR 0007 §43)."""
+    if text.count("[") + text.count("{") > limit:
+        depth = 0
+        for c in _NOT_BRACKETS.sub("", _STRING.sub("", text)):
+            depth += 1 if c in "[{" else -1
+            if depth > limit:
+                raise CanonicalizationError(f"JSON nested deeper than {limit} levels")
+    return json.loads(text)
 
 
 def canonical_bytes(value: Any) -> bytes:

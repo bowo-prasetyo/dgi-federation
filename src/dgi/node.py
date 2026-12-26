@@ -13,12 +13,11 @@ under this provenance", never "this artifact is correct" (spec §8.13).
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_artifact
-from .canonical import canonical_bytes, hash_value
+from .canonical import canonical_bytes, hash_value, parse_json
 from .gateway import Gateway, GatewayRefused, NodeAccess
 from .keys import KeyPair
 from .local_registry import LocalRegistry
@@ -205,7 +204,7 @@ class FederationNode:
         if not verify_artifact(hypothesis, author_key, self.network_id):
             raise ValueError("refusing to review an artifact with an invalid signature")
         store = self._access(workflow_id, grant_id) or self.store
-        hyp_content = json.loads(store.get(hypothesis.content_hash))  # integrity-checked read
+        hyp_content = parse_json(store.get(hypothesis.content_hash).decode("utf-8"))  # integrity-checked read
         try:
             result = self._call_model(task, workflow_id, grant_id, lambda: self.provider.review(task, hyp_content))
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,

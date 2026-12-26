@@ -19,17 +19,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 from collections.abc import Iterator
 from typing import Any
 
 from dgi import schemas
-from dgi.canonical import CanonicalizationError, canonical_bytes
+from dgi.canonical import MAX_NESTING, CanonicalizationError, canonical_bytes
 from dgi.keys import KeyPair
 from dgi.registry import RegistryError, deadline_sensitive, used_id
 
 # Every JSON type, and values at the edges: no float, which the orderer refuses before the state machine.
-REPLACEMENTS: tuple[Any, ...] = (None, True, 0, -1, 2 ** 64, "", "x", [], ["x"], {}, {"x": 1})
+REPLACEMENTS: tuple[Any, ...] = (None, True, 0, -1, 2 ** 64, "", "x", [], ["x"], {}, {"x": 1},
+                                json.loads("[" * MAX_NESTING + "]" * MAX_NESTING))
 LIST_ITEMS = 3  # the items of a list whose copies are made; the rest are like them
 
 

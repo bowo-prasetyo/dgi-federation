@@ -52,7 +52,7 @@ from typing import Any
 from . import acceptance, diversity, schemas, selection
 from .artifacts import ArtifactStore, SignedArtifact
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
-from .canonical import hash_value
+from .canonical import hash_value, parse_json
 from .gateway import Collected
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
@@ -379,7 +379,7 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
     record names (ADR 0001 §8).
     """
     wf = registry.workflow(workflow_id)
-    content = {role: json.loads(text) for role, text in input_contents(store, inputs).items()}
+    content = {role: parse_json(text) for role, text in input_contents(store, inputs).items()}
     if wf.checks is not None:  # a real check: the outcomes the ledger settled (ADR 0007 §11.5.2 item 4)
         settled = registry.settled_checks(wf)
         hyp_check, der_check = settled["hypothesis"], settled["derivation"]
@@ -588,7 +588,7 @@ class Workflow:
             return
         outcomes = {}
         for role in cr["attest_roles"]:
-            answer = json.loads(cr["answers"][role]["text"]).get("answer")
+            answer = parse_json(cr["answers"][role]["text"]).get("answer")
             outcomes[role] = check_result_dict(check(task, answer, allow_code_execution=self.allow_code_execution))
         for checker_id, key in self.checkers:
             if self.registry.workflow(wid).checks["outcomes_settled_at"] is not None:
@@ -659,7 +659,7 @@ class Workflow:
                                        allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
                                                        self.checker_environment, input_contents(contents, inputs)))
-        content = {role: json.loads(contents.get(art.content_hash)) for role, (art, _) in arts.items()}
+        content = {role: parse_json(contents.get(art.content_hash).decode("utf-8")) for role, (art, _) in arts.items()}
         return WorkflowResult(
             workflow_id=wid, task_id=task.task_id, record=record,
             checkpoint_ids=[cp for _, cp in arts.values()],
