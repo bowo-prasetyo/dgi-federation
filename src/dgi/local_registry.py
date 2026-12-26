@@ -118,8 +118,8 @@ class LocalRegistry:
     def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
         return self.machine.prepare_withdrawal(request)
 
-    def prepare_corroboration(self, workflow_id: str, contents: dict[str, str]) -> dict[str, Any]:
-        return self.machine.prepare_corroboration(workflow_id, contents)
+    def prepare_corroboration(self, workflow_id: str, signature: str) -> dict[str, Any]:
+        return self.machine.prepare_corroboration(workflow_id, signature)
 
     # -- operations -------------------------------------------------------------------
     def submit(self, operation: str, payload: Any) -> Result:

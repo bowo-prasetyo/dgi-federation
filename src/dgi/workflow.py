@@ -60,6 +60,7 @@ from .registry import (
     LocalRegistry,
     RegistryError,
     all_workflows,
+    build_agreement_claim,
     build_attestation,
     build_missed_deadline,
     build_publish_answer,
@@ -647,8 +648,10 @@ class Workflow:
         wf = self.registry.workflow(wid)
         if record["status"] == "agreed" and acceptance.needs_third(acceptance.policy_of(wf.requirements)):
             # ADR 0005: the policy accepts agreement only if a third independent solver confirms it.
-            # It is drawn now, from the ledger, and solves the task without seeing either answer.
-            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, input_contents(contents, inputs)))
+            # It is drawn now, from the ledger, on the requester's word that the answers agree. The synthesis
+            # proves it, and shows the answers, only once the third solver has given its own (§6).
+            claim = build_agreement_claim(self.registry.network_id, workflow_id=wid, requester_key=self.requester.key)
+            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, claim["signature"]))
             third = self._contribute(wid, selection.CORROBORATION, "solve",
                                      {"task_id": task.task_id, "sequence": 4, "artifact_type": "corroboration"})
             if third is not None:

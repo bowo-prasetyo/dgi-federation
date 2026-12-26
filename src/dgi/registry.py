@@ -68,6 +68,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     _result,
     beacon_value,
     build_activation,
+    build_agreement_claim,
     build_attestation,
     build_checker_registration,
     build_missed_deadline,
@@ -376,6 +377,10 @@ class StateMachine(ValidatorRules, NodeRules, GatewayRules, BeaconRules, RoleRul
         self._block_ids = set()
         self.validator_updates = []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
+        if str(block.height) in self.state.schedule:
+            # What is due now changes the state before any operation, so a validation kept by check() was
+            # made against another state. A validator that kept one would differ from one that did not.
+            self._checked.clear()
         self._run_schedule(block.height)
 
     def end_block(self) -> None:

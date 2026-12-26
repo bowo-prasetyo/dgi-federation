@@ -52,6 +52,20 @@ class CommitRevealRules:
                                 f"{REVEAL_GATE_PERMILLE / 10:g}%: no new workflow with a real check until the share "
                                 "falls (ADR 0007 §11.4 item 3)")
 
+    def _check_claims(self, body: dict[str, Any]) -> None:
+        """A workflow whose policy may ask for a third solver (ADR 0005 §6.2 items 7 and 8): its
+        requester, who will claim that the answers agree, is tied to a registered operator, and that
+        operator is not over the gate for claims that were false or never proved."""
+        operator = self.state.requester_operators.get(body["requester_id"])
+        if operator is None:
+            raise RegistryError(f"requester {body['requester_id']} is not registered by an operator: only such a "
+                                "requester may ask for a third solver (ADR 0005 §6.2 item 8)")
+        rec = self.state.claim_records.get(operator, {"made": 0, "bad": 0})
+        if rec["made"] >= REVEAL_GATE_MIN and rec["bad"] * 1000 > REVEAL_GATE_PERMILLE * rec["made"]:
+            raise RegistryError(f"{rec['bad']} of {rec['made']} claims of agreement by operator {operator}'s requesters "
+                                f"were false or not proved, above {REVEAL_GATE_PERMILLE / 10:g}%: no new workflow "
+                                "that may ask for a third solver until the share falls (ADR 0005 §6.2 item 7)")
+
     def _validate_requester(self, payload: dict[str, Any]):
         body = payload.get("body") if isinstance(payload, dict) else None
         if not isinstance(body, dict) or set(payload) != {"body", "operator_signature", "requester_signature"} \

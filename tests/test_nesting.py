@@ -195,8 +195,6 @@ def test_deeply_nested_contents_are_refused(cfg, tasks, monkeypatch):  # noqa: F
     machine = run.reg.machine
     with pytest.raises(RegistryError, match="derivation content is not JSON"):
         machine._check_substance(run.wf, {"inputs": inputs, "contents": contents, "record": {}})
-    with pytest.raises(RegistryError, match="derivation content is not JSON"):
-        machine._check_agreed(run.wf, contents)
 
 
 def test_the_rules_parse_no_text_uncounted():

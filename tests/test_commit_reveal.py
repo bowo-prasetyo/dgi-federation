@@ -18,6 +18,8 @@ from dgi.config import build_federation, load_config
 from dgi.keys import KeyPair
 from dgi.registry import (
     CODE_REJECTED,
+    BlockContext,
+    Context,
     RegistryError,
     build_missed_reveal,
     build_publish_answer,
@@ -290,6 +292,31 @@ def test_an_operator_over_the_missed_reveal_gate_may_not_register_checked_work(c
     run.reg.register_workflow(run.registration())
     records_[operator] = {"due": 19, "missed": 19}  # below 20 workflows past their deadline: no gate
     run.reg.register_workflow(run.registration("wf-cr-2.r1000"))
+
+
+@pytest.mark.parametrize("checked_before", [True, False])
+def test_the_gate_reads_what_the_block_counted_first(cfg, tasks, checked_before):
+    """The start of a block counts the reveal deadlines that pass in it, which can close the gate. A
+    validator that validated a registration before that block kept the result and applied it, and one
+    that had not refused it: two states for one block (ADR 0005 §7)."""
+    run = Run(cfg, tasks)
+    run.contribute_all()
+    run.publish("hypothesis")
+    run.publish("derivation")
+    deadline = run.cr["reveal_deadline"]
+    run.reveal()
+    run.until(deadline)
+    machine = run.reg.machine
+    assert machine.state.height == deadline - 1 and str(deadline) in machine.state.schedule
+    operator = run.reg.state.requester_operators[run.fed.requester.requester_id]
+    machine.state.reveal_records[operator] = {"due": 19, "missed": 3}  # one more due, and the gate closes
+    payload = run.registration("wf-cr-2.r1000")
+    if checked_before:
+        assert machine.check("registerWorkflow", payload).applied
+    block = BlockContext(deadline, machine.network_id, "sha256:" + "0" * 64, 0)
+    machine.begin_block(block)
+    result = machine.apply("registerWorkflow", payload, Context(block, 0))
+    assert not result.applied and "missed 3 of 20 reveals" in result.log
 
 
 # -- §11.7 item 7: answer publication ---------------------------------------------------------

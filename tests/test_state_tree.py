@@ -70,6 +70,7 @@ def populated() -> RegistryState:
     s.open_grants["g-1"] = "wf-1"
     s.requester_operators["req-1"] = "op-1"
     s.reveal_records["op-1"] = {"due": 1, "missed": 0}
+    s.claim_records["op-1"] = {"made": 1, "bad": 0}  # ADR 0005 §6
     s.unclosed["wf-1"] = None
     s.answer_pending["wf-1"] = None
     s.schedule["12"] = [["answers", "wf-1"]]

@@ -23,9 +23,10 @@ from dgi import selection
 from dgi.canonical import hash_value
 from dgi.cometbft.orderer import NetworkOrderer, stop_network
 from dgi.config import build_federation, load_config
+from dgi.keys import KeyPair
 from dgi.orderer import encode_operation
 from dgi.providers import ModelProvider
-from dgi.registry import CODE_REJECTED
+from dgi.registry import CODE_REJECTED, build_agreement_claim
 from dgi.tasks import load_tasks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -170,6 +171,42 @@ def test_a_forged_synthesis_in_a_proposal_is_rejected_in_the_block(network):
     assert not fed.registry.workflow(honest["workflow_id"]).syntheses  # nothing recorded
     real(honest)  # the honest record is then accepted
     assert fed.registry.workflow(honest["workflow_id"]).syntheses
+    fed.registry.verify_log()
+    orderer.follow()
+    orderer.check_agreement()
+
+
+def test_a_third_solver_is_drawn_and_answers_on_four_validators(network):
+    """ADR 0005 §6.6 check 10: the draw on the requester's claim, the third solver's answer and the
+    synthesis that proves the claim give one state on all four, and what one validator gives. A copy
+    of the claim signed by another key is refused in a block a Byzantine proposer made."""
+    cfg = load_config(ROOT / "configs" / "pool-mock.toml")
+    cfg = replace(cfg, selection=replace(cfg.selection, acceptance="high_stakes"))
+    tasks = load_tasks(ROOT / "benchmarks" / "nocheck-confirm.jsonl")[:2]
+    providers = {c.spec.node_id: Fixed(c.spec.model.model_id, {t.task_id: t.reference["accepted_answers"][0]
+                                                              for t in tasks}) for c in cfg.nodes}
+    expected = _records(build_federation(cfg, tasks, providers=providers), tasks)
+    network()
+    fed = build_federation(cfg, tasks, providers=providers)
+    orderer, net = _orderer(fed), _orderer(fed).net
+    real, forged = fed.registry.assign_corroboration, []
+
+    def forge_first(payload):
+        if not forged:
+            claim = build_agreement_claim(fed.registry.network_id, workflow_id=payload["workflow_id"],
+                                          requester_key=KeyPair.generate())
+            tx = encode_operation(fed.registry.network_id, "assignCorroboration", claim)
+            assert orderer.submit(tx).code == CODE_REJECTED  # no honest validator admits it
+            net.insert(3, [tx])
+            while not forged:
+                forged.extend(results[block.txs.index(tx)] for block, results in orderer.follow() if tx in block.txs)
+            net.insert(3, [])
+        return real(payload)
+    fed.registry.assign_corroboration = forge_first
+    assert _records(fed, tasks) == expected
+    assert forged[0].code == CODE_REJECTED and "invalid signature" in forged[0].log
+    assert all(r["corroboration"]["agrees"] and r["accepted_answer"] for r in expected)
+    assert list(fed.registry.state.claim_records.values()) == [{"made": 2, "bad": 0}]
     fed.registry.verify_log()
     orderer.follow()
     orderer.check_agreement()

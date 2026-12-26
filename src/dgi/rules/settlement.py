@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .. import acceptance, records
+from .. import acceptance, records, selection
 from ..beacon import DRAW, POINTS
 from ..canonical import hash_value, parse_json
 from ..operations import _result, check_result_dict
@@ -49,6 +49,13 @@ class SettlementRules:
                     self._close_calibration(wid)
                     self.touched["calibration_sets"].add(wid)
                 continue
+            if kind == "claim":  # a claim of agreement not proved in time (ADR 0005 §6.2 item 5)
+                wf = self.state.workflows.get(wid)
+                if wf is not None and wf.claim["outcome"] is None and wf.claim["deadline"] == height:
+                    self._settle_claim(wf, "unproved")
+                    self._ending.setdefault(wid, False)  # it ends with no status
+                    self.touched["workflows"].add(wid)
+                continue
             if kind == "reveal":  # counted for the operator it names, read when scheduled (Amendment 16)
                 rec = self.state.reveal_records.setdefault(extra[0], {"due": 0, "missed": 0})
                 rec["due"] += 1
@@ -76,6 +83,29 @@ class SettlementRules:
                                            reason=records.WITHHELD_ANSWER)
             self._settle_answers(wf, height)
             self.touched["workflows"].add(wid)
+
+    def _claim_due(self, wf: WorkflowState) -> None:
+        """Set the claim's deadline, whenever the third solver's role opens, moves on or ends: the proof
+        window after the role's end, or after the last height at which its holder may answer. So a role
+        nobody closes does not leave the claim open for ever (ADR 0005 §6.2 item 5)."""
+        if wf.claim is None or wf.claim["outcome"] is not None:
+            return
+        holder = wf.holder(selection.CORROBORATION)
+        ends = self.role_deadline(wf, selection.CORROBORATION, holder["node_id"]) if holder else None
+        wf.claim["deadline"] = (self._exec_height() if ends is None else ends) + self._window(wf, "synthesis_deadline")
+        self._schedule(wf.claim["deadline"], "claim", wf.workflow_id)
+
+    def _settle_claim(self, wf: WorkflowState, outcome: str) -> None:
+        """The claim is ``proved``, ``false`` or ``unproved``. Only a proved one lets the silence of the
+        third solver's holders count against them; another counts against the requester's operator
+        (ADR 0005 §6.2 items 4 to 7)."""
+        claim = wf.claim
+        claim["outcome"] = outcome
+        if outcome == "proved":
+            for node_id, reason in claim["held"]:
+                records.apply_liveness(self.state.records, node_id=node_id, reason=reason)
+        else:
+            self.state.claim_records[claim["operator_id"]]["bad"] += 1
 
     def _requester_operator(self, wf: WorkflowState) -> str:
         return self.state.requester_operators[wf.body["requester_id"]]

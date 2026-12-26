@@ -1,6 +1,6 @@
 # ADR 0005: A third independent solver for agreed answers
 
-- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is accepted as a design (2026-12-26); nothing of it is built yet.
+- **Status:** **Accepted** (2026-12-16), by the owner, after its test and after ADR 0006 and its §7 closed the registry's trust in the third solver's recorded agreement. Built. Its test on workflow replays (§5) **met all three conditions**: on the hard factual set, `high_stakes` accepted answers that were wrong 6.9% of the time against 14.9% under the default, and kept 57.5% of the right ones ([third-solver.md](../results/third-solver.md)). `high_stakes` keeps `agreed: third_agrees`. Amendment 1 (§6), blindness on the ledger, is accepted as a design (2026-12-26). Its build (§7) is accepted (2026-12-26).
 - **Depends on:** [ADR 0006](0006-synthesis-substance.md): before it, the registry took the third solver's recorded agreement on trust (found by the owner).
 - **Date:** 2026-12-16
 - **Spec sections:** §4.3 (roles and independence), §4.5 (verification), §4.7 (statuses)
@@ -131,3 +131,75 @@ Decided 2026-12-26: all three as recommended.
 1. **A or B?** Recommended: **A**, the requester claims and proves later. B, always draw, is simpler and trusts nobody, for a quarter more model calls on hard questions.
 2. **Blind every signed content, or only under `third_agrees`?** Recommended: **every one**. It costs about 75 bytes, and it closes the same weakness for the derivation.
 3. **The gate's numbers.** Recommended: **those of the missed-reveal gate**, 10% of at least 20.
+
+## 7. The build of Amendment 1
+
+- **Status:** **Accepted** (2026-12-26), by the owner, as written. Proposed 2026-12-26. It builds §6.2 as accepted, with the two refinements of §7.2, and fixes one older fault (§7.3).
+
+### 7.1 What was built
+
+| §6.2 item | Where |
+|---|---|
+| 1. `blind` | `FederationNode.produce`, for every role. The reviewer's prompt gets the hypothesis without it |
+| 2. The signed claim | `build_agreement_claim`; `RoleRules._validate_corroboration` |
+| 3. No synthesis while the role is open | `RoleRules._validate_synthesis` |
+| 4 to 6. Proof, deadline, held liveness events | `WorkflowState.claim`; `SettlementRules._claim_due`, `_settle_claim`, and the schedule entry `claim` |
+| 7, 8. The operator's count and gate | `RegistryState.claim_records`; `CommitRevealRules._check_claims` |
+
+The deadline is set when the third solver is drawn, from the last height at which it may answer, and again each time the role moves on or ends. So a role that nobody closes does not leave the claim open for ever.
+
+### 7.2 Two refinements
+
+1. **The draw is refused when the registry can already see that the answers cannot be `agreed`:** the two solvers are not established as independent, or the assignment was weakened. The claim is then only about what is hidden.
+2. **The claim is true when the contents make it true:** the two answers are equivalent and the effective verdict is not `reject`. §6.2 item 4 says the status without the third solver is `agreed`. The two differ in one case. The status reads the nodes' current records, so a solver's operator could update its node's lineage after the draw and make an honest requester's claim false. The answer is still not accepted in that case; the requester is just not charged.
+
+### 7.3 An older fault: kept validations
+
+`CheckTx` keeps a validation so that the block can reuse it. What is scheduled for a height is applied at the start of its block, after that validation. So a validator that had kept a validation could apply an operation that another validator refused, and their states would differ. **This was already on `main`:** the missed-reveal gate (ADR 0007 §11.4 item 3) can close at the start of a block that holds a registration, and the state machine then applied the registration if it had checked it before, and refused it if it had not. This build adds a second gate of the same kind.
+
+A block with anything scheduled now drops the kept validations. All validators must run the fix.
+
+### 7.4 The checks of §6.6
+
+Tests are in `tests/test_third_solver_blind.py` unless another file is named.
+
+| Check | Test | Result |
+|---|---|---|
+| 1. Nothing on the ledger before the third answer | `::test_no_content_is_on_the_ledger_before_the_third_solver_answers` | pass. Before: 10 of 10 draws published both answers |
+| 2. Guessing fails | `::test_guessing_recovers_nothing_without_the_blind` | pass: none recovered; all recovered when the attacker is given the blind. Before: 10 of 12 reviews |
+| 3. Only the requester | `::test_only_the_requester_can_ask_and_once` | pass |
+| 4. No node is charged | `::test_a_false_claim_charges_the_requester_and_no_node`, `::test_a_claim_never_proved_charges_the_requester_and_no_node`, `::test_a_proved_claim_charges_each_silent_node_once` | pass |
+| 5. No early synthesis | `::test_a_synthesis_waits_for_the_third_solver_in_the_same_block_too` | pass |
+| 6. The deadline | `::test_the_deadline_ends_the_workflow_with_no_operation` | pass |
+| 7. The gate | `::test_the_gate_closes_above_a_tenth_and_opens_again`, `::test_such_a_policy_needs_a_requester_an_operator_registered` | pass |
+| 8. Nothing gained | `::test_no_false_claim_makes_an_answer_accepted` | pass |
+| 9. Honest results, mock | two experiments: `high_stakes` on `nocheck-confirm`, `default` on `math-120`, two seeds each | reports identical to `main`'s |
+| 9. Honest results, recorded | *Replay a recording* #64 (this build) and #65 (`main`), nocheck-targeted, F, 20 seeds, `high_stakes` | identical to `main`'s; **not the numbers of third-solver.md**, see below |
+| 10. Four validators | `tests/test_cometbft_workflow.py::test_a_third_solver_is_drawn_and_answers_on_four_validators`; the malformed pass (ADR 0007 §37) | pass |
+| §7.2 | `::test_a_draw_where_the_solvers_are_not_independent_is_refused`, `::test_a_true_claim_stays_true_when_a_solver_changes_its_lineage` | pass |
+| §7.3 | `::test_a_validation_kept_before_a_scheduled_change_is_not_used_after_it`, `tests/test_commit_reveal.py::test_the_gate_reads_what_the_block_counted_first` | pass; each fails without the fix |
+
+Fifteen single changes to the new code, each undoing one rule, each made a test fail.
+
+**Check 9 is not met as it was written.** It asked for the numbers of [third-solver.md](../results/third-solver.md), and the replay gives others. `main` gives exactly the same others, so this build did not move them: code merged between 2026-12-16 and this build did. The likely cause is the workflow ids, which are an input to every draw and have carried their expiry since ADR 0007 Amendment 14; this was not tested. The three conditions of §5 still hold on the new draws:
+
+| Per seed | third-solver.md (2026-12-16) | `main` and this build |
+|---|---|---|
+| Agreed answers sent to a third solver | 35.65 | 36.15 |
+| Default, same records: right / wrong | 30.35 / 5.3 (14.9% wrong) | 31 / 5.15 (14.2% wrong) |
+| `high_stakes`: right / wrong | 17.46 / 1.3 (6.9% wrong) | 16.15 / 1.2 (6.9% wrong) |
+| Right answers kept | 57.5% | 52.1% |
+| Model calls | 635.65 | 636.15 |
+
+Both conditions with a threshold are now met narrowly: 6.9% against at most 7.1%, and 52.1% against at least 50%.
+
+### 7.5 What it does not close
+
+Besides §6.4:
+
+1. **A third solver can sign an answer and never hand it over.** The requester can still prove its claim: a synthesis may leave out the third solver's content, and the answer is then not accepted. The reference workflow does not do this by itself; it stops with an error, as it does when any role's content is missing.
+2. **For the same reason a requester can leave out a third answer it does not like.** The answer is not accepted either way, but the record then shows no third answer. The checkpoint on the ledger shows that one was given.
+
+### 7.6 The suite
+
+1563 tests passed and 1 was skipped without a CometBFT binary; one more compared an exact content, was corrected for `blind`, and passes. 105 passed, none skipped, in the CometBFT test files. The round attack's own test needs a patched binary and runs in CI. `ruff` finds nothing new.
