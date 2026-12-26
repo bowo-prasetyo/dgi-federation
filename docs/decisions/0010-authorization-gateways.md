@@ -1,6 +1,6 @@
 # ADR 0010: Authorization gateways, and what continues when the chain does not
 
-- **Status:** **Proposed** (2026-12-25), with the build of its part 1 (§9). The owner's decisions are set out in §8.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-25, with the build of its part 1. The **build record** (§9) is proposed.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, its committed heights (§6), the block interval in the genesis (Amendment 6, §18), and the node lifecycle (Amendment 19, §36), which left enforcement and revocation at gateways to Phase 3 (§36.4, §36.7 item 3).
 - **Date:** 2026-12-25
 - **Spec sections:** §3.2 (the authorization and reconciliation boundary), §8.9 (revocation), §8.11 (usage limits), §8.12 (consistency classes), §10 (gateways), §11.1 (safety does not wait for finality), and Phase 3 of the roadmap
@@ -113,6 +113,8 @@ Phase 2 put authorization on a ledger: who is a node, which key it holds, which 
 7. **Size.** A log grows with use, is read whole on start, and is never rotated.
 
 ## 8. The owner's decisions
+
+All four were decided as recommended (2026-12-26).
 
 1. **What may restrict a node before finality.** Recommended: **only the ledger's own signed operations, under the ledger's own approval rule** (§3 item 7). The alternative is a named security authority (§6).
 2. **The classes.** Recommended: **as in §3 item 2**: reading another node's work is strict, compute and storage are bounded, messages are best effort.
