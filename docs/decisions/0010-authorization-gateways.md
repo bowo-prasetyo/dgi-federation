@@ -226,7 +226,7 @@ Eight faults were put in one at a time, the first being the one found. Seven mad
 
 ### 10.6 Fixes to the build
 
-Found by the owner's review on 2026-12-26 and in checking it. They correct the build and change no rule. **Proposed.**
+Found by the owner's review on 2026-12-26 and in checking it. They correct the build and change no rule. **Accepted** (2026-12-26), by the owner, as built.
 
 1. **A retired workflow stopped reconciliation.** To see whether a revocation had taken effect, reconciliation looked its workflow up in the state, and raised an error if the workflow had retired (ADR 0007 Amendment 14) with the proposal still open. There was then no report for any gateway. With the genesis defaults this could only happen if the workflow ended in the block that recorded the proposal, because `workflow_retention` and `validator_proposal_window` are both 10,000. A network with a shorter retention could meet it easily. The answer for a retired workflow is that the revocation did not take effect then: it can only do so on an active grant of a workflow still in the state, and reconciliation looks at every height.
 2. **A gateway could stop the judgement of the others.** Fields of a log were read without checking their form. A signed event with a field missing raised an error, and again there was no report. Each event's form is now checked before anything of it is read. One that fails is listed in `malformed_events`, which is new, and the rest is judged. `dgi gateway-reconcile` exits with 1 if there is any. An allowed use with a malformed request, which used to end the computation, is listed there too.
