@@ -17,10 +17,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from .. import schemas
 from ..canonical import content_hash, hash_value
-from ..keys import KeyPair, verify
-from ..nodes import BY_VALIDATORS
-from ..rules import RegistryError, operation_id
-from ..validators import power_at, proposal_id
+from ..keys import KeyPair
+from ..rules import operation_id
 from .authority import (
     MAY_BE_STALE,
     build_request,
@@ -29,6 +27,7 @@ from .authority import (
     unauthorized,
 )
 from .log import EventLog
+from .notices import NOTICES, NoticeRefused, check_notice, notice_ended
 from .policy import (
     ACTIONS,
     CALL_MODEL,
@@ -47,7 +46,6 @@ if TYPE_CHECKING:  # pragma: no cover
 T = TypeVar("T")
 
 ALLOWED, REFUSED, PENDING = "allowed", "refused", "pending"
-NOTICES = ("suspendNode", "exitNode", "rotateKey", "revokeCapability")
 # How far the clock may step back without the gateway taking it for a rollback.
 CLOCK_TOLERANCE_MS = 1_000
 # How long a node goes on asking while the answer is ``pending``, and the pauses between (seconds): short
@@ -66,10 +64,6 @@ class GatewayRefused(Exception):
     def __init__(self, outcome: str, reason: str, receipt: dict[str, Any] | None = None) -> None:
         super().__init__(f"{outcome}: {reason}")
         self.outcome, self.reason, self.receipt = outcome, reason, receipt
-
-
-class NoticeRefused(ValueError):
-    """The notice restricts nothing: it is not one the ledger would apply now."""
 
 
 @dataclass(frozen=True)
@@ -348,7 +342,8 @@ class Gateway:
     # -- notices: revocation before finality (§3 item 7) ---------------------------------------------------
     def accept_notice(self, operation: str, payload: Any, approvals: Iterable[Any] = ()) -> str:
         """Enforce a signed restriction now, whether or not the chain can record it yet. Returns its id;
-        raises :class:`NoticeRefused` if the ledger would not apply it."""
+        raises :class:`NoticeRefused` if the ledger, as far as this gateway has seen it, would not apply it.
+        On every height it sees after, the gateway asks again whether the ledger still would (ADR 0010 §10)."""
         if operation not in NOTICES:
             raise NoticeRefused(f"{operation} does not restrict: a notice is one of {', '.join(NOTICES)}")
         if not isinstance(payload, dict) or not isinstance(payload.get("body"), dict):
@@ -369,63 +364,13 @@ class Gateway:
                 view = self._view(machine, height, app_hash, now, back)
                 if view.problem == "view_disputed":
                     raise NoticeRefused(view.problem)
-                return view, self._check_notice(machine, height, operation, payload, approvals)
+                return view, check_notice(machine, height, operation, payload, approvals,
+                                          self.policy.notice_ttl)
 
             view, checked = self.source.read(check)
             self._record("notice", {"notice": {"id": nid, "operation": operation, "payload": payload,
                                                "approvals": approvals, **checked}}, view, now)
             return nid
-
-    def _check_notice(self, machine: StateMachine, height: int, operation: str, payload: dict[str, Any],
-                      approvals: list[Any]) -> dict[str, Any]:
-        """The notice's target and when it ends, if the ledger would apply it to its state now."""
-        body = payload["body"]
-        collective = operation == "revokeCapability" or body.get("authority") == BY_VALIDATORS
-        open_proposal = None
-        if collective:
-            open_proposal = machine.state.validator_proposals.get(proposal_id(operation, body))
-        if open_proposal is not None:  # its body was checked when the ledger recorded it
-            key = machine.state.operators.get(body["operator_id"])
-            if set(payload) != {"body", "operator_signature"} or key is None or \
-                    not verify(key, machine.network_id, operation, body, payload["operator_signature"]):
-                raise NoticeRefused("the proposal is not signed by its proposer")
-        else:
-            result = machine.check(operation, payload, keep=False)
-            if not result.applied:
-                raise NoticeRefused(result.log)
-        if collective:
-            held = set() if open_proposal is None else set(open_proposal["approvals"])
-            self._check_approvals(machine, height, proposal_id(operation, body), held, approvals)
-        elif approvals:
-            raise NoticeRefused("an operator's own operation takes no approvals")
-        if operation == "revokeCapability":
-            return {"target": ["grant", body["grant_id"]], "authority": "validators", "version": None,
-                    "ends_at": body["valid_until"]}
-        rec = machine.state.nodes[body["node_id"]]
-        if collective:
-            return {"target": ["node", rec.node_id], "authority": "validators", "version": body["version"],
-                    "ends_at": min(body["valid_until"], body["until"])}
-        return {"target": ["node", rec.node_id], "authority": "operator", "version": body["version"],
-                "ends_at": height + self.policy.notice_ttl}
-
-    @staticmethod
-    def _check_approvals(machine: StateMachine, height: int, pid: str, held: set[str], approvals: list[Any]) -> None:
-        """More than two thirds of the active power, as the ledger counts it (ADR 0007 §34.3 item 4)."""
-        active = {k: power_at(r, height + 1) for k, r in machine.state.validators.items() if r["status"] == "active"}
-        keys = set(held)
-        for a in approvals:
-            body = a.get("body") if isinstance(a, dict) and set(a) == {"body", "signature"} else None
-            if not isinstance(body, dict) or set(body) != {"network_id", "proposal_id", "validator_key"} \
-                    or body["network_id"] != machine.network_id or body["proposal_id"] != pid:
-                raise NoticeRefused("an approval is not one of this proposal")
-            key = body["validator_key"]
-            if not isinstance(key, str) or active.get(key, 0) <= 0 or \
-                    not verify(key, machine.network_id, "approveValidatorChange", body, a["signature"]):
-                raise NoticeRefused("an approval is not signed by an active validator")
-            keys.add(key)
-        power, total = sum(active.get(k, 0) for k in keys), sum(active.values())
-        if 3 * power <= 2 * total:
-            raise NoticeRefused(f"validators with {power} of {total} power approve: more than two thirds must")
 
     def _settle_notices(self, now: int) -> None:
         """Drop each notice the ledger now answers for, or that has ended (§3 item 7)."""
@@ -437,7 +382,7 @@ class Gateway:
             if view.problem is not None:  # behind, or another chain: it answers for nothing
                 return view, []
             return view, [(nid, how) for nid, n in self.notices.items()
-                          if (how := _notice_ended(machine, height, n)) is not None]
+                          if (how := notice_ended(machine, height, n)) is not None]
 
         view, ended = self.source.read(settled)
         for nid, how in ended:
@@ -460,24 +405,6 @@ class Gateway:
                 except SourceUnavailable:
                     return admitted
         return admitted
-
-
-def _notice_ended(machine: StateMachine, height: int, notice: dict[str, Any]) -> str | None:
-    """``answered``: the ledger has moved past what the notice names, so it holds the notice's effect or
-    another at its version. ``lapsed``: the ledger can no longer apply it, or has not in time."""
-    kind, target = notice["target"]
-    if kind == "grant":
-        workflow = machine.state.workflows.get(notice["payload"]["body"]["workflow_id"])
-        if workflow is None or workflow.grant_status.get(target) != "active" or target in workflow.authority_revoked:
-            return "answered"
-    else:
-        rec = machine.state.nodes.get(target)
-        if rec is None:
-            raise RegistryError(f"the ledger no longer knows node {target}")
-        version = rec.operator_version if notice["authority"] == "operator" else rec.validators_version
-        if version > notice["version"] or rec.status == "Exited":
-            return "answered"
-    return "lapsed" if height >= notice["ends_at"] else None
 
 
 class NodeAccess:

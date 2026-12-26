@@ -53,7 +53,7 @@ from dgi.nodes import (
 from dgi.orderer import Application, Block, BlockStore
 from dgi.registry import build_withdrawal_request
 from dgi.tasks import load_tasks
-from dgi.validators import build_approval, proposal_id
+from dgi.validators import build_approval, build_exit, proposal_id
 
 ROOT = Path(__file__).resolve().parent.parent
 REASON = "sha256:" + "ab" * 32
@@ -944,3 +944,137 @@ def test_a_node_asks_again_while_the_answer_is_pending_and_gives_up_in_the_end(w
     with pytest.raises(GatewayRefused, match="pending: view_age_unknown"):
         access(pauses.append, patience=10.0).call_model(w.task_hash(), lambda: ran.append(2))
     assert ran == [1] and sum(pauses) == pytest.approx(10.0) and max(pauses) == 2.0
+
+
+# -- Amendment 1 (ADR 0010 §10): a notice's authority is asked again on every height ----------------------------
+
+def _exit_validator(w: World, i: int) -> None:
+    rec = w.registry.machine.state.validators[VKEYS[i].public]
+    w.registry._append("exitValidator", build_exit(w.net, operator_id=f"val-op-{i}", operator_key=OKEYS[i],
+                                                   validator_key=VKEYS[i].public, last_change=rec["last_change"]))
+
+
+def _row(report: dict) -> tuple:
+    (row,) = report["notices"]
+    return row["outcome"], row["reason"], row["settled"], row["applied_at"]
+
+
+@pytest.mark.parametrize("operation", ["suspendNode", "revokeCapability"])
+@pytest.mark.parametrize("left", [2, 0], ids=["an approver", "the proposer"])
+def test_a_notice_whose_validators_have_left_the_set_ends_once_the_gateway_sees_it(world, operation, left):
+    """Taken in an outage on the set the gateway last saw. The chain had moved on: caught up, it lets go."""
+    w = world
+    node, grant = w.role("hypothesis")
+    if operation == "suspendNode":
+        payload = w.by_validators(node, until=60, valid=50)
+    else:
+        payload = build_revoke(w.net, operator_id="val-op-0", operator_key=OKEYS[0], workflow_id=w.wid,
+                               grant_id=grant, reason_hash=REASON, valid_until=w.registry.height + 50)
+    # With the proposer gone, the three others still approve with all the power: only its own absence counts.
+    approvals = w.approvals(operation, payload, *((0, 1, 2) if left else (0, 1, 2, 3)))
+    w.cut()
+    _exit_validator(w, left)
+    w.registry.advance(4)
+    w.now += 5 * INTERVAL
+    w.gw.accept_notice(operation, payload, approvals)
+    assert w.ask() == (REFUSED, "restricted_by_notice")  # it cannot know better yet
+    w.cut(False)
+    w.blocks()
+    assert w.gw.notices == {} and w.gw.log.lines[-1]["event"]["body"]["outcome"] == "unauthorized"
+    assert w.ask() == (ALLOWED, "authorized")
+    with pytest.raises(NoticeRefused):
+        w.gw.accept_notice(operation, payload, approvals)
+    w.blocks(8)
+    assert _row(w.report()) == ("overtaken", "unauthorized", "unauthorized", None)
+
+
+def test_a_notice_needs_its_proposer_only_until_the_ledger_has_the_proposal(world):
+    """All four approve. The proposer leaves: the other three are enough, if the proposal is recorded."""
+    w = world
+    node, _ = w.role("hypothesis")
+    payload = w.by_validators(node, until=60, valid=50)
+    approvals = w.approvals("suspendNode", payload, 0, 1, 2, 3)
+    w.gw.accept_notice("suspendNode", payload, approvals)
+    w.registry._append("suspendNode", payload)
+    _exit_validator(w, 0)
+    w.blocks(3)
+    assert w.ask() == (REFUSED, "restricted_by_notice")
+    for _ in range(3):
+        w.gw.relay()
+        w.blocks()
+    assert w.registry.machine.node_status(node) == "Suspended" and w.gw.notices == {}
+    outcome, _, settled, applied = _row(w.report())
+    assert (outcome, settled) == ("reaffirmed", "answered") and applied > w.report()["notices"][0]["recorded_at"]
+
+
+def test_another_open_proposal_for_the_node_does_not_end_a_notice(world):
+    """The ledger refuses a second proposal for a subject while one is open. That passes, so the notice stays."""
+    w = world
+    node, _ = w.role("hypothesis")
+    payload = w.by_validators(node, until=60, valid=50)
+    w.gw.accept_notice("suspendNode", payload, w.approvals("suspendNode", payload, 0, 1, 2))
+    other = build_suspend(w.net, node_id=node, operator_id="val-op-1", operator_key=OKEYS[1], reason_hash=REASON,
+                          version=0, authority=BY_VALIDATORS, until=w.registry.height + 20,
+                          valid_until=w.registry.height + 5)
+    w.registry._append("suspendNode", other)
+    w.blocks(3)
+    assert not w.registry.machine.check("suspendNode", payload).applied
+    assert w.ask() == (REFUSED, "restricted_by_notice")
+
+
+def test_an_old_suspension_replayed_in_an_outage_ends_when_the_gateway_catches_up(world):
+    """A suspension the operator has lifted since is on the ledger for anyone to replay."""
+    w = world
+    node, _ = w.role("hypothesis")
+    payload = w.suspend(node)
+    op, okey = w.okey(node)
+    w.cut()
+    w.registry._append("suspendNode", payload)
+    w.registry._append("reinstateNode", build_reinstate(w.net, node_id=node, operator_id=op, operator_key=okey,
+                                                        reason_hash=REASON, version=1))
+    w.now += 3 * INTERVAL
+    w.gw.accept_notice("suspendNode", payload)
+    assert w.ask() == (REFUSED, "restricted_by_notice")
+    w.cut(False)
+    w.blocks()
+    assert w.ask() == (ALLOWED, "authorized") and w.gw.notices == {}
+    w.blocks(6)
+    assert _row(w.report())[:3] == ("overtaken", "lifted", "answered")
+
+
+def test_a_proposal_recorded_but_never_approved_is_not_reported_as_having_taken_effect(world):
+    w = world
+    node, _ = w.role("hypothesis")
+    payload = w.by_validators(node, until=20, valid=6)
+    w.gw.accept_notice("suspendNode", payload, w.approvals("suspendNode", payload, 0, 1, 2))
+    w.registry._append("suspendNode", payload)  # and no approval is relayed
+    w.blocks(10)
+    row = w.report()["notices"][0]
+    assert row["recorded_at"] is not None and row["applied_at"] is None and row["settled"] == "lapsed"
+
+
+def test_a_notice_taken_or_dropped_against_the_ledger_is_a_violation(world):
+    w = world
+    node, _ = w.role("hypothesis")
+    payload = w.by_validators(node)
+    w.gw.accept_notice("suspendNode", payload, w.approvals("suspendNode", payload, 0, 1, 2))
+    w.blocks(3)
+    view = w.gw.view().record()
+    w.blocks(3)
+
+    def too_few(bodies):
+        bodies[1][1]["notice"]["approvals"].pop()
+        return bodies
+
+    def longer(bodies):
+        bodies[1][1]["notice"]["ends_at"] += 1
+        return bodies
+
+    def dropped(how):
+        return lambda bodies: [*bodies, ("notice_settled", {"id": bodies[1][1]["notice"]["id"], "outcome": how,
+                                                            "view": view, "at": w.now})]
+
+    assert _row(w.report())[0] == "reaffirmed"
+    for change, reason in ((too_few, "not_authorized"), (longer, "other_terms"), (dropped("answered"), "settled_wrongly"),
+                           (dropped("lapsed"), "settled_wrongly"), (dropped("unauthorized"), "settled_wrongly")):
+        assert _row(w.report(logs=_forge(w, change)))[:2] == ("violation", reason)

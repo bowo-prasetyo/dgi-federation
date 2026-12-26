@@ -17,6 +17,7 @@ from ..orderer import Application, Block, BlockStore, RecoveryError
 from ..registry import StateMachine
 from .authority import restricted, signed_by_node, unauthorized
 from .log import EVENT_PURPOSE, check_events
+from .notices import ANSWERED, NOTICES, NoticeRefused, check_notice, notice_ended
 from .policy import ACTIONS, STRICT, GatewayPolicy
 
 REAFFIRMED, OVERTAKEN, VIOLATION = "reaffirmed", "overtaken", "violation"
@@ -71,6 +72,39 @@ class _Use:
                 "outcome": self.outcome, "reason": self.reason, "height": self.height}
 
 
+class _Notice:
+    """One notice a gateway enforced, and what is found out about it (ADR 0010 §10.3)."""
+
+    def __init__(self, gateway_id: str, event: dict[str, Any]) -> None:
+        body = event["body"]
+        self.gateway_id, self.seq = gateway_id, event["seq"]
+        self.notice, self.view = body["notice"], body["view"]
+        self.settled: str | None = None
+        self.settled_view: dict[str, Any] | None = None
+        self.outcome: str | None = None
+        self.reason: str | None = None
+        self.height: int | None = None
+        self.recorded_at: int | None = None  # its operation: for the validators', only the proposal
+        self.applied_at: int | None = None  # when it took effect
+
+    def find(self, outcome: str, reason: str, height: int) -> None:
+        if self.outcome is None:
+            self.outcome, self.reason, self.height = outcome, reason, height
+
+    def last(self) -> int | None:
+        """The last height the chain can have reached while the gateway relied on what it held. None: its
+        view had no known age, and the notice was never settled, so nothing bounds it."""
+        ends = [v for v in (self.view["upper"], self.settled_view and self.settled_view["height"]) if v is not None]
+        return min(ends) if ends else None
+
+    def row(self) -> dict[str, Any]:
+        n = self.notice
+        return {"gateway_id": self.gateway_id, "seq": self.seq, "id": n["id"], "operation": n["operation"],
+                "target": n["target"], "outcome": self.outcome, "reason": self.reason, "height": self.height,
+                "recorded_at": self.recorded_at, "applied_at": self.applied_at, "settled": self.settled,
+                "settled_at": self.settled_view and self.settled_view["height"]}
+
+
 def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: GatewayPolicy,
               logs: dict[str, list[dict[str, Any]]], receipts: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     """The report. ``blocks``: the committed blocks from height 1, as a block store holds them. ``logs``:
@@ -78,7 +112,7 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
     if policy.network_id != genesis.chain_id:
         raise ReconcileError(f"the policy is for network {policy.network_id}, not {genesis.chain_id}")
     uses: list[_Use] = []
-    notices: list[dict[str, Any]] = []
+    notices: list[_Notice] = []
     totals = {ALLOWED: 0, "refused": 0, "pending": 0}
     for gid in sorted(logs):
         checked = check_events(logs[gid], policy.network_id, gid, policy.key(gid))
@@ -101,7 +135,7 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
         "outcomes": {o: sum(u.outcome == o for u in uses) for o in OUTCOMES},
         "findings": [u.row() for u in uses if u.outcome != REAFFIRMED],
         "limits_exceeded": exceeded,
-        "notices": notices,
+        "notices": [n.row() for n in notices],
         "missing_logs": sorted({g for g, _ in policy.gateways} - {g for g, lines in logs.items() if lines}),
         "receipts_not_in_a_log": _lost_receipts(policy, logs, receipts),
     }
@@ -110,7 +144,7 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
 
 
 
-def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: list[dict[str, Any]],
+def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: list[_Notice],
               totals: dict[str, int]) -> None:
     active: dict[str, dict[str, Any]] = {}
     for line in lines:
@@ -129,31 +163,34 @@ def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: 
         elif event["kind"] == "notice":
             n = body["notice"]
             active[n["id"]] = n
-            notices.append({"gateway_id": gid, "seq": event["seq"], "id": n["id"], "operation": n["operation"],
-                            "target": n["target"], "settled": None, "recorded_at": None})
+            notices.append(_Notice(gid, event))
         elif event["kind"] == "notice_settled":
             active.pop(body["id"], None)
-            for row in reversed(notices):
-                if row["gateway_id"] == gid and row["id"] == body["id"]:
-                    row["settled"] = body["outcome"]
+            for held in reversed(notices):
+                if held.gateway_id == gid and held.notice["id"] == body["id"]:
+                    held.settled, held.settled_view = body["outcome"], body["view"]
                     break
 
 
 def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: GatewayPolicy, uses: list[_Use],
-           notices: list[dict[str, Any]]) -> None:
+           notices: list[_Notice]) -> None:
     decided: dict[int, list[_Use]] = {}
     for u in uses:
         decided.setdefault(u.view["height"], []).append(u)
-    wanted = {n["id"]: [m for m in notices if m["id"] == n["id"]] for n in notices}
+    wanted: dict[str, list[_Notice]] = {}
+    for n in notices:
+        wanted.setdefault(n.notice["id"], []).append(n)
     seen_requests: dict[str, set[int]] = {}  # "<gateway>/<node>" -> sequences used
     open_uses: list[_Use] = []  # decided, and their upper height not reached
     top = entries = 0
     for height, app_hash, machine in replay(genesis, blocks):
         top = height
         for entry in machine.entries[entries:]:
-            for row in wanted.get(entry["entry"]["op_id"], ()):
-                row["recorded_at"] = height
+            for n in wanted.get(entry["entry"]["op_id"], ()):
+                n.recorded_at = height
         entries = len(machine.entries)
+        for n in notices:
+            _judge_notice(policy, machine, n, height, app_hash)
         for u in open_uses:  # what the gateway could not see when it decided
             reason = restricted(machine, u.body)
             if reason is None and machine.state.nodes[u.body["node_id"]].public_key != u.key:
@@ -180,6 +217,73 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: GatewayPo
         open_uses = [u for u in open_uses if u.outcome is None]
     for u in uses:
         u.find(UNSETTLED, "the blocks end before it can be judged", top)
+    for n in notices:
+        n.find(UNSETTLED, "the blocks end before it can be judged", top)
+
+
+def _judge_notice(policy: GatewayPolicy, machine: StateMachine, n: _Notice, height: int, app_hash: str) -> None:
+    """What the ledger at ``height`` says of a notice: whether it was to be taken, whether it took effect,
+    whether its authority ended before the gateway could see that, and whether it was dropped rightly."""
+    if n.recorded_at is not None and n.applied_at is None and _took_effect(machine, n, height):
+        n.applied_at = height
+    taken = n.view["height"]
+    if height < taken or n.outcome in (DISPUTED, VIOLATION):
+        return
+    if height == taken:
+        if n.view["app_hash"] != app_hash:
+            n.find(DISPUTED, "another_chain", height)
+            return
+        reason = _taken_wrongly(policy, machine, n.notice, height)
+        if reason is not None:
+            n.find(VIOLATION, reason, height)
+            return
+    elif n.outcome is None:
+        ended = notice_ended(machine, height, n.notice)
+        if ended is not None and (ended != ANSWERED or n.applied_at is None):
+            n.find(OVERTAKEN, ended, height)
+        elif ended is not None and _lifted(machine, n.notice):
+            n.find(OVERTAKEN, "lifted", height)
+    if n.settled_view is not None and height == n.settled_view["height"]:
+        # A notice dropped early frees the node it stopped: that is the gateway's fault, whatever else holds.
+        if n.settled_view["app_hash"] != app_hash:
+            n.outcome, n.reason, n.height = DISPUTED, "another_chain", height
+        elif notice_ended(machine, height, n.notice) != n.settled:
+            n.outcome, n.reason, n.height = VIOLATION, "settled_wrongly", height
+    last = n.last()
+    if last is not None and height >= last:
+        n.find(REAFFIRMED, "authorized", height)
+
+
+def _taken_wrongly(policy: GatewayPolicy, machine: StateMachine, notice: dict[str, Any], height: int) -> str | None:
+    """Why the ledger at the height the gateway held would not have applied the notice."""
+    try:
+        if notice["operation"] not in NOTICES:
+            return "not_a_notice"
+        terms = check_notice(machine, height, notice["operation"], notice["payload"], notice["approvals"],
+                             policy.notice_ttl)
+    except NoticeRefused:
+        return "not_authorized"
+    return None if all(notice[k] == v for k, v in terms.items()) else "other_terms"
+
+
+def _took_effect(machine: StateMachine, n: _Notice, height: int) -> bool:
+    """Whether a recorded notice has taken effect. An operator's does when it is recorded. The validators' is
+    a proposal: it does when its approvals pass, and until it ends no other can be open for its subject."""
+    notice = n.notice
+    if notice["authority"] == "operator":
+        return True
+    kind, target = notice["target"]
+    body = notice["payload"]["body"]
+    if height > body["valid_until"]:
+        return False
+    if kind == "grant":
+        return target in machine.state.workflows[body["workflow_id"]].authority_revoked
+    return machine.state.nodes[target].validators_version > notice["version"]
+
+
+def _lifted(machine: StateMachine, notice: dict[str, Any]) -> bool:
+    """Whether a suspension that took effect has been lifted since."""
+    return notice["operation"] == "suspendNode" and machine.is_active(notice["target"][1])
 
 
 def _against_the_rules(genesis: Genesis, policy: GatewayPolicy, machine: StateMachine, u: _Use) -> str | None:

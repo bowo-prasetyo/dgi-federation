@@ -163,3 +163,61 @@ Checks 1 to 9 are in `tests/test_gateway.py` and check 10 is in `tests/test_come
 - An outage with nodes running their whole workflow through the gateway. A federation in one process has one orderer, and in an outage its own operations wait there.
 - Real models. Every run here uses the mock pool.
 - The cost of long logs and chains (§7 item 7).
+
+## 10. Amendment 1: a notice's authority is asked again on every height
+
+- **Status:** **Proposed** (2026-12-26), with its build. It amends §3 items 7 and 9.
+
+### 10.1 What was found
+
+The owner's review found that a gateway judges a notice on the last state it saw, though the chain may have moved on. Two cases were run:
+
+1. **The validators' notice.** A gateway is cut off. A validator leaves the set. A suspension that this validator approved is then handed to the gateway, which takes it: on the set it knows, more than two thirds approve. **After the gateway caught up, it went on enforcing the notice** until the proposal's `valid_until`, up to `validator_proposal_window` (10,000) heights away, though the ledger had the node Active and a gateway started afresh refused the same notice. Approvals were counted once, when the notice was taken.
+2. **The operator's notice.** A suspension the operator has lifted since is on the ledger, so anyone can replay it to a gateway that is cut off. It stopped the node until the gateway's first look at the chain, and then settled.
+
+Two faults were in reconciliation. `recorded_at` gave the height of a validators' proposal, which read as if the suspension had taken effect. And nothing checked why a gateway dropped a notice, so one that dropped it early, and freed the node, was not found out.
+
+A notice only restricts, so none of this let a node do what it should not, except the last.
+
+### 10.2 The rule for a held notice
+
+1. On every height it sees, the gateway counts the approvals of each validators' notice again: those it was given and those the ledger holds, by the power of the set at that height. If they are no longer more than two thirds, the notice ends as `unauthorized`.
+2. It also ends so if the ledger does not hold the proposal and its proposer has no active validator left, since the ledger would then refuse it.
+3. A refusal by the ledger that passes does not end a notice. While another proposal is open for the same node, the ledger refuses a second one. Ending the notice for that would free a node that the validators have stopped.
+4. An operator's notice needs no new rule: the ledger's version answers for it.
+
+**The upper height U does not help here.** It bounds how high the chain can be, and says nothing of who the validators are there. A restriction still ends at the committed height H (§3 item 4).
+
+### 10.3 What reconciliation says of a notice
+
+Each notice gets an outcome, in the words of §3 item 9:
+
+| Outcome | Meaning |
+|---|---|
+| `reaffirmed` | the ledger would have applied it at H, and nothing ended it by U or by its settlement |
+| `overtaken` | the same at H, but at a height the gateway could not see it was `unauthorized`, `lapsed`, `answered` by something else, or `lifted` |
+| `violation` | the ledger would not have applied it at H; or its terms are not the ledger's; or it was settled for a reason that did not hold (`settled_wrongly`) |
+| `disputed`, `unsettled` | as for a use |
+
+`recorded_at` is when its operation was recorded, and `applied_at`, which is new, is when it took effect. `dgi gateway-reconcile` exits with 1 for a violation or a dispute here too.
+
+### 10.4 What remains
+
+**While it is cut off, a gateway may enforce a notice that was valid only under the last state it saw.** Validators who have left the set, or whoever holds their old keys, can stop a node or a grant there if they had more than two thirds of the power in that state, and anyone can replay an operator's old suspension. It ends when the gateway catches up, and `overtaken` reports it.
+
+This is accepted because the alternative fails where it is needed. A gateway that refused notices on an old view could not stop a compromised node during an outage. A limit on the view's age for the validators' notices alone is possible. It is not proposed, for the same reason.
+
+### 10.5 Build record
+
+Built on 2026-12-26. The rules are in `src/dgi/gateway/notices.py`, which the gateway and reconciliation share. The log's format is unchanged but for the new settlement. In `tests/test_gateway.py`:
+
+| Check | Test |
+|---|---|
+| A suspension and a revocation whose approver, or whose proposer, has left end at the first look at the chain | `test_a_notice_whose_validators_have_left…` |
+| The proposer is needed only until the proposal is recorded | `test_a_notice_needs_its_proposer_only…` |
+| Another open proposal does not end a notice | `test_another_open_proposal…` |
+| A replayed suspension ends, and is `overtaken` | `test_an_old_suspension_replayed…` |
+| A proposal that never passed is not reported as applied | `test_a_proposal_recorded_but_never_approved…` |
+| A notice taken with too few approvals, with other terms, or dropped for a false reason is a `violation` | `test_a_notice_taken_or_dropped…` |
+
+Eight faults were put in one at a time, the first being the one found. Seven made a test fail. The eighth, leaving out the proposer (§10.2 item 2), did not, because the count failed in that test anyway. The test was changed so that only the proposer is missing, and it now fails too.

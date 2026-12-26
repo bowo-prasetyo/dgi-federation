@@ -378,7 +378,8 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
-    bad = report["outcomes"]["violation"] or report["outcomes"]["disputed"] or report["limits_exceeded"]
+    bad = report["outcomes"]["violation"] or report["outcomes"]["disputed"] or report["limits_exceeded"] \
+        or any(n["outcome"] in ("violation", "disputed") for n in report["notices"])
     return 1 if bad else 0
 
 
