@@ -45,11 +45,21 @@ MAX_ARTIFACT = 1024 * 1024  # bytes: as large as a block of the ledger, which mu
 MAX_BODY = MAX_ARTIFACT // 3 * 4 + 64 * 1024  # the same in base64, and a request
 MAX_REST = 256 * 1024  # what is not the artifact: a request, or a notice with its approvals
 MAX_HEAD = 16 * 1024  # the request line and the headers
+MAX_OPENED = 1024  # objects and lists in a call: several hundred approvals have fewer
 DEADLINE = 15.0  # seconds a whole exchange may take, the handshake included
 MAX_CONNECTIONS = 64
 MAX_FROM_ONE_ADDRESS = 16
 _CALLER = re.compile(r"(requester/)?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ACCEPTED, KNOWN = "accepted", "known"
+
+
+def load_json(raw: bytes) -> Any:
+    """What a stranger sent, parsed. Its depth is bounded first, by the brackets it opens, those in strings
+    included. Python's own bound, the recursion limit, is one that any library may raise for the whole process
+    (``py_ecc``, which the tests use, does), and on Python 3.11 deep JSON then overruns the stack and kills it."""
+    if raw.count(b"[") + raw.count(b"{") > MAX_OPENED or b"\x00" in raw:
+        raise ValueError("too many objects and lists, or not UTF-8")  # UTF-16 and UTF-32 hide brackets from the count
+    return json.loads(raw)
 
 
 class BadCall(Exception):
@@ -100,7 +110,7 @@ class _Handler(BaseHTTPRequestHandler):
         if int(length) > MAX_BODY:
             raise BadCall(413, f"a call is at most {MAX_BODY} bytes")
         try:
-            body = json.loads(self.rfile.read(int(length)))
+            body = load_json(self.rfile.read(int(length)))
         except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):

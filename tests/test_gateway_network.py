@@ -13,6 +13,7 @@ import re
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -357,6 +358,22 @@ def test_oversized_malformed_and_unsigned_calls_are_refused_and_leave_nothing(ma
     assert len(w.gw.log.lines) == before and not w.stores[0]._mem and w.servers[0].failed is None
     assert capsys.readouterr().err == ""
     assert w.remote().use(good, b"x")[0].outcome == ALLOWED
+
+
+def test_deep_json_does_not_kill_a_gateway_whose_process_has_no_recursion_limit(make):
+    w = make()
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1_000_000)  # a library may: py_ecc does. On Python 3.11 nothing else stops the parser
+    try:
+        for n, left, right in ((130_000, b"[", b"]"), (50_000, b'{"a":', b"}")):
+            deep = b'{"request": ' + left * n + b"1" + right * n + b"}"
+            assert _status(_raw(w.ports[0], _post(deep))) in (400, 413)
+            assert _status(_raw(w.ports[0], _post(b'{"request": "%s"}' % b"[".join([b"x"] * 2_000)))) == 400
+        utf16 = ('{"request": ' + "[" * 60_000 + "]" * 60_000 + "}").encode("utf-16")
+        assert _status(_raw(w.ports[0], _post(utf16))) == 400
+        assert w.remote().standing("node")["sequence"] == 1
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 def test_slow_and_idle_callers_are_cut_off_and_stop_nobody_else(make):

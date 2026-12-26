@@ -38,7 +38,7 @@ from .policy import (
     GatewayPolicy,
     Policies,
 )
-from .server import ACCEPTED, DEADLINE, KNOWN, MAX_BODY
+from .server import ACCEPTED, DEADLINE, KNOWN, MAX_BODY, load_json
 from .tls import PinnedConnection, WrongServer, cut
 
 T = TypeVar("T")
@@ -74,7 +74,7 @@ def call(address: str, tls_key: str, path: str, body: dict[str, Any], *, timeout
             raise NoAnswer(f"{address} answered {response.status}")
         if len(raw) > MAX_BODY or response.length:
             raise NoAnswer(f"{address} gave a part of an answer, or too long a one")
-        answer = json.loads(raw)
+        answer = load_json(raw)
     except (WrongServer, HTTPException, ValueError, RecursionError) as e:
         raise NoAnswer(f"{address}: {e or type(e).__name__}") from e
     except OSError as e:
