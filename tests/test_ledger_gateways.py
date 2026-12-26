@@ -186,7 +186,7 @@ def test_of_two_open_proposals_for_a_version_one_applies_and_an_open_one_blocks_
     c.ok(("proposeGatewayPolicy", held))
     first, second = c.policy(1, "g1", new=("g1",)), c.policy(1, "g2", new=("g2",), proposer=1)
     c.ok(("proposeGatewayPolicy", first), ("proposeGatewayPolicy", second))
-    c.refused("proposeGatewayPolicy", c.policy(1, "g3", new=("g3",)), "still open")  # one for each proposer
+    c.refused("proposeGatewayPolicy", c.policy(1, "g3", new=("g3",)), "one at a time")  # for each proposer
     votes = [("approveValidatorChange", build_approval(NET, proposal_id=proposal_id("proposeGatewayPolicy", p["body"]),
                                                        validator_key=c.vkeys[i])) for p in (first, second) for i in range(3)]
     c.ok(*votes)  # both pass in one block

@@ -163,7 +163,7 @@ class RoleRules:
             raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
                                 f"{wf.height + wf.body['seed_delay']})")
         result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements,
-                                self.inactive_nodes(e["node_id"] for e in wf.pool))
+                                self.stopped_nodes(wf.pool), self._on_trial(wf))
         body = {
             "network_id": self.network_id,
             "workflow_id": workflow_id,
@@ -189,11 +189,11 @@ class RoleRules:
         excluded = wf.withdrawn_operators | {self._operator_of(wf, body)}
         if body["role"] == selection.CORROBORATION:
             result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
-                                            wf.current, excluded, self.inactive_nodes(e["node_id"] for e in wf.pool))
+                                            wf.current, excluded, self.stopped_nodes(wf.pool), self._on_trial(wf))
         else:
             result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                            wf.current, body["role"], excluded,
-                                           self.inactive_nodes(e["node_id"] for e in wf.pool))
+                                           self.stopped_nodes(wf.pool), self._on_trial(wf))
         new = next((a for a in result["assignments"] if a["role"] == body["role"]), None)
         proof = hash_value({"request": request, "result": result})
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
@@ -208,7 +208,7 @@ class RoleRules:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
         result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                         wf.current, wf.withdrawn_operators,
-                                        self.inactive_nodes(e["node_id"] for e in wf.pool))
+                                        self.stopped_nodes(wf.pool), self._on_trial(wf))
         body = {"network_id": self.network_id, "workflow_id": workflow_id, "signature": signature,
                 "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
@@ -335,16 +335,31 @@ class RoleRules:
         workflow's ``deadline`` (ledger heights) after that, and never beyond the grant's
         expiry. Without a ``deadline`` the grant's expiry is the deadline, as before ADR 0004.
         """
+        turn = self._turn(wf, role, node_id)
+        return None if turn is None else turn[1]
+
+    def _turn(self, wf: WorkflowState, role: str, node_id: str) -> tuple[int, int] | None:
+        """The first and last height of the turn of ``role``'s holder, or None if it holds no active grant."""
         gid = self.active_grant(wf, role, node_id)
         if gid is None:
             return None
         constraints = wf.grants[gid]["constraints"]
-        if "deadline" not in wf.requirements:
-            return constraints["expires_at"]
         start = constraints["valid_from"]
         if role == "review":
             start = max([start] + [wf.contributed[r] for r in ("hypothesis", "derivation") if r in wf.contributed])
-        return min(start + wf.requirements["deadline"], constraints["expires_at"])
+        if "deadline" not in wf.requirements:
+            return start, constraints["expires_at"]
+        return start, min(start + wf.requirements["deadline"], constraints["expires_at"])
+
+    def _liveness_event(self, wf: WorkflowState, role: str, node_id: str, grant_id: str, reason: str) -> str | None:
+        """What a withdrawal counts as against the node, or None: not if the validators barred it from the role at
+        any height of its turn. Its operator suspending it, or taking it out, since the pool was frozen is a
+        withdrawal like any other (ADR 0012 §3.1 items 2 and 3)."""
+        start, last = self._turn(wf, role, node_id)
+        if grant_id in wf.authority_revoked or \
+                self.stopped_by_validators(node_id, start, min(last, self._exec_height())):
+            return None
+        return "withdrawn" if reason in LEDGER_REASONS else reason
 
     def _issue(self, wf: WorkflowState, assignments: list[dict[str, str]], proof: str,
                suffix: str) -> tuple[list[dict[str, Any]], int]:
@@ -373,6 +388,24 @@ class RoleRules:
             })
         return grants, seq
 
+    def _mark_trials(self, pool: list[dict[str, Any]], requirements: dict[str, Any], liveness: dict[str, Any]) -> None:
+        """Mark in a new pool each node over the liveness gate that may be tried: it holds no open grant, and has
+        rested since its last event (ADR 0012 §3.1 item 4)."""
+        over = {e["node_id"]: e for e in pool if selection.live_excluded(e, requirements)}
+        if not over:
+            return
+        busy = {self.state.workflows[wid].grants[gid]["subject"]["node_id"] for gid, wid in self.state.open_grants.items()}
+        for nid, entry in over.items():
+            if nid not in busy and self._exec_height() >= liveness[nid].get(records.LAST_EVENT, 0) + selection.LIVENESS_REST:
+                entry["on_trial"] = True
+
+    def _on_trial(self, wf: WorkflowState) -> frozenset[str]:
+        """The nodes marked in the pool that no workflow has given a role since. Once the pool is frozen nothing
+        its operator does puts a node here, or keeps it here."""
+        liveness = self.state.records.get("liveness", {})
+        return frozenset(e["node_id"] for e in wf.pool if e.get("on_trial")
+                         and liveness[e["node_id"]]["assigned"] == e["liveness_records"]["assigned"])
+
     def _pool_snapshot(self, requirements: dict[str, Any]) -> list[dict[str, Any]]:
         reviews = self.state.records.get("review", {})
         contributions = self.state.records.get("contribution", {})
@@ -399,7 +432,8 @@ class RoleRules:
         for entry in pool:
             rec = liveness.get(entry["node_id"], {})
             if any(rec.get(k, 0) for k in records.LIVENESS_EVENTS):
-                entry["liveness_records"] = dict(rec)
+                entry["liveness_records"] = {k: v for k, v in rec.items() if k != records.LAST_EVENT}
+        self._mark_trials(pool, requirements, liveness)
         if requirements["mode"] in selection.CO_FAILURE_MODES:
             # Configuration G only (ADR 0001 §16): which pairs failed together.
             co = self.state.records.get("co_failure", {})
@@ -719,6 +753,8 @@ class RoleRules:
         self._validate_grants(full["grants"])
         payload = full  # a replacement closes a role as it opens one: never refused at the cap
 
+        event = self._liveness_event(wf, body["role"], body["node_id"], grant_id, body["reason"])
+
         def commit() -> None:
             result = payload["result"]
             wf.grant_status[grant_id] = "revoked"
@@ -728,13 +764,14 @@ class RoleRules:
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
                                    "height": self._exec_height(), "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
-            if body["reason"] not in LEDGER_REASONS:  # an authority's act, not silence (Amendment 19, §36.9)
+            if event is not None:
                 if body["role"] == selection.CORROBORATION:
                     # Counted once the claim it was drawn on is proved: it may never have been asked (ADR 0005 §6).
                     if wf.claim["outcome"] is None:
-                        wf.claim["held"].append([body["node_id"], body["reason"]])
+                        wf.claim["held"].append([body["node_id"], event])
                 else:
-                    records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
+                    records.apply_liveness(self.state.records, node_id=body["node_id"], reason=event,
+                                           height=self._exec_height())
             if body["role"] == selection.CORROBORATION:
                 # No third solver left is not too few participants: the agreed answer is simply not
                 # corroborated, and the workflow still records its synthesis (ADR 0005).

@@ -36,7 +36,7 @@ class NodeRecord:
     # Kinds of task the node declares it can handle. None: registered before
     # capabilities were declared, read as every kind.
     capabilities: list[str] | None = None
-    # The lifecycle (Amendment 19, §36.3): suspensions in force or not yet lifted, by authority
+    # The lifecycle (Amendment 19, §36.3): suspensions in force or not yet lifted, and the validators' last, by authority
     # ("operator", "validators") -> {"reason_hash", "from", "until"}; every key the node has held,
     # [height from which it held, key]; the versions its operator's and the validators' operations
     # name, each the next; the height of its exit.

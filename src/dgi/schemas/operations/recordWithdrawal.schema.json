@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/recordWithdrawal.schema.json",
   "title": "recordWithdrawal",
-  "description": "A contributor's withdrawal from its role. A request carries only the signed body; the state machine computes the reassignment. A payload carrying more must equal what it computes (ADR 0007 \u00a713).",
+  "description": "A contributor's withdrawal from its role. A request carries only the signed body; the state machine computes the reassignment. A payload carrying more must equal what it computes (ADR 0007 §13).",
   "anyOf": [
     {
       "description": "The request: the state machine computes the rest.",
@@ -285,6 +285,18 @@
               }
             },
             "inactive_nodes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "liveness_excluded": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "liveness_readmitted": {
               "type": "array",
               "items": {
                 "type": "string"

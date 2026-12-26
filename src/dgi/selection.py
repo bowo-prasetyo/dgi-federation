@@ -88,6 +88,10 @@ STRUCTURAL = (C_CAPABILITY, C_DISTINCT_NODES)  # never weakened
 # than ``max_missed_permille`` of its role grants, once it has ``min_assigned`` of them, is
 # not drawn. Content-blind: every kind of task and every role counts the same.
 LIVENESS_DEFAULT = {"min_assigned": 20, "max_missed_permille": 250}
+# A node over the gate is tried again, one role at a time, once this many heights have passed since its last
+# liveness event (ADR 0012 §3.1 item 4). So one that never answers costs a deadline once in a while, not in
+# every workflow.
+LIVENESS_REST = 1_000
 MIN_LIVE_OPERATORS = 3  # one per role: below this the gate re-admits nodes
 
 
@@ -530,18 +534,21 @@ def live_excluded(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
     return assigned >= rules["min_assigned"] and missed * 1000 > rules["max_missed_permille"] * assigned
 
 
-def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any],
+              on_trial: frozenset[str] = frozenset()) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The liveness gate (ADR 0004): the pool to draw from, the node ids left out, and those re-admitted.
 
     A published threshold on how often a node's roles moved on without its answer, not a
-    judgement of its answers. If fewer than ``MIN_LIVE_OPERATORS`` operators are left, left-out
+    judgement of its answers. A left-out node in ``on_trial`` is re-admitted: it may earn its way
+    back, one role at a time (ADR 0012 §3.1 item 4). If fewer than ``MIN_LIVE_OPERATORS`` operators are left, left-out
     nodes are re-admitted, the lowest share of missed roles first (then node id), until the
     minimum is met. A fixed assignment is never gated: it has no draw to keep a node out of.
     """
     if requirements["mode"] == "fixed":
         return pool, [], []
     out = {e["node_id"] for e in pool if live_excluded(e, requirements)}
-    readmitted: list[str] = []
+    readmitted = sorted(out & on_trial)
+    out -= on_trial
     if out:
         def operators() -> set[str]:
             return {e["operator_id"] for e in pool if e["node_id"] not in out}
@@ -626,7 +633,8 @@ def _notes(assignment: dict[str, dict[str, Any]] | None) -> list[str]:
 
 
 def _skip(pool: list[dict[str, Any]], excluded_nodes: frozenset[str], result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Leave out the nodes of the frozen pool that are no longer Active (ADR 0007 §36.3 item 7). The
+    """Leave out the nodes of the frozen pool that the validators have suspended (ADR 0007 §36.3 item 7,
+    ADR 0012 §3.1 item 2). The
     result names them only when there are some, so draws without them are unchanged."""
     skipped = sorted(e["node_id"] for e in pool if e["node_id"] in excluded_nodes)
     if skipped:
@@ -635,9 +643,10 @@ def _skip(pool: list[dict[str, Any]], excluded_nodes: frozenset[str], result: di
 
 
 def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
-         excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
+         excluded_nodes: frozenset[str] = frozenset(), on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Compute the role assignment for a workflow. Pure and deterministic. ``excluded_nodes``: nodes
-    of the pool that are no longer Active, which keep their place in the rankings but are not drawn."""
+    of the pool that the validators have suspended, which keep their place in the rankings but are not
+    drawn. ``on_trial``: nodes over the liveness gate that may be drawn all the same."""
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
@@ -645,7 +654,7 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     pool = _skip(pool, excluded_nodes, result)
     # The liveness gate first, so that F's minimum pool and re-admission count only nodes
     # that can be drawn (ADR 0004).
-    pool = _gate(pool, requirements, result)
+    pool = _gate(pool, requirements, result, on_trial)
     pool, readmitted = _annotate(pool, requirements)
     if readmitted is not None:
         result["readmitted"] = readmitted
@@ -676,10 +685,11 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     return _finish(result, chosen, broken, requirements)
 
 
-def _gate(pool: list[dict[str, Any]], requirements: dict[str, Any], result: dict[str, Any]) -> list[dict[str, Any]]:
+def _gate(pool: list[dict[str, Any]], requirements: dict[str, Any], result: dict[str, Any],
+          on_trial: frozenset[str]) -> list[dict[str, Any]]:
     """Apply the liveness gate; record it in ``result`` only when it left a node out or re-admitted one,
     so draws over pools without liveness events are unchanged (ADR 0004)."""
-    live, out, back = live_pool(pool, requirements)
+    live, out, back = live_pool(pool, requirements, on_trial)
     if out or back:
         result["liveness_excluded"] = out
         result["liveness_readmitted"] = back
@@ -735,7 +745,8 @@ def _finish(result: dict[str, Any], chosen: dict[str, dict[str, Any]] | None, br
 
 def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
                 current: list[dict[str, str]], role: str, excluded_operators: set[str],
-                excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
+                excluded_nodes: frozenset[str] = frozenset(),
+                on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Deterministic replacement for ``role`` (ADR 0001 §4.3).
 
     The next operator in the role's ranking that satisfies the constraints given
@@ -750,7 +761,7 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
     fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
     pool = _skip(pool, excluded_nodes, result)
-    pool, _ = _annotate(_gate(pool, requirements, result), requirements)
+    pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
     if requirements["mode"] == "fixed":
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
         return {**result, "outcome": "insufficient", "assignments": [],
@@ -769,7 +780,8 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
 
 def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
                  current: list[dict[str, str]], excluded_operators: set[str],
-                 excluded_nodes: frozenset[str] = frozenset()) -> dict[str, Any]:
+                 excluded_nodes: frozenset[str] = frozenset(),
+                 on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
     """The third independent solver for an agreed answer (ADR 0005). Pure and deterministic.
 
     The draw's own ranking for the role ``corroboration``, over operators that hold no role in
@@ -784,7 +796,7 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
     by_id = {e["node_id"]: e for e in pool}
     holders = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] in ROLES}
     pool = _skip(pool, excluded_nodes, result)
-    pool, _ = _annotate(_gate(pool, requirements, result), requirements)
+    pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
     taken = {a["operator_id"] for a in current} | set(excluded_operators)
     kind = requirements["task_kind"]
     rank = sorted({e["operator_id"] for e in by_id.values()},

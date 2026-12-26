@@ -272,6 +272,24 @@
             }
           }
         },
+        "inactive_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "liveness_excluded": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "liveness_readmitted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "readmitted": {
           "type": "array"
         },

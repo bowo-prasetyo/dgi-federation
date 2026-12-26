@@ -80,7 +80,7 @@ class SettlementRules:
                 if role not in cr["answers"]:
                     cr["missed"].append(role)
                     records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
-                                           reason=records.WITHHELD_ANSWER)
+                                           reason=records.WITHHELD_ANSWER, height=height)
             self._settle_answers(wf, height)
             self.touched["workflows"].add(wid)
 
@@ -103,7 +103,8 @@ class SettlementRules:
         claim["outcome"] = outcome
         if outcome == "proved":
             for node_id, reason in claim["held"]:
-                records.apply_liveness(self.state.records, node_id=node_id, reason=reason)
+                records.apply_liveness(self.state.records, node_id=node_id, reason=reason,
+                                       height=self._exec_height())
         else:
             self.state.claim_records[claim["operator_id"]]["bad"] += 1
 

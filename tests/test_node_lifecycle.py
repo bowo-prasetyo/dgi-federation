@@ -218,7 +218,9 @@ def test_the_validators_extend_or_lift_their_suspension():
     assert c.status(nid) == "Suspended"
     pid = c.by_validators("reinstateNode", nid, proposer=3)
     c.approve(pid, 1, 2, 3)
-    assert c.status(nid) == "Active" and BY_VALIDATORS not in c.rec(nid).suspensions
+    assert c.status(nid) == "Active"
+    s = c.rec(nid).suspensions[BY_VALIDATORS]  # kept, as one that has ended (ADR 0012 §3.1 item 3)
+    assert s["until"] == c.height
 
 
 def test_a_node_suspended_by_both_is_active_only_once_both_have_ended():
@@ -337,6 +339,15 @@ class Net:
                                               operator_key=self.okey(rec.operator_id), reason_hash=REASON,
                                               version=rec.operator_version)))
 
+    def suspend_by_validators(self, nid: str) -> None:
+        h = self.s.net.height
+        payload = build_suspend(self.s.net_id, node_id=nid, operator_id=self.s.net.validator_operator(0),
+                                operator_key=self.s.net.operator_key(0), reason_hash=REASON,
+                                version=self.m().state.nodes[nid].validators_version, authority=BY_VALIDATORS,
+                                until=h + 60, valid_until=h + 50)
+        self.ok(("suspendNode", payload))
+        self.approve(proposal_id("suspendNode", payload["body"]))
+
     def exit(self, nid: str) -> None:
         rec = self.m().state.nodes[nid]
         self.ok(("exitNode", build_exit_node(self.s.net_id, node_id=nid, operator_id=rec.operator_id,
@@ -393,8 +404,8 @@ def test_an_exited_node_s_roles_move_on(net):
     assert net.m().state.workflows[wid].withdrawals[-1]["reason"] == "exited"
 
 
-def test_a_replacement_never_draws_a_node_that_is_not_active(net):
-    """The node the draw would take is suspended: the draw skips it, and says so."""
+def test_a_replacement_never_draws_a_node_the_validators_suspended(net):
+    """The node the draw would take is suspended by them: the draw skips it, and says so."""
     wid = net.s.wids[0]
     m = net.m()
     wf = m.state.workflows[wid]
@@ -403,7 +414,7 @@ def test_a_replacement_never_draws_a_node_that_is_not_active(net):
     first = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wid, wf.requirements, wf.current,
                                   "derivation", excluded)
     chosen = next(a["node_id"] for a in first["assignments"] if a["role"] == "derivation")
-    net.suspend(chosen)
+    net.suspend_by_validators(chosen)
     net.suspend(holder["node_id"])
     full = net.m().prepare_withdrawal(net.ledger_withdrawal(wid, "derivation", "suspended"))
     assert chosen in full["result"]["inactive_nodes"]
