@@ -634,7 +634,7 @@ Smaller findings are in §11.6.
    |---|---|---|
    | `roleAssignment` | `network_id`, `workflow_id` | the draw, its proof and the grants |
    | `recordWithdrawal` | the withdrawal `body` and its `signature` (empty for a missed deadline) | the replacement and its grant |
-   | `assignCorroboration` | `network_id`, `workflow_id`, `contents` | the third solver and its grant |
+   | `assignCorroboration` | `network_id`, `workflow_id`, `signature` (before ADR 0005 §6: `contents`) | the third solver and its grant |
 
    The state machine computes the effects when it applies the operation, from the state at the operation's position in the block, with the code that recomputes them today (`prepare_role_assignment`, `prepare_withdrawal`, `prepare_corroboration`). It records them in the state and as the operation's result.
 2. **Grant fields at the block's height.** `valid_from` is the height of the block being executed (§4 item 2). `previous_state_hash` is the head of the operation hash chain at the end of the previous block, not at the previous position. `issuer_sequence` is still counted per position; the state machine counts it, so no submitter has to predict it.
@@ -1091,7 +1091,7 @@ The simulator's proposers rotate by index, while CometBFT gives each validator t
    - every grant of the workflow still active is **closed** (`closed` is a grant status, beside `used` and `revoked`), and leaves `open_grants`.
 
    Until the end of the block the workflow runs: every operation valid when the block opened stays valid at its position, and a third solver's checkpoint after the synthesis in the same block is recorded. Forcing at h + 1 reads committed state at h (§14.2 item 2), so a role closed in block h is not forced, though it was reported, and `CheckTx`, and so the recheck after the block, refuse its operations: "grant … is closed".
-3. **Closing records nothing about a node.** It is not a withdrawal and not a liveness event: no entry in the workflow's withdrawals, no change to any record or count of withdrawals, and the operator is not excluded from later draws. The nodes were not asked: the workflow stopped asking. This includes a third solver whose deadline had not passed when the synthesis was recorded without it (the owner's decision 1).
+3. **Closing records nothing about a node.** It is not a withdrawal and not a liveness event: no entry in the workflow's withdrawals, no change to any record or count of withdrawals, and the operator is not excluded from later draws. The nodes were not asked: the workflow stopped asking. This includes a third solver whose deadline had not passed when the synthesis was recorded without it (the owner's decision 1). *Changed by ADR 0005 §6.2 item 3: a synthesis is refused while the third solver's role is open, so none closes its grant. A workflow also ends when its requester's claim of agreement is not proved in time.*
 4. **§10.6.3 item 14** gains a bullet: a workflow's state changes only at the end of a block (item 2), so no operation in the block ends the workflow under a later forced operation. With it, the paragraph that follows holds again.
 5. **Expired grants.** A grant past its expiry (`expires_at`, 10,000 heights after it is issued) is not the role's deadline, which is earlier when the workflow has one.
    - **`open_grants` is an index of open roles.** After block h is committed it holds no grant with `expires_at ≤ h`: one that cannot be used at h + 1 is removed at the end of block h, and when empty blocks are skipped to h, as when a Phase 1 log is read (§3.5).

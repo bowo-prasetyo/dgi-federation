@@ -388,8 +388,8 @@ def test_the_deadline_ends_the_workflow_with_no_operation(nocheck, how, window):
     f.until(deadline - 1)
     assert f.wf.claim["outcome"] is None and f.wf.ended_at is None
     if payload is not None:  # for the block at the deadline: refused by CheckTx already
-        with pytest.raises(RegistryError, match="not proved"):
-            f.reg.submit_synthesis(payload)
+        refused = f.reg.machine.check("recordSynthesis", payload)
+        assert refused.code == CODE_REJECTED and "not proved by height" in refused.log
     f.until(deadline)
     assert f.wf.claim["outcome"] == "unproved" and f.wf.ended_at == deadline and f.tally["bad"] == 1
     assert not f.wf.syntheses and "active" not in f.wf.grant_status.values()

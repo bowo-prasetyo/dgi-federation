@@ -304,7 +304,7 @@ def test_only_the_review_reads_and_only_its_own_workflows_hypothesis(world):
     assert w.ask("review", READ_ARTIFACT, hypothesis) == (ALLOWED, "authorized")
     assert ACTIONS[READ_ARTIFACT].roles == ("review",)  # so the third solver reads nothing either
     request = w.request("review", READ_ARTIFACT, hypothesis)
-    assert json.loads(w.gw.read_artifact(request)) == {"answer": f"hypothesis of {w.wid}"}
+    assert json.loads(w.gw.read_artifact(request))["answer"] == f"hypothesis of {w.wid}"
 
 
 # -- check 3: outage ----------------------------------------------------------------------------------

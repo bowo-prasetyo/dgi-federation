@@ -24,7 +24,7 @@ Written 2026-12-16, at the end of Phase 1.
 | Review | With a complete check, the review only calibrates. Without one, agreement decides and the review can only veto. | [ADR 0002](../decisions/0002-what-the-review-is-for.md) |
 | Acceptance | The status is evidence; a policy fixed in the ledger decides acceptance. Risk-based profiles: `default`, `reviewed`, `strict`, `high_stakes`. | [ADR 0003](../decisions/0003-status-and-acceptance.md) |
 | Liveness | Silence is a liveness event, not an epistemic result. A missed deadline is checked against the ledger's height, and a liveness gate applies. | [ADR 0004](../decisions/0004-liveness.md) |
-| Third solver | Under `high_stakes`, an agreed answer needs a third independent, blind solver to agree. | [ADR 0005](../decisions/0005-third-independent-solver.md) |
+| Third solver | Under `high_stakes`, an agreed answer needs a third independent, blind solver to agree. The answers stay off the ledger until it has given its own. | [ADR 0005](../decisions/0005-third-independent-solver.md) |
 | Substance | The registry recomputes every synthesis from the signed contents. It draws a third solver only for agreement it establishes itself, and works out the check outcomes of tasks without a check. | [ADR 0006](../decisions/0006-synthesis-substance.md) |
 
 Also built and checked:
