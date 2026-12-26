@@ -8,6 +8,7 @@ clock the test sets. The same on CometBFT validators: ``test_cometbft_gateway``.
 from __future__ import annotations
 
 import copy
+import importlib
 import json
 import threading
 from dataclasses import replace
@@ -20,7 +21,7 @@ from dgi import config as config_module
 from dgi.artifacts import ArtifactStore
 from dgi.canonical import canonical_bytes, content_hash, hash_value
 from dgi.config import _key, build_federation, load_config
-from dgi.consensus import Genesis, Validator
+from dgi.consensus import ConsensusParams, Genesis, Validator
 from dgi.gateway import (
     ACTIONS,
     ALLOWED,
@@ -52,9 +53,11 @@ from dgi.nodes import (
 )
 from dgi.orderer import Application, Block, BlockStore
 from dgi.registry import build_withdrawal_request
+from dgi.rules import operation_id
 from dgi.tasks import load_tasks
 from dgi.validators import build_approval, build_exit, proposal_id
 
+gateway_reconcile = importlib.import_module("dgi.gateway.reconcile")  # the package's name is the function
 ROOT = Path(__file__).resolve().parent.parent
 REASON = "sha256:" + "ab" * 32
 START = 1_800_000_000_000
@@ -90,12 +93,13 @@ class Follower:
 class World:
     """A chain with a workflow assigned, and gateways following it."""
 
-    def __init__(self, monkeypatch, n: int = 1, **policy) -> None:
+    def __init__(self, monkeypatch, n: int = 1, *, params: ConsensusParams | None = None, **policy) -> None:
         cfg = load_config(ROOT / "configs" / "pool-mock.toml")
         self.cfg = replace(cfg, selection=replace(cfg.selection, deadline=DEADLINE))
         made = {}
 
         def genesis(chain_id, **kw):
+            kw = kw if params is None else {**kw, "params": params}
             made["it"] = Genesis(chain_id, tuple(Validator(raw(k), 10) for k in VKEYS), validator_operators=tuple(
                 (raw(k).hex(), f"val-op-{i}", OKEYS[i].public) for i, k in enumerate(VKEYS)), **kw)
             return made["it"]
@@ -1078,3 +1082,147 @@ def test_a_notice_taken_or_dropped_against_the_ledger_is_a_violation(world):
     for change, reason in ((too_few, "not_authorized"), (longer, "other_terms"), (dropped("answered"), "settled_wrongly"),
                            (dropped("lapsed"), "settled_wrongly"), (dropped("unauthorized"), "settled_wrongly")):
         assert _row(w.report(logs=_forge(w, change)))[:2] == ("violation", reason)
+
+
+# -- fixes to Amendment 1's build (ADR 0010 §10.6) -----------------------------------------------------------------
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_revocation_whose_workflow_has_retired_is_reconciled(monkeypatch, approved):
+    """The owner's case: the proposal is recorded, the workflow ends and retires before the proposal does."""
+    w = World(monkeypatch, params=ConsensusParams(workflow_retention=5, registration_window=3))
+    machine, real, seen = w.registry.machine, w.registry.record_checkpoint, {}
+
+    def record(checkpoint):
+        if not seen:  # the workflow's roles are drawn, and nothing is contributed yet
+            seen["wid"] = wid = next(i for i in machine.state.workflows if i != w.wid)
+            _, seen["grant"] = w.role("hypothesis", wid)
+            payload = build_revoke(w.net, operator_id="val-op-0", operator_key=OKEYS[0], workflow_id=wid,
+                                   grant_id=seen["grant"], reason_hash=REASON, valid_until=w.registry.height + 200)
+            seen["approvals"] = w.approvals("revokeCapability", payload, 0, 1, 2)
+            w.gw.sync()
+            w.gw.accept_notice("revokeCapability", payload, seen["approvals"])
+            w.registry._append("revokeCapability", payload)
+        real(checkpoint)
+        if approved and len(seen) == 3:  # once the grant is used, the approvals come too late to have an effect
+            seen["late"] = True
+            for a in seen["approvals"]:
+                w.registry._append("approveValidatorChange", a)
+
+    monkeypatch.setattr(w.registry, "record_checkpoint", record)
+    w.fed.workflow.run(w.tasks[1])
+    w.blocks(10)
+    assert seen["wid"] not in machine.state.workflows and seen["wid"] in machine.archive
+    row = w.report()["notices"][0]
+    assert row["recorded_at"] < machine.archive[seen["wid"]]["retired_at"] < w.registry.height
+    assert row["applied_at"] is None and row["settled"] == "answered"
+
+
+def _two_gateways(monkeypatch, by_validators: bool = False) -> World:
+    """gw-0's log holds an allowed use, a notice and its settlement; gw-1's one allowed use."""
+    w = World(monkeypatch, n=2)
+    node, _ = w.role("hypothesis")
+    w.ask("derivation")
+    w.ask("derivation", gw=1)
+    payload = w.by_validators(node) if by_validators else w.suspend(node)
+    approvals = w.approvals("suspendNode", payload, 0, 1, 2) if by_validators else []
+    w.gw.accept_notice("suspendNode", payload, approvals)
+    w.registry._append("suspendNode", payload)
+    for a in approvals:
+        w.registry._append("approveValidatorChange", a)
+    w.blocks(4)
+    assert [e["event"]["kind"] for e in w.gw.log.lines] == ["open", "decision", "notice", "notice_settled"]
+    return w
+
+
+def test_a_notice_that_is_not_its_payloads_is_a_violation(monkeypatch):
+    w = _two_gateways(monkeypatch)
+
+    def edited(**fields):
+        def change(bodies):
+            bodies[2][1]["notice"].update(fields)
+            bodies[3][1]["id"] = bodies[2][1]["notice"]["id"]
+            return bodies
+        return change
+
+    assert _row(w.report())[0] == "reaffirmed"
+    for fields, reason in (({"id": "sha256:" + "1" * 64}, "other_id"), ({"target": ["node", "ghost"]}, "other_terms"),
+                           ({"authority": "validators"}, "other_terms"), ({"version": 7}, "other_terms")):
+        assert _row(w.report(logs=_forge(w, edited(**fields))))[:2] == ("violation", reason)
+
+
+@pytest.mark.parametrize("field", ["until", "valid_until", "version", "node_id"])
+def test_a_payload_the_ledger_would_not_take_is_a_violation_under_its_own_id_too(monkeypatch, field):
+    w = _two_gateways(monkeypatch, by_validators=True)
+
+    def change(bodies):
+        notice = bodies[2][1]["notice"]
+        notice["payload"]["body"][field] = None
+        notice["id"] = bodies[3][1]["id"] = operation_id("suspendNode", notice["payload"])
+        if field in ("version", "node_id"):  # what the log says of it follows its payload
+            notice.update({"version": None} if field == "version" else {"target": ["node", None]})
+        return bodies
+
+    report = w.report(logs=_forge(w, change))
+    assert _row(report)[:2] == ("violation", "not_authorized") and report["outcomes"]["reaffirmed"] == 1
+
+
+def _spoiled(value, path=()):
+    """(path, copy) for every field below ``value``, removed and then replaced by each of some junk."""
+    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for k, v in list(items):
+        for junk in (None, -1, True, "x", [], {}, [[]], {"body": {}}):
+            out = copy.deepcopy(value)
+            out[k] = junk
+            yield (*path, k, repr(junk)), out
+        out = copy.deepcopy(value)
+        del out[k]
+        yield (*path, k, "removed"), out
+        for where, inner in _spoiled(v, (*path, k)):
+            out = copy.deepcopy(value)
+            out[k] = inner
+            yield where, out
+
+
+@pytest.mark.parametrize("by_validators", [False, True])
+def test_no_event_a_gateway_signs_stops_the_judgement_of_another(monkeypatch, by_validators):
+    """Every field of every kind of event, removed or replaced by junk, in a log that is signed and chained."""
+    w = _two_gateways(monkeypatch, by_validators)
+    honest = {"gw-1": w.gateways[1].log.lines}
+    # The replay is the same each time: record it once, as (height, app hash, state machine).
+    replayed = []
+    for height, app_hash, machine in gateway_reconcile.replay(w.genesis, w.chain.app.store.records()):
+        replayed.append((height, app_hash, copy.deepcopy(machine.state), list(machine.entries)))
+
+    def again(genesis, records):
+        for height, app_hash, state, entries in replayed:
+            machine.state, machine.entries = state, entries
+            yield height, app_hash, machine
+
+    base = w.report()
+    assert base["malformed_events"] == [] and base["outcomes"]["reaffirmed"] == 2
+    monkeypatch.setattr(gateway_reconcile, "replay", again)
+    tried = 0
+    for at in (1, 2, 3):
+        for where, body in _spoiled(w.gw.log.lines[at]["event"]["body"]):
+            def change(bodies, at=at, body=body):
+                bodies[at] = (bodies[at][0], body)
+                return bodies
+
+            report = w.report(logs={**_forge(w, change), **honest})  # raises nothing
+            assert report["outcomes"]["reaffirmed"] >= 1, where
+            assert not any(f["gateway_id"] == "gw-1" for f in report["findings"]), where
+            tried += 1
+    assert tried > 300
+
+
+def test_a_malformed_event_is_reported(monkeypatch):
+    w = _two_gateways(monkeypatch)
+
+    def change(bodies):
+        del bodies[2][1]["notice"]["authority"]
+        return [*bodies, ("something", {"view": bodies[1][1]["view"]}), ("decision", [])]
+
+    report = w.report(logs=_forge(w, change))
+    assert [(m["seq"], m["reason"]) for m in report["malformed_events"]] == [
+        (3, "malformed_notice"), (4, "settles_no_notice"), (5, "unknown_kind"), (6, "no_body")]
+    assert report["outcomes"]["reaffirmed"] == 1  # the use logged before them

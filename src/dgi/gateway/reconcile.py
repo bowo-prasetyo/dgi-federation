@@ -15,9 +15,19 @@ from ..consensus import Genesis
 from ..keys import verify
 from ..orderer import Application, Block, BlockStore, RecoveryError
 from ..registry import StateMachine
+from ..rules import operation_id
 from .authority import restricted, signed_by_node, unauthorized
 from .log import EVENT_PURPOSE, check_events
-from .notices import ANSWERED, NOTICES, NoticeRefused, check_notice, notice_ended
+from .notices import (
+    ANSWERED,
+    LAPSED,
+    NOTICES,
+    UNAUTHORIZED,
+    NoticeRefused,
+    check_notice,
+    notice_ended,
+    notice_terms,
+)
 from .policy import ACTIONS, STRICT, GatewayPolicy
 
 REAFFIRMED, OVERTAKEN, VIOLATION = "reaffirmed", "overtaken", "violation"
@@ -114,12 +124,14 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
     uses: list[_Use] = []
     notices: list[_Notice] = []
     totals = {ALLOWED: 0, "refused": 0, "pending": 0}
+    malformed: list[dict[str, Any]] = []
     for gid in sorted(logs):
         checked = check_events(logs[gid], policy.network_id, gid, policy.key(gid))
         first = checked[0]["event"] if checked else None
-        if first is not None and (first["kind"] != "open" or first["body"].get("policy_hash") != policy.hash):
+        if first is not None and (first["kind"] != "open" or not isinstance(first["body"], dict)
+                                  or first["body"].get("policy_hash") != policy.hash):
             raise ReconcileError(f"gateway {gid}'s log was opened under another policy")
-        _read_log(gid, checked, uses, notices, totals)
+        _read_log(gid, checked[1:], policy, uses, notices, totals, malformed)
     _judge(genesis, blocks, policy, uses, notices)
     counts: dict[tuple[str, str], dict[str, int]] = {}
     for u in uses:
@@ -136,6 +148,7 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
         "findings": [u.row() for u in uses if u.outcome != REAFFIRMED],
         "limits_exceeded": exceeded,
         "notices": [n.row() for n in notices],
+        "malformed_events": malformed,
         "missing_logs": sorted({g for g, _ in policy.gateways} - {g for g, lines in logs.items() if lines}),
         "receipts_not_in_a_log": _lost_receipts(policy, logs, receipts),
     }
@@ -144,32 +157,81 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
 
 
 
-def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: list[_Notice],
-              totals: dict[str, int]) -> None:
-    active: dict[str, dict[str, Any]] = {}
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _malformed(event: dict[str, Any]) -> str | None:
+    """What is wrong with the form of an event, or None. A gateway signs what it likes: nothing of an event
+    is read before this, so that one gateway's log can't stop the judgement of the others."""
+    kind, body = event["kind"], event["body"]
+    if not isinstance(body, dict):
+        return "no_body"
+    view = body.get("view")
+    if not isinstance(view, dict) or not {"height", "app_hash", "upper", "observed_at"} <= set(view) \
+            or not _count(view["height"]) or not isinstance(view["app_hash"], str) \
+            or not all(view[k] is None or _count(view[k]) for k in ("upper", "observed_at")):
+        return "no_view"
+    if kind == "decision":
+        try:
+            schemas.validate("gateway_request", body.get("request"))
+        except (schemas.SchemaError, RecursionError):
+            return "malformed_request"
+        return None if body.get("outcome") in ("allowed", "refused", "pending") and _count(body.get("at")) \
+            else "malformed_decision"
+    if kind == "notice":
+        n = body.get("notice")
+        ok = isinstance(n, dict) and {"id", "operation", "payload", "approvals", "target", "authority", "version",
+                                      "ends_at"} <= set(n) and n["operation"] in NOTICES \
+            and isinstance(n["payload"], dict) and isinstance(n["payload"].get("body"), dict) \
+            and isinstance(n["approvals"], list)
+        return None if ok else "malformed_notice"
+    if kind == "notice_settled":
+        return None if isinstance(body.get("id"), str) and body.get("outcome") in (ANSWERED, LAPSED, UNAUTHORIZED) \
+            else "malformed_settlement"
+    return "unknown_kind"
+
+
+def _not_its_payload(policy: GatewayPolicy, notice: dict[str, Any], height: int) -> str | None:
+    """Whether what the log says of a notice differs from what its signed payload says."""
+    operation, payload = notice["operation"], notice["payload"]
+    if notice["id"] != operation_id(operation, payload):
+        return "other_id"
+    try:
+        terms = notice_terms(operation, payload["body"], height, policy.notice_ttl)
+    except (KeyError, TypeError):
+        return "not_authorized"  # the ledger takes no such payload
+    return None if all(notice[k] == v for k, v in terms.items()) else "other_terms"
+
+
+def _read_log(gid: str, lines: list[dict[str, Any]], policy: GatewayPolicy, uses: list[_Use], notices: list[_Notice],
+              totals: dict[str, int], malformed: list[dict[str, Any]]) -> None:
+    active: dict[str, _Notice] = {}
     for line in lines:
         event = line["event"]
         body = event["body"]
-        if event["kind"] == "decision":
+        reason = _malformed(event)
+        if reason is None and event["kind"] == "notice_settled" and body["id"] not in active:
+            reason = "settles_no_notice"
+        if reason is not None:
+            malformed.append({"gateway_id": gid, "seq": event["seq"], "reason": reason})
+        elif event["kind"] == "decision":
             totals[body["outcome"]] += 1
             if body["outcome"] == ALLOWED:
-                try:
-                    schemas.validate("gateway_request", body["request"])
-                except schemas.SchemaError as e:
-                    raise ReconcileError(f"gateway {gid}'s event {event['seq']} allows a malformed request") from e
                 asked = body["request"]["body"]
                 targets = (["node", asked["node_id"]], ["grant", asked["grant_id"]])
-                uses.append(_Use(gid, event, any(n["target"] in targets for n in active.values())))
+                uses.append(_Use(gid, event, any(n.notice["target"] in targets for n in active.values())))
         elif event["kind"] == "notice":
-            n = body["notice"]
-            active[n["id"]] = n
-            notices.append(_Notice(gid, event))
-        elif event["kind"] == "notice_settled":
-            active.pop(body["id"], None)
-            for held in reversed(notices):
-                if held.gateway_id == gid and held.notice["id"] == body["id"]:
-                    held.settled, held.settled_view = body["outcome"], body["view"]
-                    break
+            held = _Notice(gid, event)
+            notices.append(held)
+            reason = _not_its_payload(policy, held.notice, held.view["height"])
+            if reason is not None:
+                held.find(VIOLATION, reason, held.view["height"])
+            if isinstance(held.notice["id"], str):
+                active[held.notice["id"]] = held
+        else:
+            held = active.pop(body["id"])
+            held.settled, held.settled_view = body["outcome"], body["view"]
 
 
 def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: GatewayPolicy, uses: list[_Use],
@@ -179,7 +241,8 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: GatewayPo
         decided.setdefault(u.view["height"], []).append(u)
     wanted: dict[str, list[_Notice]] = {}
     for n in notices:
-        wanted.setdefault(n.notice["id"], []).append(n)
+        if n.outcome is None:  # one whose id is not its payload's names no operation of the ledger
+            wanted.setdefault(n.notice["id"], []).append(n)
     seen_requests: dict[str, set[int]] = {}  # "<gateway>/<node>" -> sequences used
     open_uses: list[_Use] = []  # decided, and their upper height not reached
     top = entries = 0
@@ -257,13 +320,10 @@ def _judge_notice(policy: GatewayPolicy, machine: StateMachine, n: _Notice, heig
 def _taken_wrongly(policy: GatewayPolicy, machine: StateMachine, notice: dict[str, Any], height: int) -> str | None:
     """Why the ledger at the height the gateway held would not have applied the notice."""
     try:
-        if notice["operation"] not in NOTICES:
-            return "not_a_notice"
-        terms = check_notice(machine, height, notice["operation"], notice["payload"], notice["approvals"],
-                             policy.notice_ttl)
+        check_notice(machine, height, notice["operation"], notice["payload"], notice["approvals"], policy.notice_ttl)
     except NoticeRefused:
         return "not_authorized"
-    return None if all(notice[k] == v for k, v in terms.items()) else "other_terms"
+    return None
 
 
 def _took_effect(machine: StateMachine, n: _Notice, height: int) -> bool:
@@ -277,7 +337,10 @@ def _took_effect(machine: StateMachine, n: _Notice, height: int) -> bool:
     if height > body["valid_until"]:
         return False
     if kind == "grant":
-        return target in machine.state.workflows[body["workflow_id"]].authority_revoked
+        # A finished workflow retires from the state (ADR 0007 Amendment 14). A revocation takes effect only on
+        # an active grant of one still there, and one that did was seen at its own height.
+        workflow = machine.state.workflows.get(body["workflow_id"])
+        return workflow is not None and target in workflow.authority_revoked
     return machine.state.nodes[target].validators_version > notice["version"]
 
 
@@ -314,7 +377,10 @@ def _lost_receipts(policy: GatewayPolicy, logs: dict[str, list[dict[str, Any]]],
     """Events a gateway signed and its log does not hold: the log was cut, or rewritten."""
     out = {}
     for r in receipts:
-        event = r["event"]
+        event = r.get("event") if isinstance(r, dict) else None
+        if not isinstance(event, dict) or not {"gateway_id", "seq"} <= set(event) or not _count(event["seq"]) \
+                or "signature" not in r:
+            raise ReconcileError("a receipt is not an event")
         gid = event["gateway_id"]
         if not verify(policy.key(gid), policy.network_id, EVENT_PURPOSE, event, r["signature"]):
             raise ReconcileError("a receipt is not signed by the gateway it names")

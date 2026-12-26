@@ -223,3 +223,23 @@ Built on 2026-12-26. The rules are in `src/dgi/gateway/notices.py`, which the ga
 | A notice taken with too few approvals, with other terms, or dropped for a false reason is a `violation` | `test_a_notice_taken_or_dropped…` |
 
 Eight faults were put in one at a time, the first being the one found. Seven made a test fail. The eighth, leaving out the proposer (§10.2 item 2), did not, because the count failed in that test anyway. The test was changed so that only the proposer is missing, and it now fails too.
+
+### 10.6 Fixes to the build
+
+Found by the owner's review on 2026-12-26 and in checking it. They correct the build and change no rule. **Proposed.**
+
+1. **A retired workflow stopped reconciliation.** To see whether a revocation had taken effect, reconciliation looked its workflow up in the state, and raised an error if the workflow had retired (ADR 0007 Amendment 14) with the proposal still open. There was then no report for any gateway. With the genesis defaults this could only happen if the workflow ended in the block that recorded the proposal, because `workflow_retention` and `validator_proposal_window` are both 10,000. A network with a shorter retention could meet it easily. The answer for a retired workflow is that the revocation did not take effect then: it can only do so on an active grant of a workflow still in the state, and reconciliation looks at every height.
+2. **A gateway could stop the judgement of the others.** Fields of a log were read without checking their form. A signed event with a field missing raised an error, and again there was no report. Each event's form is now checked before anything of it is read. One that fails is listed in `malformed_events`, which is new, and the rest is judged. `dgi gateway-reconcile` exits with 1 if there is any. An allowed use with a malformed request, which used to end the computation, is listed there too.
+3. **A notice was judged by what the log said of it.** Its id was not compared with its payload, so a notice under a false id was reported as `overtaken`. The id, target, authority, version and end are now worked out from the signed payload. A difference is a `violation` (`other_id`, `other_terms`).
+
+A log that is damaged as a whole (its chain, its signatures or its policy) is still refused with an error that names it. Whoever runs the computation can leave it out, and the gateway is then listed in `missing_logs`.
+
+| Check | Test in `tests/test_gateway.py` |
+|---|---|
+| The owner's case, with the proposal never approved, and approved too late | `test_a_revocation_whose_workflow_has_retired…` |
+| Every field of a decision, a settlement, and an operator's and a validators' notice, removed or replaced by junk: a report each time, with the other gateway judged as before | `test_no_event_a_gateway_signs_stops…` |
+| A false id, target, authority or version | `test_a_notice_that_is_not_its_payloads…` |
+| A payload the ledger would not take, under its own id | `test_a_payload_the_ledger_would_not_take…` |
+| What is listed as malformed | `test_a_malformed_event_is_reported` |
+
+Seven faults were put in one at a time, the first being the owner's. Two were not caught at first: the second test used only an operator's notice, and no test forged a payload together with its id. Both were added, and all seven are caught.

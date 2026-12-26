@@ -50,14 +50,18 @@ def check_notice(machine: StateMachine, height: int, operation: str, payload: di
         _check_approvals(machine, height, proposal_id(operation, body), held, approvals)
     elif approvals:
         raise NoticeRefused("an operator's own operation takes no approvals")
+    return notice_terms(operation, body, height, notice_ttl)
+
+
+def notice_terms(operation: str, body: dict[str, Any], height: int, notice_ttl: int) -> dict[str, Any]:
+    """What a notice taken at ``height`` stops, by whose authority, and when it ends at the latest."""
     if operation == "revokeCapability":
         return {"target": ["grant", body["grant_id"]], "authority": "validators", "version": None,
                 "ends_at": body["valid_until"]}
-    rec = machine.state.nodes[body["node_id"]]
-    if collective:
-        return {"target": ["node", rec.node_id], "authority": "validators", "version": body["version"],
+    if body.get("authority") == BY_VALIDATORS:
+        return {"target": ["node", body["node_id"]], "authority": "validators", "version": body["version"],
                 "ends_at": min(body["valid_until"], body["until"])}
-    return {"target": ["node", rec.node_id], "authority": "operator", "version": body["version"],
+    return {"target": ["node", body["node_id"]], "authority": "operator", "version": body["version"],
             "ends_at": height + notice_ttl}
 
 
