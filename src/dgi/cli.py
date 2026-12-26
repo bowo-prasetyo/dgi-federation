@@ -504,6 +504,9 @@ def _cmd_gateway_serve(args: argparse.Namespace) -> int:
             args.gateway_id, genesis=Path(args.genesis), rpc=args.rpc, state_dir=Path(args.state_dir),
             log_key=KeyPair.load(Path(args.log_key)), tls_key=KeyPair.load(Path(args.tls_key)),
             listen=(host.strip("[]"), int(port)), witness=Path(args.witness) if args.witness else None)
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+        return 1
     except (OSError, ValueError, RuntimeError) as e:  # a damaged or rolled-back log among them
         print(f"error: {e}", file=sys.stderr)
         return 1

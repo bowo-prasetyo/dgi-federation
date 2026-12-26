@@ -316,14 +316,14 @@ def open_gateway(gateway_id: str, *, genesis: Path, rpc: str, state_dir: Path, l
                  listen: tuple[str, int], witness: Path | None = None) -> Service:
     """A gateway of the ledger's policies, from its files, not yet started. ``state_dir`` is made for its
     user alone, and refused if others can read it: it holds every artifact given to it."""
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if state_dir.stat().st_mode & 0o077:
+        raise ValueError(f"{state_dir} is open to other users: a gateway's state is its own (chmod 700)")
+
     from ..cometbft.app import load_genesis
     from ..cometbft.net import FullNode
     from ..cometbft.orderer import NetworkOrderer
     from .client import send_notice
-
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if state_dir.stat().st_mode & 0o077:
-        raise ValueError(f"{state_dir} is open to other users: a gateway's state is its own (chmod 700)")
     source = FullNodeSource(NetworkOrderer(FullNode(rpc), load_genesis(genesis)), wall_ms)
     gateway = Gateway(None, gateway_id, log_key, source, store=ArtifactStore(state_dir / "artifacts"),
                       log_path=state_dir / "log.jsonl", witness_path=witness)
