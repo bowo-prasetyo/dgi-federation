@@ -67,6 +67,7 @@ from typing import Any
 
 from .. import environment
 from ..beacon import BeaconError, DrandChain, beacon_view
+from ..canonical import parse_json
 from ..consensus import (
     ConsensusParams,
     Genesis,
@@ -440,7 +441,10 @@ class AbciApplication:
         extra: dict[str, Any] = {}
         if not accept:  # why, and the reports it carried, for the tests and the build record
             extra["reason"] = reason
-            first = json.loads(txs[0]) if txs and txs[0] is not None and txs[0].startswith("{") else None
+            try:  # the operation may be why the block is refused
+                first = parse_json(txs[0]) if txs and txs[0] is not None else None
+            except ValueError:
+                first = None
             if isinstance(first, dict) and first.get("operation") == "inclusionReports":
                 extra["reports"] = first.get("payload")
         self.log("process_proposal", height=r.height, round=r.proposed_last_commit.round, accept=accept,
@@ -606,7 +610,7 @@ def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:
 
 def _op_id(tx: str) -> str | None:
     try:
-        return json.loads(tx).get("op_id")
+        return parse_json(tx).get("op_id")
     except (ValueError, AttributeError):
         return None
 

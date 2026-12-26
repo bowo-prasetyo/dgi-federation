@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import selection
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, parse_json
 from .operations import beacon_value
 from .rules import RegistryError
 
@@ -269,8 +269,6 @@ class HttpRelay:
         """Round ``round_``'s verified signature from the first relay that gives one, or None. The
         relays are tried in turn, each for at most ``timeout``; with ``deadline`` (a
         ``time.monotonic()`` value), none past it, so the call ends by then (§11.11 item 3)."""
-        import json
-
         for relay in self.relays:
             if deadline is not None and time.monotonic() >= deadline:
                 return None
@@ -278,7 +276,7 @@ class HttpRelay:
             if raw is None:
                 continue
             try:
-                body = json.loads(raw)
+                body = parse_json(raw.decode("utf-8"))
             except ValueError:
                 continue
             if not isinstance(body, dict):

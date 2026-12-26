@@ -4,11 +4,10 @@ methods were moved here from it, unchanged."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from .. import calibration, records, selection
-from ..canonical import content_hash
+from ..canonical import content_hash, parse_json
 from ..keys import verify
 from ..operations import task_key
 from ..tasks import Task
@@ -214,7 +213,7 @@ class CalibrationRules:
                     content_hash(text.encode("utf-8")) != first["inputs"][role]["content_hash"]:
                 raise RegistryError(f"the {role} answer is not the one its node signed in the ledger")
             try:
-                answer = json.loads(text).get("answer")
+                answer = parse_json(text).get("answer")
             except (ValueError, AttributeError) as e:
                 raise RegistryError(f"the {role} answer is not a JSON object") from e
             score[role] = calibration.score_answer(task, answer)

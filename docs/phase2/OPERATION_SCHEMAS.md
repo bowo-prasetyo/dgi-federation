@@ -87,3 +87,7 @@ A `pattern` means what JSON Schema says it means (ECMA-262): `$` matches only at
 `re`, which `jsonschema` uses, also lets `$` match before a final newline, so `"node-1\n"` would pass a
 stock `Draft202012Validator`. Use `schemas.Validator`, which reads patterns as the specification does
 (ADR 0007 §42); a validator in another language that follows the specification needs nothing more.
+
+One rule is not in the schemas: an operation nests at most 32 levels of lists and objects, its own
+object included, and a signed answer carried in one, parsed, at most 32 (ADR 0007 §43). A validator
+must count them before it parses the text.

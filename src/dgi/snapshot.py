@@ -21,7 +21,6 @@ is the state, not only a state with the same hash.
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
 import types
 import typing
@@ -29,6 +28,7 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any, Union
 
+from dgi.canonical import MAX_NESTING, parse_json
 from dgi.registry import COLLECTIONS, RegistryState
 from dgi.statetree import (
     _EMPTY,
@@ -48,6 +48,8 @@ CHUNK_BYTES = 8_000_000  # a subtree above this is cut into several chunks (§35
 MAX_CHUNK_BYTES = 15_000_000
 MAX_METADATA_BYTES = 1_000_000
 MAX_CHUNKS_PER_SUBTREE = 64
+# A leaf holds parts of operations a few levels down in the state's own records (§43 item 3).
+MAX_SNAPSHOT_NESTING = 2 * MAX_NESTING
 
 _SCALARS = tuple(f.name for f in fields(RegistryState) if f.name not in COLLECTIONS)
 _HINTS = typing.get_type_hints(RegistryState)
@@ -153,7 +155,7 @@ def parse_metadata(raw: bytes, *, chain_id: str, genesis_hash: str, height: int)
     if len(raw) > MAX_METADATA_BYTES:
         raise SnapshotError(f"metadata of {len(raw)} bytes exceeds {MAX_METADATA_BYTES}")
     try:
-        meta = json.loads(raw.decode("utf-8"))
+        meta = parse_json(raw.decode("utf-8"), MAX_SNAPSHOT_NESTING)
     except (UnicodeDecodeError, ValueError) as e:
         raise SnapshotError(f"metadata is not JSON: {e}") from None
     if not isinstance(meta, dict) or canonical(meta) != raw:
@@ -250,7 +252,7 @@ class Restorer:
         if len(raw) > MAX_CHUNK_BYTES:
             raise ChunkError(f"chunk of {len(raw)} bytes exceeds {MAX_CHUNK_BYTES}", i)
         try:
-            items = json.loads(raw.decode("utf-8"))
+            items = parse_json(raw.decode("utf-8"), MAX_SNAPSHOT_NESTING)
         except (UnicodeDecodeError, ValueError) as e:
             raise ChunkError(f"chunk is not JSON: {e}", i) from None
         if not isinstance(items, list) or canonical(items) != raw:

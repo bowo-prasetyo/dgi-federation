@@ -10,7 +10,7 @@ from typing import Any
 
 from .. import acceptance, records, schemas, selection
 from ..beacon import DRAW
-from ..canonical import canonical_bytes, content_hash, hash_value
+from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
 from ..keys import verify
 from ..nodes import LEDGER_REASONS
 from ..operations import checkpoint_signing_body, register_by_of, task_key
@@ -608,7 +608,7 @@ class RoleRules:
             if not isinstance(text, str) or content_hash(text.encode("utf-8")) != inputs[role]["content_hash"]:
                 raise RegistryError(f"the {role} content is not the one its node signed")
             try:
-                parsed[role] = json.loads(text)
+                parsed[role] = parse_json(text)
             except ValueError as e:
                 raise RegistryError(f"the {role} content is not JSON") from e
         record = payload["record"]
@@ -669,7 +669,7 @@ class RoleRules:
                     content_hash(text.encode("utf-8")) != self._role_checkpoint(wf, role)["artifact"]["content_hash"]:
                 raise RegistryError(f"the {role} content is not the one its node signed")
             try:
-                parsed[role] = json.loads(text)
+                parsed[role] = parse_json(text)
             except ValueError as e:
                 raise RegistryError(f"the {role} content is not JSON") from e
         task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])

@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, lowest_relayable
-from .canonical import canonical_bytes, hash_value
+from .canonical import canonical_bytes, hash_value, parse_json
 from .consensus import (
     MAX_BLOCK_BYTES,
     Genesis,
@@ -153,7 +153,7 @@ def decode_operation(tx: str, network_id: str) -> dict[str, Any]:
     if len(tx.encode("utf-8")) > MAX_OPERATION_BYTES:
         raise StructureError(f"operation larger than {MAX_OPERATION_BYTES} bytes")
     try:
-        op = json.loads(tx)
+        op = parse_json(tx)
     except ValueError as e:
         raise StructureError(f"operation does not decode: {e}") from e
     if not isinstance(op, dict) or set(op) != OPERATION_KEYS:
