@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is proposed. Steps 1 and 2 are not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Steps 1 and 2 are not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -190,7 +190,7 @@ All five were decided as recommended (2026-12-26).
 
 ## 10. Build record (step 0: the four faults)
 
-- **Status:** **Proposed** (2026-12-26).
+- **Status:** **Accepted** (2026-12-26), by the owner, as built, with the addition of §10.1. Proposed the same day.
 
 Built on 2026-12-26. There is no new operation. The rules change in `src/dgi/validators.py`, `nodes.py`, `selection.py` and `rules/roles.py`. The tests are in `tests/test_incident_faults.py`. Steps 1 and 2 are not built.
 
