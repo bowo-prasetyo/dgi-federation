@@ -37,6 +37,7 @@ PAIRING_FIELDS = ("pairs", "won", "lost")
 WITHHELD_ANSWER = "withheld_answer"
 LIVENESS_EVENTS = ("withdrawn", "no_answer", "missed_deadline", WITHHELD_ANSWER)
 LIVENESS_FIELDS = ("assigned", "withdrawn", "no_answer", "missed_deadline")
+LAST_EVENT = "last_event"  # not a count: the height of the node's last liveness event
 # Per ordered pair of nodes and kind of task, over the workflows where the two were the
 # hypothesis and derivation contributors and both answers got a definitive result: how
 # often each was wrong, and how often both were (ADR 0001 §16). Kept for both orders.
@@ -49,13 +50,15 @@ def apply_assigned(records: dict[str, Any], *, node_id: str) -> None:
     _bump(records.setdefault("liveness", {}), (node_id,), LIVENESS_FIELDS, ["assigned"])
 
 
-def apply_liveness(records: dict[str, Any], *, node_id: str, reason: str) -> None:
-    """Count one liveness event: a role that moved on without the node's answer (ADR 0004)."""
+def apply_liveness(records: dict[str, Any], *, node_id: str, reason: str, height: int) -> None:
+    """Count one liveness event: a role that moved on without the node's answer (ADR 0004). ``height``, where it
+    was counted, is kept: a node over the liveness gate rests from its last event (ADR 0012 §3.1 item 4)."""
     if reason not in LIVENESS_EVENTS:
         raise ValueError(f"unknown liveness event {reason!r}")
     _bump(records.setdefault("liveness", {}), (node_id,), LIVENESS_FIELDS, [])
     counters = records["liveness"][node_id]
     counters[reason] = counters.get(reason, 0) + 1
+    counters[LAST_EVENT] = height
 
 
 def _bump(table: dict[str, Any], keys: tuple[str, ...], fields: tuple[str, ...], updates: list[str]) -> None:

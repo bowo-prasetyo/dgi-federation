@@ -924,7 +924,7 @@ def test_a_workflow_that_ends_insufficient_closes_its_other_roles(cfg, tasks):
     assert _grants(s, wid) == {"derivation": "closed", "review": "closed"}  # the hypothesis's are revoked
     assert not [g for g, w in m.state.open_grants.items() if w == wid]
     assert m.open_role_count() == before["open"] - 3
-    records.apply_liveness(before["records"], node_id=last, reason="no_answer")
+    records.apply_liveness(before["records"], node_id=last, reason="no_answer", height=s.net.height)
     assert m.state.records == before["records"]  # only the withdrawn node's liveness event
     last_operator = next(e["operator_id"] for e in wf.pool if e["node_id"] == last)
     assert all(m.state.withdrawals_by_operator.get(o, 0) == before["withdrawals"].get(o, 0)

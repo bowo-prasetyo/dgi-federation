@@ -245,10 +245,8 @@ class GatewayRules:
                                        ("tls_public_key", "proof-of-possession", "tls_key_signature")):
                 if not verify(g[key], self.network_id, f"proposeGatewayPolicy/{purpose}", body, s[name]):
                     raise _error(f"gateway {g['gateway_id']}: invalid {name}")
-        # One open proposal for each proposer, and any number for a version: a single one would let a hostile
-        # validator hold the place and block every change.
         subject = f"gatewayPolicy:{op}"
-        self._one_open(op, subject)  # type: ignore[attr-defined]
+        self._one_open(op)  # type: ignore[attr-defined]
         return self._open_proposal("proposeGatewayPolicy", body, {  # type: ignore[attr-defined]
             "kind": GATEWAY_POLICY, "subject": subject, "operator_id": op, "policy": body})
 

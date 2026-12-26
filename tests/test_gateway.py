@@ -1030,7 +1030,7 @@ def test_a_notice_needs_its_proposer_only_until_the_ledger_has_the_proposal(worl
 
 
 def test_another_open_proposal_for_the_node_does_not_end_a_notice(world):
-    """The ledger refuses a second proposal for a subject while one is open. That passes, so the notice stays."""
+    """The ledger takes any number for a subject (ADR 0012 §3.1 item 1), and one at a time from a proposer."""
     w = world
     node, _ = w.role("hypothesis")
     payload = w.by_validators(node, until=60, valid=50)
@@ -1040,7 +1040,7 @@ def test_another_open_proposal_for_the_node_does_not_end_a_notice(world):
                           valid_until=w.registry.height + 5)
     w.registry._append("suspendNode", other)
     w.blocks(3)
-    assert not w.registry.machine.check("suspendNode", payload).applied
+    assert w.registry.machine.check("suspendNode", payload, keep=False).applied
     assert w.ask() == (REFUSED, "restricted_by_notice")
 
 

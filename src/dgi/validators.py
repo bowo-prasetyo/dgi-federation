@@ -325,10 +325,11 @@ class ValidatorRules:
         return any(r["operator_id"] == operator_id and r["status"] == "active" and latest_power(r) > 0
                    for r in self.state.validators.values())
 
-    def _one_open(self, operator_id: str, subject: str) -> None:
+    def _one_open(self, operator_id: str) -> None:
+        """One open proposal for each proposer, and any number for a subject: a single one would let a hostile
+        validator hold the place and keep the others from theirs. What a proposal is based on is checked again
+        when it passes, so the first to pass takes effect and the rest are dropped (ADR 0012 §3.1 item 1)."""
         for pid, p in self.state.validator_proposals.items():
-            if p["subject"] == subject:
-                raise _error(f"proposal {pid} for {subject} is still open")
             if p["proposer"] == operator_id:
                 raise _error(f"operator {operator_id} has proposal {pid} open: one at a time")
 
@@ -353,7 +354,7 @@ class ValidatorRules:
         if not _int(body["power"]) or body["power"] < 1:
             raise _error("power must be a positive integer")
         self._valid_until(body["valid_until"])
-        self._one_open(op, body["validator_key"])
+        self._one_open(op)
         self._admitting[body["validator_key"]] = op
         try:
             broken = self.set_rules_broken({body["validator_key"]: body["power"]})
@@ -377,7 +378,7 @@ class ValidatorRules:
         if not _int(body["power"]) or body["power"] < 1 or body["power"] == latest_power(rec):
             raise _error("power must be a positive integer, other than the validator's")
         self._valid_until(body["valid_until"])
-        self._one_open(op, body["validator_key"])
+        self._one_open(op)
         broken = self.set_rules_broken({body["validator_key"]: body["power"]})
         if broken:
             raise _error(broken)
@@ -404,7 +405,7 @@ class ValidatorRules:
         else:
             raise _error("action is remove or reinstate")
         self._valid_until(body["valid_until"])
-        self._one_open(op, body["validator_key"])
+        self._one_open(op)
         if action == REINSTATE or latest_power(rec) > 0:
             broken = self.set_rules_broken(changes)
             if broken:
@@ -427,7 +428,7 @@ class ValidatorRules:
         if body["version"] != current + 1:
             raise _error(f"operator {subject}'s affiliation is at version {current}: a change is version {current + 1}")
         self._valid_until(body["valid_until"])
-        self._one_open(op, f"operator:{subject}")
+        self._one_open(op)
         return self._open_proposal("proposeAffiliation", body, {
             "kind": AFFILIATION, "subject": f"operator:{subject}", "operator_id": subject, "group": body["group"],
             "version": body["version"], "last_change": None})

@@ -65,6 +65,7 @@ from .registry import (
     build_missed_deadline,
     build_publish_answer,
     build_reveal,
+    build_withdrawal_request,
     build_workflow_registration,
     check_result_dict,
     checks_commitment,
@@ -544,6 +545,12 @@ class Workflow:
                 return None
             node_id = holder["node_id"]
             grant_id = self.registry.active_grant(wf, role, node_id)
+            stopped = self._stopped(wf, node_id, grant_id)
+            if stopped is not None:  # it can record nothing: the role moves on without waiting for its deadline
+                self.registry.record_withdrawal(self.registry.prepare_withdrawal(build_withdrawal_request(
+                    self.registry.network_id, workflow_id=wid, role=role, node_id=node_id, reason=stopped,
+                    signer_kind="ledger", signer_id="", key=None)))
+                continue
             try:
                 rep = self.requester.request(node_id, kind, {**payload, "workflow_id": wid, "role": role,
                                                              "grant_id": grant_id})
@@ -557,6 +564,14 @@ class Workflow:
                 continue
             self.registry.record_checkpoint(rep["checkpoint"])
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
+
+    def _stopped(self, wf: Any, node_id: str, grant_id: str | None) -> str | None:
+        """Why the ledger says the holder of a role can't contribute, as a withdrawal's reason, or None. A draw
+        may name a node that its operator has suspended or taken out (ADR 0012 §3.1 item 2)."""
+        if grant_id in wf.authority_revoked:
+            return "revoked"
+        status = self.registry.machine.node_status(node_id)
+        return status.lower() if status in ("Suspended", "Exited") else None
 
     def _reveal(self, task: Task, wid: str) -> None:
         """Once no role of the workflow is open: publish each contributed answer, then reveal the

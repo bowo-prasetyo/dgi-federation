@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Steps 1 and 2 are not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -187,3 +187,48 @@ All five were decided as recommended (2026-12-26).
 - **A limit on how often a containment is renewed.** The same power could open a new incident instead. The report shows renewals.
 - **Signed address records kept at gateways.** They would work, and a false one would be found by its signature. They solve only half: the node must still accept connections.
 - **Dropping messages, with nodes working from the ledger alone.** The task's text isn't on the ledger, and putting it there would publish every task for good.
+
+## 10. Build record (step 0: the four faults)
+
+- **Status:** **Accepted** (2026-12-26), by the owner, as built, with the addition of §10.1. Proposed the same day.
+
+Built on 2026-12-26. There is no new operation. The rules change in `src/dgi/validators.py`, `nodes.py`, `selection.py` and `rules/roles.py`. The tests are in `tests/test_incident_faults.py`. Steps 1 and 2 are not built.
+
+### 10.1 One addition to §3.1
+
+**A node over the liveness gate rests before each try.** §3.1 item 4 says that such a node may hold one role at a time. On a network that runs one workflow after another, a dead node never holds a second role, so that rule alone puts it back in every draw. Each time, the workflow waits for its whole deadline. The build therefore also asks that 1,000 heights have passed since the node's last liveness event (`LIVENESS_REST`).
+
+This was measured on 240 mock tasks, run one after another, with one node that never answers:
+
+| Rule | Roles the dead node was given, of which after the gate first closed | Way back for a working node |
+|---|---|---|
+| Before this step | 20, 0 | none |
+| §3.1 item 4 alone | 148, 128 | yes |
+| With the rest, as built | 21, 1 | yes |
+
+A node that works again waits once, at most 1,000 heights, and then takes one role after another. The rest starts again only if it falls silent again.
+
+### 10.2 Choices made in the build
+
+1. **Who may be tried is fixed when the pool is frozen.** A node over the gate is marked in the pool if it holds no open grant and has rested. The mark ends for good when any workflow gives the node a role. Otherwise its operator could finish or give up a role after the draw's randomness is public, and so put the node into that draw, which is what item 2 closes.
+2. **Item 3 covers every kind of silence**, not only a missed deadline. A `no_answer` or `withdrawn` isn't counted either if the validators had stopped the node, or revoked its grant, at any height of its turn. A stopped node can sign nothing, so whatever it signs after that was cut short.
+3. **The validators' last suspension stays in the node's record after it has ended**, whether it ran out or was lifted, and also after the node's exit. A suspension that renews one still in force keeps its beginning. Without this, a deadline missed under a suspension would be counted once the suspension was over.
+4. **A run moves on at once from a drawn node that its operator stopped.** It records the withdrawal for `suspended`, `exited` or `revoked` itself, and doesn't wait for the deadline.
+5. **Three result schemas list what the draws report.** The schemas for `roleAssignment`, `assignCorroboration` and `recordWithdrawal` lacked some of `inactive_nodes`, `liveness_excluded` and `liveness_readmitted`. The state machine doesn't apply these schemas, so nothing was refused, but the specification was incomplete.
+
+### 10.3 Limits
+
+- **Only the validators' latest suspension is kept.** If two separate ones touch the same turn, only the later is considered.
+- **All validators must upgrade together.** The draws and the state differ from the version before. A chain with an operator's suspension, or a node over the gate, may not replay on the new version.
+
+### 10.4 Checks (§6, step 0)
+
+| Check | Result |
+|---|---|
+| 1. The shield | Closed for a node, a grant and a validator, on the ledger; for a node also as a notice at a gateway. Every kind of proposal for an existing subject (suspend, lift, change power, remove, group) is tried in pairs, in both orders, in one block and in two. The first to pass applies as if it were alone; the other is dropped. An admission is not paired: it needs the new validator's own signature, so nobody else can hold its place |
+| 2. The draw | The assignment, a replacement and the third solver's draw are the same after an operator's suspension or exit, and the assignment also after a reinstatement. The case of §2 item 2 gives the first node the role. The validators' suspension still changes the draw |
+| 3. Silence | The case of §2 item 3 counts nothing. The same holds when the suspension ran out, was lifted or renewed, or when the node then exited. A deadline missed before a suspension, or in a turn after it ended, counts as before |
+| 4. The liveness gate | A node over the gate gets one role, no second one while it is open, and is back under the gate after the arithmetic number of roles, by operations alone |
+| Mutants | 20 single faults put into the new rules, one at a time, are each caught. Two were caught only after a case was added for them: a suspension lifted after the deadline, and one lifted before an exit |
+| Full suite | 1,610 passed, 1 skipped, 1 failed: an older test that called a changed function without its new height argument. That test was corrected, two cases were added to the new tests, and both files then passed. The 105 tests on CometBFT all pass. The tests of attacks on its rounds need a special build and run only in CI |
+| Two mock experiments, against the version before | The reports are identical |

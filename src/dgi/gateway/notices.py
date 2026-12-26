@@ -89,7 +89,7 @@ def _still_authorized(machine: StateMachine, height: int, notice: dict[str, Any]
     since the gateway took the notice. The approvals' signatures were checked then.
 
     Only what can't be a passing state of the ledger is asked here. The ledger also refuses a proposal while
-    another is open for its subject or its proposer: that ends, so it doesn't end a notice."""
+    its proposer has another open: that ends, so it doesn't end a notice."""
     body = notice["payload"]["body"]
     proposal = machine.state.validator_proposals.get(proposal_id(notice["operation"], body))
     keys = {a["body"]["validator_key"] for a in notice["approvals"]}

@@ -132,12 +132,20 @@ class NodeRules:
             return None
         return node_status(rec, self._exec_height() if height is None else height)  # type: ignore[attr-defined]
 
-    def inactive_nodes(self, node_ids: Any) -> frozenset[str]:
-        """Of ``node_ids``, those that are not Active at the executing height: no draw takes them
-        (§36.3 item 7)."""
+    def stopped_nodes(self, pool: list[dict[str, Any]]) -> frozenset[str]:
+        """The nodes of a frozen pool that no draw takes: those the validators suspend at the executing height.
+        Each was Active when the pool was frozen, so what its operator did to it since, a suspension or an exit,
+        came when the draw's randomness may have been known. It changes no draw: the node is drawn, and its role
+        moves on (ADR 0012 §3.1 item 2, amending ADR 0007 §36.3 item 7)."""
         h = self._exec_height()  # type: ignore[attr-defined]
-        return frozenset(n for n in node_ids
-                         if n not in self.state.nodes or node_status(self.state.nodes[n], h) != "Active")
+        return frozenset(e["node_id"] for e in pool
+                         if (s := self.state.nodes[e["node_id"]].suspensions.get(BY_VALIDATORS)) and in_force(s, h))
+
+    def stopped_by_validators(self, node_id: str, first: int, last: int) -> bool:
+        """Did a suspension by the validators hold at a height from ``first`` to ``last``? Only their latest is
+        kept, and one that renews another in force keeps its beginning."""
+        s = self.state.nodes[node_id].suspensions.get(BY_VALIDATORS)
+        return s is not None and s["from"] <= last and s["until"] > first
 
     # -- checks shared by the operations ----------------------------------------------------
     def _node_body(self, payload: Any, keys: set[str], sigs: set[str], what: str) -> dict[str, Any]:
@@ -188,7 +196,7 @@ class NodeRules:
 
     def _node_proposal(self, operation: str, body: dict[str, Any], record: dict[str, Any]) -> Any:
         self._valid_until(body["valid_until"])  # type: ignore[attr-defined]
-        self._one_open(body["operator_id"], record["subject"])  # type: ignore[attr-defined]
+        self._one_open(body["operator_id"])  # type: ignore[attr-defined]
         return self._open_proposal(operation, body, record)  # type: ignore[attr-defined]
 
     def _change_node(self, rec: NodeRecord) -> None:
@@ -344,7 +352,8 @@ class NodeRules:
         def commit() -> None:  # accepted whatever its suspensions: no one can be made to stay (§36.3 item 6)
             h = self._exec_height()  # type: ignore[attr-defined]
             rec.status, rec.exited_at = "Exited", h
-            rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h)}
+            # Those in force say how it left; the validators' last one, what it can't be blamed for (ADR 0012).
+            rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h) or k == BY_VALIDATORS}
             rec.model, rec.runtime, rec.infrastructure, rec.provenance_history = {}, {}, [], []
             rec.operator_version += 1
             self._change_node(rec)
@@ -368,13 +377,16 @@ class NodeRules:
         if prop["kind"] == SUSPEND_NODE:
             if prop["until"] <= height:
                 return
-            rec.suspensions[BY_VALIDATORS] = {"reason_hash": prop["reason_hash"], "from": height,
+            held = rec.suspensions.get(BY_VALIDATORS)
+            since = held["from"] if held is not None and in_force(held, height) else height
+            rec.suspensions[BY_VALIDATORS] = {"reason_hash": prop["reason_hash"], "from": since,
                                               "until": prop["until"]}
         else:
             s = rec.suspensions.get(BY_VALIDATORS)
             if s is None or not in_force(s, height):
                 return
-            del rec.suspensions[BY_VALIDATORS]
+            # Kept as one that has ended: no silence in it counts against the node (ADR 0012 §3.1 item 3).
+            rec.suspensions[BY_VALIDATORS] = {**s, "until": height}
         rec.validators_version += 1
         self._change_node(rec)
 

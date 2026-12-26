@@ -52,7 +52,7 @@ Two consequences were real gaps, not just untidy:
 
 8. **A separate liveness record.** Per node, over every kind of task and every role: role grants issued (`assigned`) and each kind of event. It is content-blind on purpose: it does not ask which tasks a node went quiet on.
 
-9. **The liveness gate.** A node whose roles moved on without its answer in more than 25% of its grants, once it has at least 20 grants, is not drawn (a published threshold, like the others in ADR 0001, and not a ranking). If fewer than three operators would be left, left-out nodes are re-admitted, the least silent first. The thresholds go in the workflow's requirements (`liveness`) when they differ from these defaults. A fixed assignment is never gated.
+9. **The liveness gate.** A node whose roles moved on without its answer in more than 25% of its grants, once it has at least 20 grants, is not drawn (a published threshold, like the others in ADR 0001, and not a ranking). If fewer than three operators would be left, left-out nodes are re-admitted, the least silent first. The thresholds go in the workflow's requirements (`liveness`) when they differ from these defaults. A fixed assignment is never gated. *(Amended by ADR 0012 §3.1 item 4 and §10: a node over the gate is tried again, one role at a time, 1,000 heights after its last event.)*
 
 ## 4. Why §15's lost pair goes
 
