@@ -1,6 +1,6 @@
 # ADR 0011: Gateways on the ledger, and on the network
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built; its build record (§9) is **Proposed**. Step 2 (§3.2) is not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-26. Step 1 (§3.1) is built, and its build record (§9) is accepted (2026-12-26). Step 2 (§3.2) is not built.
 - **Depends on:** [ADR 0010](0010-authorization-gateways.md), which built gateways off the ledger and in one process, and left this part to a later decision (its §7 items 1 to 3 and 5); [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals) and Amendment 10 (checker operators run no nodes)
 - **Date:** 2026-12-26
 - **Spec sections:** §8.2 (on-chain data), §8.11 (usage limits), §10 (gateways), and Phase 3 of the roadmap
@@ -138,7 +138,7 @@ All four were decided as recommended (2026-12-26).
 
 ## 9. Build record (step 1: on the ledger)
 
-- **Status:** **Proposed** (2026-12-26), for the owner to accept.
+- **Status:** **Accepted** (2026-12-26), by the owner, as built. Proposed the same day.
 
 Built on 2026-12-26. The ledger's rules are in `src/dgi/gateways.py`, with three new operations: `proposeGatewayPolicy`, `exitGateway` and `anchorGatewayLog`. A gateway made without a policy document (`Gateway(None, …)`) takes its policies from the ledger, and `reconcile(…, None, …)` takes them from the blocks. Nothing changes for a network with no policy.
 
