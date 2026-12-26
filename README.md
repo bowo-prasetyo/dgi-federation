@@ -28,7 +28,7 @@ All of this runs as local processes on one machine, in the tests and CI. It has 
 
 Phase 3 (operational and constitutional integration) has its first part built, under [ADR 0010](docs/decisions/0010-authorization-gateways.md): an **authorization gateway**, off by default. It decides each model call, artifact read and artifact write from its own replica of the ledger. When the chain is down, work within fixed limits continues, reading another node's work waits, and an operator's signed suspension takes effect before the chain records it. Its signed log is reconciled with the ledger afterwards. See [An authorization gateway](#an-authorization-gateway).
 
-The second part is half built, under [ADR 0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md): validators can approve the gateways and their limits on the ledger, each grant keeps the policy it was issued under, and gateways record their logs' heads there, so that a restored old log is found. Gateways on separate hosts come next.
+The second part is built, under [ADR 0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md): validators can approve the gateways and their limits on the ledger, each grant keeps the policy it was issued under, and gateways record their logs' heads there, so that a restored old log is found. Each gateway can run as its own process, reached over TLS pinned to its key on the ledger; it alone holds the artifacts, and nodes and requesters read them only through it.
 
 What Phase 1 built, and still runs:
 
@@ -93,7 +93,12 @@ Results are the same as without it. With `--state-dir`, the gateway keeps a sign
 dgi gateway-reconcile --state-dir .dgi --network-id dgi-local-mock
 ```
 
-In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)).
+In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)). A gateway of its own process does. Once the validators have approved it, run it beside a full CometBFT node that is not a validator ([ADR 0011 §3.2](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md#32-on-the-network)):
+
+```bash
+dgi gateway serve --gateway-id gw-0 --genesis genesis.json --rpc http://127.0.0.1:26657 \
+  --state-dir gateway-state --log-key log.key --tls-key tls.key --listen 0.0.0.0:8443
+```
 
 ### Task-scoped roles: a pool and the A–F experiment
 

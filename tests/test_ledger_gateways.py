@@ -33,6 +33,7 @@ from dgi.gateway import (
     ReconcileError,
     reconcile,
 )
+from dgi.gateway.policy import ACTIONS
 from dgi.gateways import (
     LIMITED_ACTIONS,
     build_anchor,
@@ -491,7 +492,7 @@ def test_a_stopped_gateway_allows_nothing_once_it_sees_it_and_its_share_is_lost(
 def test_a_use_judged_by_another_policy_is_a_violation(monkeypatch):
     w = LedgerWorld(monkeypatch)
     other = replace(GatewayPolicy(w.net, (("gw-0", keys_of("gw-0")[1].public),)), limits=dict.fromkeys(
-        (CALL_MODEL, READ_ARTIFACT, WRITE_ARTIFACT), 9))
+        ACTIONS, 9))
     monkeypatch.setattr("dgi.gateway.policy.Policies.governing", lambda *a: other)
     assert w.used(0) == 8
     monkeypatch.undo()

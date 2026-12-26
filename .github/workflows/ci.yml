@@ -117,8 +117,17 @@ jobs:
             tests/test_extension_vectors.py tests/test_block_interval.py tests/test_submit_fanout.py \
             tests/test_cometbft_validators.py tests/test_cometbft_state_sync.py \
             tests/test_cometbft_nodes.py tests/test_cometbft_beacon.py tests/test_cometbft_gateway.py \
+            tests/test_cometbft_gateway_network.py \
             tests/test_abci_socket.py -v -s \
             --basetemp=.cmt-tmp
+      - name: A node with a user of its own, on its gateway's host, does not get the hypothesis (ADR 0011 §5 check 9)
+        run: |
+          # As root, which the step above skips: the node's code runs as a user the gateway's files are closed to.
+          sudo env "PATH=$PATH" DGI_COMETBFT_BIN="$HOME/cometbft-bin/cometbft" "$(which python)" -m pytest \
+            tests/test_cometbft_gateway_network.py -k derivation_node -v -s -p no:cacheprovider --basetemp=/tmp/dgi-confinement \
+            | tee .confinement.txt
+          grep -q "1 passed" .confinement.txt  # not skipped
+          sudo rm -rf /tmp/dgi-confinement
       - name: The mock runs on four validators equal the single-validator orderer's (ADR 0007 §19)
         run: |
           export DGI_COMETBFT_BIN=~/cometbft-bin/cometbft

@@ -33,6 +33,7 @@ import urllib.request
 import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .. import environment
@@ -56,10 +57,10 @@ def _never_arrived(e: OSError) -> bool:
     return isinstance(getattr(e, "reason", e), ConnectionRefusedError)
 
 
-def _get(url: str) -> dict[str, Any]:
+def _get(url: str, timeout: float = 10) -> dict[str, Any]:
     """A CometBFT RPC call. An error comes back as HTTP 500 with a JSON body: both are returned."""
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         body = e.read()
@@ -98,8 +99,92 @@ class Node:
         return self.cmt is not None and self.cmt.poll() is None
 
 
+class Rpc:
+    """Calls to CometBFT nodes, by index: ``url`` gives each one's RPC address."""
+
+    rpc_timeout = 10.0
+
+    def url(self, i: int) -> str:
+        raise NotImplementedError
+
+    def rpc(self, i: int, method: str, **params: Any) -> Any:
+        query = urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, str) and not v.startswith("0x") else v
+                                       for k, v in params.items()})
+        body = _get(f"{self.url(i)}/{method}" + (f"?{query}" if query else ""), self.rpc_timeout)
+        if "error" in body:
+            raise RuntimeError(f"{method} on validator {i}: {body['error']}")
+        return body["result"]
+
+    def height(self, i: int = 0) -> int:
+        return int(self.rpc(i, "status")["sync_info"]["latest_block_height"])
+
+    def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
+        """CheckTx of ``tx`` on validator ``i``: (code, log), or the error if the call failed.
+        An operation already in the validator's cache counts as admitted. An error after which
+        the operation may have arrived (a timeout, a connection cut off, an answer that is not
+        an RPC answer) is :class:`Unsure`: the validator may have admitted it."""
+        raw = "0x" + tx.encode("utf-8").hex()
+        try:
+            body = _get(f"{self.url(i)}/broadcast_tx_sync?tx={raw}", self.rpc_timeout)
+        except OSError as e:
+            return f"validator {i}: {e}" if _never_arrived(e) else Unsure(f"validator {i}: {e}")
+        except (RuntimeError, ValueError) as e:  # not an RPC answer
+            return Unsure(f"validator {i}: {e}")
+        if "error" in body:
+            if "tx already exists in cache" in json.dumps(body["error"]):
+                return 0, ""
+            return f"validator {i}: {body['error']}"
+        return int(body["result"]["code"]), body["result"].get("log", "")
+
+    def block(self, height: int, i: int = 0) -> dict[str, Any]:
+        """The block at ``height``: its hash, proposer, last commit round and operations."""
+        b = self.rpc(i, "block", height=height)
+        txs = [base64.b64decode(tx).decode("utf-8") for tx in b["block"]["data"]["txs"] or []]
+        last_commit = b["block"]["last_commit"]
+        # The last commit's signers and the double-sign evidence, as FinalizeBlock gives them to the
+        # application (Amendment 17): from the block itself, so every reader gets the same.
+        signers = sorted(s["validator_address"].upper() for s in last_commit.get("signatures") or []
+                         if int(s["block_id_flag"]) == 2)
+        evidence = sorted({e["value"]["vote_a"]["validator_address"].upper()
+                           for e in (b["block"].get("evidence") or {}).get("evidence") or []
+                           if e.get("type") == "tendermint/DuplicateVoteEvidence"})
+        return {"hash": b["block_id"]["hash"], "proposer": b["block"]["header"]["proposer_address"],
+                "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": last_commit["round"],
+                "txs": txs, "signers": signers if last_commit.get("signatures") else None, "misbehaviour": evidence,
+                "time_ms": rfc3339_ms(b["block"]["header"]["time"])}
+
+    def results(self, height: int, i: int = 0) -> list[int]:
+        r = self.rpc(i, "block_results", height=height)
+        return [int(t.get("code", 0)) for t in r.get("txs_results") or []]
+
+    def state(self, i: int) -> dict[str, Any]:
+        """The application's committed height, app hash and registry head (ABCI query ``/state``)."""
+        r = self.rpc(i, "abci_query", path="/state")
+        return json.loads(base64.b64decode(r["response"]["value"]))
+
+    def committed(self, i: int = 0) -> int:
+        """The height validator ``i``'s application has committed. CometBFT saves a block, and
+        reports its height, before the application commits it, so this can be one below
+        ``height``: until it is not, the validator's CheckTx runs on the state before that block."""
+        return int(self.state(i)["height"])
+
+
+class FullNode(Rpc):
+    """One node that runs already, by its RPC address, for :class:`dgi.cometbft.orderer.NetworkOrderer`. It is
+    trusted: a gateway's own full node, which checks the validators' signatures (ADR 0011 §3.2 item 15)."""
+
+    n = 1
+
+    def __init__(self, address: str, timeout: float = 10.0) -> None:
+        self.address, self.rpc_timeout = address.rstrip("/"), timeout
+        self.nodes = [SimpleNamespace(running=True)]  # whether it answers is seen when it is asked
+
+    def url(self, i: int) -> str:
+        return self.address
+
+
 @dataclass
-class LocalNet:
+class LocalNet(Rpc):
     directory: Path
     chain_id: str
     binary: str = field(default_factory=lambda: os.environ.get(BINARY_ENV, "cometbft"))
@@ -125,6 +210,9 @@ class LocalNet:
     snapshot_keep: int = 2
     # The genesis's drand beacon (ADR 0009 §3 item 1); None: the stand-in.
     beacon: DrandChain | None = None
+
+    def url(self, i: int) -> str:
+        return f"http://127.0.0.1:{self.nodes[i].rpc}"
 
     # -- set up --------------------------------------------------------------------------
     def init(self) -> LocalNet:
@@ -320,19 +408,6 @@ class LocalNet:
     def close(self) -> None:
         self.stop()
 
-    # -- RPC -----------------------------------------------------------------------------
-    def rpc(self, i: int, method: str, **params: Any) -> Any:
-        query = urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, str) and not v.startswith("0x") else v
-                                       for k, v in params.items()})
-        url = f"http://127.0.0.1:{self.nodes[i].rpc}/{method}" + (f"?{query}" if query else "")
-        body = _get(url)
-        if "error" in body:
-            raise RuntimeError(f"{method} on validator {i}: {body['error']}")
-        return body["result"]
-
-    def height(self, i: int = 0) -> int:
-        return int(self.rpc(i, "status")["sync_info"]["latest_block_height"])
-
     def wait(self, predicate, timeout: float = 60, what: str = "condition") -> Any:
         end = time.monotonic() + timeout
         last: Exception | None = None
@@ -356,24 +431,6 @@ class LocalNet:
         for i in indices or [k for k in range(len(self.nodes)) if self.nodes[k].running]:
             self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
 
-    def broadcast(self, tx: str, i: int) -> tuple[int, str] | str:
-        """CheckTx of ``tx`` on validator ``i``: (code, log), or the error if the call failed.
-        An operation already in the validator's cache counts as admitted. An error after which
-        the operation may have arrived (a timeout, a connection cut off, an answer that is not
-        an RPC answer) is :class:`Unsure`: the validator may have admitted it."""
-        raw = "0x" + tx.encode("utf-8").hex()
-        try:
-            body = _get(f"http://127.0.0.1:{self.nodes[i].rpc}/broadcast_tx_sync?tx={raw}")
-        except OSError as e:
-            return f"validator {i}: {e}" if _never_arrived(e) else Unsure(f"validator {i}: {e}")
-        except (RuntimeError, ValueError) as e:  # not an RPC answer
-            return Unsure(f"validator {i}: {e}")
-        if "error" in body:
-            if "tx already exists in cache" in json.dumps(body["error"]):
-                return 0, ""
-            return f"validator {i}: {body['error']}"
-        return int(body["result"]["code"]), body["result"].get("log", "")
-
     def submit(self, tx: str, *indices: int) -> list[int]:
         """Send an operation to each validator named (all running ones by default), as a client
         does (§10.6.3 item 8). Returns the CheckTx codes. Every validator is tried; if any call
@@ -391,38 +448,6 @@ class LocalNet:
         if errors:
             raise RuntimeError("broadcast failed: " + "; ".join(errors))
         return codes
-
-    def block(self, height: int, i: int = 0) -> dict[str, Any]:
-        """The block at ``height``: its hash, proposer, last commit round and operations."""
-        b = self.rpc(i, "block", height=height)
-        txs = [base64.b64decode(tx).decode("utf-8") for tx in b["block"]["data"]["txs"] or []]
-        last_commit = b["block"]["last_commit"]
-        # The last commit's signers and the double-sign evidence, as FinalizeBlock gives them to the
-        # application (Amendment 17): from the block itself, so every reader gets the same.
-        signers = sorted(s["validator_address"].upper() for s in last_commit.get("signatures") or []
-                         if int(s["block_id_flag"]) == 2)
-        evidence = sorted({e["value"]["vote_a"]["validator_address"].upper()
-                           for e in (b["block"].get("evidence") or {}).get("evidence") or []
-                           if e.get("type") == "tendermint/DuplicateVoteEvidence"})
-        return {"hash": b["block_id"]["hash"], "proposer": b["block"]["header"]["proposer_address"],
-                "app_hash": b["block"]["header"]["app_hash"], "last_commit_round": last_commit["round"],
-                "txs": txs, "signers": signers if last_commit.get("signatures") else None, "misbehaviour": evidence,
-                "time_ms": rfc3339_ms(b["block"]["header"]["time"])}
-
-    def results(self, height: int, i: int = 0) -> list[int]:
-        r = self.rpc(i, "block_results", height=height)
-        return [int(t.get("code", 0)) for t in r.get("txs_results") or []]
-
-    def state(self, i: int) -> dict[str, Any]:
-        """The application's committed height, app hash and registry head (ABCI query ``/state``)."""
-        r = self.rpc(i, "abci_query", path="/state")
-        return json.loads(base64.b64decode(r["response"]["value"]))
-
-    def committed(self, i: int = 0) -> int:
-        """The height validator ``i``'s application has committed. CometBFT saves a block, and
-        reports its height, before the application commits it, so this can be one below
-        ``height``: until it is not, the validator's CheckTx runs on the state before that block."""
-        return int(self.state(i)["height"])
 
     def validator_operator(self, i: int) -> str:
         """The operator of node ``i``'s validator (Amendment 17): its own, in this harness."""

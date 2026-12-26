@@ -17,7 +17,14 @@ from ..keys import verify
 from ..orderer import Application, Block, BlockStore, RecoveryError
 from ..registry import StateMachine
 from ..rules import operation_id
-from .authority import restricted, signed_by_node, unauthorized
+from .authority import (
+    caller,
+    caller_key,
+    restricted,
+    signed_by_caller,
+    targets,
+    unauthorized,
+)
 from .log import EVENT_PURPOSE, check_events, check_signatures
 from .notices import (
     ANSWERED,
@@ -274,8 +281,7 @@ def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: 
             totals[body["outcome"]] += 1
             if body["outcome"] == ALLOWED:
                 asked = body["request"]["body"]
-                targets = (["node", asked["node_id"]], ["grant", asked["grant_id"]])
-                uses.append(_Use(gid, event, any(n.notice["target"] in targets for n in active.values())))
+                uses.append(_Use(gid, event, any(n.notice["target"] in targets(asked) for n in active.values())))
         elif event["kind"] == "notice":
             held = _Notice(gid, event)
             notices.append(held)
@@ -301,7 +307,7 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policie
     for n in notices:
         if n.outcome is None:  # one whose id is not its payload's names no operation of the ledger
             wanted.setdefault(n.notice["id"], []).append(n)
-    seen_requests: dict[str, set[int]] = {}  # "<gateway>/<node>" -> sequences used
+    seen_requests: dict[str, set[int]] = {}  # "<gateway>/<caller>" -> sequences used
     open_uses: list[_Use] = []  # decided, and their upper height not reached
     top = entries = 0
     for height, app_hash, machine in replay(genesis, blocks):
@@ -317,7 +323,7 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policie
             _judge_notice(policies, machine, n, height, app_hash)
         for u in open_uses:  # what the gateway could not see when it decided
             reason = restricted(machine, u.body)
-            if reason is None and machine.state.nodes[u.body["node_id"]].public_key != u.key:
+            if reason is None and caller_key(machine, u.body) != u.key:
                 reason = "key_rotated"
             if reason is None and policies.not_serving(machine, u.gateway_id, u.policy) == STOPPED:
                 reason = STOPPED
@@ -329,14 +335,14 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policie
                 continue
             u.policy = policies.governing(machine, u.body)
             reason = _against_the_rules(genesis, policies, machine, u)
-            sequences = seen_requests.setdefault(f"{u.gateway_id}/{u.body['node_id']}", set())
+            sequences = seen_requests.setdefault(f"{u.gateway_id}/{caller(u.body)}", set())
             if u.body["sequence"] in sequences:
                 reason = reason or "replayed"
             sequences.add(u.body["sequence"])
             if reason is not None:
                 u.find(VIOLATION, reason, height)
                 continue
-            u.key = machine.state.nodes[u.body["node_id"]].public_key
+            u.key = caller_key(machine, u.body)
             open_uses.append(u)
         for u in open_uses:
             if height >= u.view["upper"]:
@@ -423,7 +429,7 @@ def _against_the_rules(genesis: Genesis, policies: Policies, machine: StateMachi
     height, upper, observed = view["height"], view["upper"], view["observed_at"]
     if (body["network_id"], body["gateway_id"]) != (genesis.chain_id, u.gateway_id):
         return "misaddressed"
-    if not signed_by_node(machine, u.request):
+    if not signed_by_caller(machine, u.request):
         return "unauthenticated"
     policy = u.policy
     idle = policies.not_serving(machine, u.gateway_id, policy)

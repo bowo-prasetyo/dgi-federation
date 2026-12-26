@@ -43,7 +43,7 @@ from typing import Any
 from ..consensus import ConsensusParams, Genesis, hash_bytes, hash_text
 from ..orderer import Application, Block, BlockStore
 from ..registry import Result, StateMachine
-from .net import LocalNet, Unsure
+from .net import FullNode, LocalNet, Unsure
 
 ORDERER_ENV = "DGI_ORDERER"
 INTERVAL_ENV = "DGI_COMETBFT_BLOCK_INTERVAL_MS"
@@ -198,7 +198,7 @@ class NetworkOrderer:
     # payloads prepared for the next height (§11.2).
     requests_only = True
 
-    def __init__(self, net: LocalNet, genesis: Genesis, view_path: Path | None = None, *,
+    def __init__(self, net: LocalNet | FullNode, genesis: Genesis, view_path: Path | None = None, *,
                  clock: bool = False, timeout: float = 120) -> None:
         self.net, self.genesis, self.clock, self.timeout = net, genesis, clock, timeout
         self.network_id = genesis.chain_id
@@ -239,22 +239,26 @@ class NetworkOrderer:
             top = self.net.committed(source) if until is None else until
             out = []
             while self.app.info()[0] < top:
-                height = self.app.info()[0] + 1
-                raw = self.net.block(height, source)
-                self._confirm(height - 1, raw["app_hash"])
-                _, app_hash = self.app.info()
-                block = Block(chain_id=self.network_id, height=height, last_block_hash=self.app.last_block_hash,
-                              last_app_hash=app_hash, last_commit_round=int(raw["last_commit_round"]),
-                              txs=tuple(raw["txs"]), engine_hash=hash_text(bytes.fromhex(raw["hash"])),
-                              misbehaviour=tuple(raw["misbehaviour"]),
-                              signers=None if raw["signers"] is None else tuple(raw["signers"]),
-                              time_ms=raw["time_ms"] if self.genesis.beacon is not None else None)
-                with self.app.lock:
-                    results, app_hash = self.app.finalize_block(block)
-                    self.app.commit()
-                self.app_hashes[height] = app_hash
-                out.append((block, results))
+                out.append(self.run(self.net.block(self.app.info()[0] + 1, source)))
             return out
+
+    def run(self, raw: dict[str, Any]) -> tuple[Block, list[Result]]:
+        """Run the block after the follower's height, as :meth:`dgi.cometbft.net.Rpc.block` gives it."""
+        with self.lock:
+            top, app_hash = self.app.info()
+            height = top + 1
+            self._confirm(top, raw["app_hash"])
+            block = Block(chain_id=self.network_id, height=height, last_block_hash=self.app.last_block_hash,
+                          last_app_hash=app_hash, last_commit_round=int(raw["last_commit_round"]),
+                          txs=tuple(raw["txs"]), engine_hash=hash_text(bytes.fromhex(raw["hash"])),
+                          misbehaviour=tuple(raw["misbehaviour"]),
+                          signers=None if raw["signers"] is None else tuple(raw["signers"]),
+                          time_ms=raw["time_ms"] if self.genesis.beacon is not None else None)
+            with self.app.lock:
+                results, app_hash = self.app.finalize_block(block)
+                self.app.commit()
+            self.app_hashes[height] = app_hash
+            return block, results
 
     def _confirm(self, height: int, header_app_hash: str) -> None:
         """Block ``height + 1``'s header names the app hash after ``height``: it must be ours."""

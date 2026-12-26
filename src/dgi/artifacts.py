@@ -8,6 +8,8 @@ challenges come in Phase 4.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,8 +44,21 @@ class ArtifactStore:
             path = self._path(digest)
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
+                # Whole or not at all: a part left by a crash would stand in the way of the same content for good.
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", delete=False) as f:
+                    try:
+                        f.write(data)
+                        f.flush()
+                        os.fsync(f.fileno())
+                        os.replace(f.name, path)
+                    except BaseException:
+                        Path(f.name).unlink(missing_ok=True)
+                        raise
         return digest
+
+    def location(self, digest: str) -> str:
+        """Where a checkpoint says the content is (``content_location``)."""
+        return f"local-store:{digest}"
 
     def put_json(self, value: Any) -> str:
         return self.put(canonical_bytes(value))

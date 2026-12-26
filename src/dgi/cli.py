@@ -491,6 +491,36 @@ def test_system_read_only():
 _SANDBOX_PROBE_TESTS = f"CHECKER_FILES = {str(Path(__file__).resolve().parent)!r}\n" + _SANDBOX_PROBE_TESTS
 
 
+def _cmd_gateway_serve(args: argparse.Namespace) -> int:
+    """Run one of the ledger's gateways (ADR 0011 §3.2), until it is told to stop or can't go on."""
+    import signal
+
+    from .gateway.server import open_gateway
+    from .keys import KeyPair
+
+    try:
+        host, _, port = args.listen.rpartition(":")
+        service = open_gateway(
+            args.gateway_id, genesis=Path(args.genesis), rpc=args.rpc, state_dir=Path(args.state_dir),
+            log_key=KeyPair.load(Path(args.log_key)), tls_key=KeyPair.load(Path(args.tls_key)),
+            listen=(host.strip("[]"), int(port)), witness=Path(args.witness) if args.witness else None)
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RuntimeError) as e:  # a damaged or rolled-back log among them
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: service.stopping.set())
+    host, port = service.server.server_address[:2]
+    print(f"gateway {args.gateway_id} listens on {host}:{port}", flush=True)
+    why = service.start().wait()
+    service.stop()
+    if why is not None:
+        print(f"gateway {args.gateway_id} stopped: {type(why).__name__}: {why}", file=sys.stderr)
+    return 0 if why is None else 1
+
+
 def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     """Relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5): ask a node which
     rounds its network waits on (``/beacon``, the lowest 2C), fetch them from drand's relays, verify
@@ -765,6 +795,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--state-dir", required=True)
     p.add_argument("--network-id", required=True)
     p.set_defaults(func=_cmd_reconcile)
+
+    p = sub.add_parser("gateway", help="an authorization gateway of the ledger, as a process of its own (ADR 0011)")
+    p = p.add_subparsers(dest="gateway_command", required=True).add_parser(
+        "serve", help="serve callers over TLS, following the gateway's own full CometBFT node")
+    p.add_argument("--gateway-id", required=True, help="its id in the ledger's policy")
+    p.add_argument("--genesis", required=True, help="the network's genesis.json")
+    p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the RPC address of the gateway's own full node, "
+                                                                   "which it trusts")
+    p.add_argument("--state-dir", required=True, help="its log and its artifacts: readable by the gateway's user only")
+    p.add_argument("--log-key", required=True, help="the file of its log key")
+    p.add_argument("--tls-key", required=True, help="the file of its TLS key")
+    p.add_argument("--listen", required=True, help="host:port to listen on")
+    p.add_argument("--witness", help="a file on another medium that holds the log's head (ADR 0010 §9)")
+    p.set_defaults(func=_cmd_gateway_serve)
 
     p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
                                           "(ADR 0007 §34.3 item 9)")
