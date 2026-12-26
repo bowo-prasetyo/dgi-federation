@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 from test_gateway import OKEYS, Follower
@@ -48,6 +49,7 @@ from dgi.orderer import Block
 from dgi.registry import build_withdrawal_request
 
 HOST = "127.0.0.1"
+BLIND = ANY  # each signed content carries its node's blind (ADR 0005 §6)
 
 
 def free_ports(n: int) -> list[int]:
@@ -245,7 +247,7 @@ def test_an_exchange_cut_anywhere_and_asked_again_is_counted_once(make):
     cut.seen.clear()
     data = read()
     up, down = cut.seen[-1]
-    assert json.loads(data) == {"answer": "hypothesis"}
+    assert json.loads(data) == {"answer": "hypothesis", "blind": BLIND}
     used, points = w.counted(), 0
     for limits in [(n, None) for n in range(1, up, up // 12)] + [(None, n) for n in range(1, down, down // 24)] \
             + [(None, down - 1)]:
@@ -537,12 +539,12 @@ def test_an_artifact_is_asked_for_where_its_checkpoint_says_and_a_miss_costs_not
     where = w.artifact("hypothesis")["content_location"]
     assert where == f"gateway:gw-{holder}:{digest}" and w.stores[holder].has(digest) and not w.stores[1 - holder].has(digest)
     w.servers[1 - holder] = w.serve(1 - holder)
-    assert json.loads(w.access("review").get(digest)) == {"answer": "hypothesis"}
+    assert json.loads(w.access("review").get(digest)) == {"answer": "hypothesis", "blind": BLIND}
     assert w.counted(1 - holder) == 0  # only the one named was asked
     d = w.gateways[1 - holder].decide(w.request("review", READ_ARTIFACT, digest, gw=1 - holder))
     assert (d.outcome, d.reason, d.receipt["event"]["body"]["use"]) == (REFUSED, "not_held", None)
     w.stores[1 - holder].put(w.stores[holder]._mem.pop(digest))  # it is not where the checkpoint says, but at the other
-    assert json.loads(w.access("review").get(digest)) == {"answer": "hypothesis"} and w.counted(1 - holder) == 1
+    assert json.loads(w.access("review").get(digest)) == {"answer": "hypothesis", "blind": BLIND} and w.counted(1 - holder) == 1
     w.stores[holder].put(w.stores[1 - holder]._mem.pop(digest))
     w.down(holder)  # lost with its gateway
     with pytest.raises(GatewayRefused, match="not_held"):
@@ -596,7 +598,7 @@ def test_the_requester_collects_its_own_workflows_work_once_no_role_is_open(make
     assert ask("hypothesis", made["hypothesis"], who=node, signer=w.fed.nodes[node].key) == (REFUSED, "unauthenticated")
     assert ask("hypothesis", made["hypothesis"]) == (ALLOWED, "authorized")
     data = w.remote().use(w.collect_request("review", made["review"]))[1]
-    assert json.loads(data) == {"answer": "review"}
+    assert json.loads(data) == {"answer": "review", "blind": BLIND}
     for _ in range(3):
         assert ask("hypothesis", made["hypothesis"]) == (ALLOWED, "authorized")
     assert ask("hypothesis", made["hypothesis"]) == (REFUSED, "share_used")  # four for each grant

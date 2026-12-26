@@ -76,6 +76,11 @@ class WorkflowState:
     synthesis_ids: set[str] = field(default_factory=set)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
     corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
+    # The requester's claim that the answers agree, on which the draw was made (ADR 0005 §6): "operator_id",
+    # who answers for it; "deadline", the first height at which it is unproved; "held", the liveness events of
+    # the third solver's role, [node_id, reason], counted only if it is proved; and "outcome", None until
+    # settled, then proved | false | unproved.
+    claim: dict[str, Any] | None = None
     sealed_score: dict[str, bool | None] | None = None  # role -> right, once scored on a sealed answer (§18)
     # Commit and reveal (ADR 0007 §7, §11.5.2), for a workflow with a real check; None otherwise:
     #   closed_at        h_close, the block after which no role of the workflow is open (§11.3)
@@ -160,6 +165,9 @@ class RegistryState:
     supplier_operators: dict[str, str] = field(default_factory=dict)  # supplier_id -> operator_id (Amendment 16)
     # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals}
     reveal_records: dict[str, dict[str, int]] = field(default_factory=dict)
+    # operator_id -> {"made": claims of agreement its requesters made, "bad": those false or unproved}
+    # (ADR 0005 §6.2 item 7).
+    claim_records: dict[str, dict[str, int]] = field(default_factory=dict)
     # Workflows with a real check whose roles are not all closed yet, and those with answers pending.
     unclosed: dict[str, None] = field(default_factory=dict)
     answer_pending: dict[str, None] = field(default_factory=dict)
@@ -266,7 +274,7 @@ class RegistryState:
 COLLECTIONS = (
     "operators", "nodes", "checkpoints", "signer_sequences", "requesters", "workflows",
     "beacons", "records", "withdrawals_by_operator", "calibration_sets", "suppliers", "open_grants",
-    "requester_operators", "supplier_operators", "reveal_records", "unclosed", "answer_pending", "schedule", "checkers",
+    "requester_operators", "supplier_operators", "reveal_records", "claim_records", "unclosed", "answer_pending", "schedule", "checkers",
     "missed_syntheses", "settlement_queue", "checkpoints_by_workflow", "workflows_by_task",
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",

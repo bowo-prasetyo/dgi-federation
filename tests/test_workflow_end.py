@@ -57,7 +57,7 @@ def _block(app, txs):
     return results
 
 
-# -- The first synthesis closes a third solver's grant (§15.2 items 1 and 3) ------------------
+# -- A synthesis waits for the third solver (§15.2 item 3, as ADR 0005 §6 changes it) ----------
 
 
 @pytest.fixture(scope="module")
@@ -110,32 +110,14 @@ def third_drawn():
     return fed, wid, gid, third["operator_id"], synthesis, checkpoint, withdrawal
 
 
-def test_the_first_synthesis_closes_the_third_solvers_grant(third_drawn):
-    fed, wid, gid, operator, synthesis, checkpoint, withdrawal = third_drawn
-    app = _replica(fed)
-    m = app.machine
-    assert m.state.workflows[wid].grant_status[gid] == "active" and gid in m.state.open_grants
-    before = {"open": m.open_role_count(), "withdrawals": dict(m.state.withdrawals_by_operator)}
-    assert _block(app, [synthesis])[0].applied
-    wf = m.state.workflows[wid]
-    assert wf.grant_status[gid] == "closed" and gid not in m.state.open_grants
-    assert m.open_role_count() == before["open"] - 1
-    assert wf.outcome != "insufficient"  # it ended with its synthesis
-    for tx in (checkpoint, withdrawal):
-        result = app.check_tx(tx)
-        assert result.code == CODE_REJECTED and "closed" in result.log
-    assert [r.code for r in _block(app, [checkpoint, withdrawal])] == [CODE_REJECTED, CODE_REJECTED]
-    # Closing recorded nothing about the third solver.
-    assert m.state.withdrawals_by_operator == before["withdrawals"]
-    assert not any(w["role"] == selection.CORROBORATION for w in wf.withdrawals)
-    assert operator not in wf.withdrawn_operators
-
-
-def test_in_the_block_of_the_synthesis_the_third_solver_may_still_contribute(third_drawn):
-    """§15.2 item 2: the end takes effect at the end of the block."""
+def test_no_synthesis_closes_the_third_solvers_grant_while_it_is_open(third_drawn):
+    """ADR 0005 §6.2 item 3 changes §15.2 item 3: a synthesis would show the third solver the answers, so it
+    waits for the role to end. In one block, it applies after the third solver's checkpoint and not before."""
     fed, wid, gid, _, synthesis, checkpoint, _ = third_drawn
     app = _replica(fed)
-    assert [r.code for r in _block(app, [synthesis, checkpoint])] == [CODE_APPLIED, CODE_APPLIED]
+    result = app.check_tx(synthesis)
+    assert result.code == CODE_REJECTED and "may still answer" in result.log
+    assert [r.code for r in _block(app, [synthesis, checkpoint])] == [CODE_REJECTED, CODE_APPLIED]
     assert app.machine.state.workflows[wid].grant_status[gid] == "used"
 
 

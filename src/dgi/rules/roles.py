@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .. import acceptance, records, schemas, selection
+from .. import acceptance, diversity, records, schemas, selection
 from ..beacon import DRAW
 from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
 from ..keys import verify
@@ -199,19 +199,17 @@ class RoleRules:
         grants, _ = self._issue(wf, [new] if new else [], proof, suffix=f".r{len(wf.withdrawals) + 1}")
         return {**request, "result": result, "grants": grants}
 
-    def prepare_corroboration(self, workflow_id: str, contents: dict[str, str]) -> dict[str, Any]:
+    def prepare_corroboration(self, workflow_id: str, signature: str) -> dict[str, Any]:
         """The ``assignCorroboration`` record: the third independent solver for an agreed answer
-        (ADR 0005), computed from the ledger alone. Anyone can call it; the registry recomputes it.
-
-        ``contents`` is the signed content of the hypothesis, derivation and review: the registry
-        draws a third solver only if they establish agreement (ADR 0006 §7)."""
+        (ADR 0005), computed from the ledger alone; the registry recomputes it. ``signature`` is
+        the requester's, on its claim that the answers agree (ADR 0005 §6)."""
         wf = self.workflow(workflow_id)
         if wf.assignment is None:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
         result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                         wf.current, wf.withdrawn_operators,
                                         self.inactive_nodes(e["node_id"] for e in wf.pool))
-        body = {"network_id": self.network_id, "workflow_id": workflow_id, "contents": dict(contents),
+        body = {"network_id": self.network_id, "workflow_id": workflow_id, "signature": signature,
                 "result": result}
         grants, _ = self._issue(wf, result["assignments"], hash_value(body), suffix="")
         return {**body, "grants": grants}
@@ -295,7 +293,9 @@ class RoleRules:
                 wf_state.checkpoint_ids.append(cp_id)
                 wf_state.grant_status[grant_id] = "used"
                 self.state.open_grants.pop(grant_id, None)
-                wf_state.contributed[cp["participants"][0]["role"]] = self._exec_height()
+                wf_state.contributed[first["role"]] = self._exec_height()
+                if first["role"] == selection.CORROBORATION:
+                    self._claim_due(wf_state)
             else:
                 self.state.signer_sequences.update(cp["signer_sequences"])
 
@@ -460,6 +460,8 @@ class RoleRules:
         if not isinstance(comparison, dict) or not set(comparison) <= set(COMPARISON_KEYS) \
                 or not isinstance(comparison.get("type"), str):
             raise RegistryError(f"comparison names how answers are compared: a 'type', and only {COMPARISON_KEYS}")
+        if acceptance.needs_third(acceptance.policy_of(body["requirements"])):
+            self._check_claims(body)
         checked = not check_is_derivable(comparison)
         if checked:
             self._check_checked_registration(body)
@@ -552,7 +554,7 @@ class RoleRules:
 
     def _validate_corroboration(self, payload: dict[str, Any]):
         request = isinstance(payload, dict) and set(payload) == REQUEST_FIELDS["assignCorroboration"]
-        if not isinstance(payload, dict) or not request and set(payload) != {"network_id", "workflow_id", "contents",
+        if not isinstance(payload, dict) or not request and set(payload) != {"network_id", "workflow_id", "signature",
                                                                             "result", "grants"}:
             raise RegistryError("malformed corroboration assignment")
         if payload["network_id"] != self.network_id:
@@ -568,10 +570,23 @@ class RoleRules:
             raise RegistryError("the workflow already has its synthesis")
         if not {"hypothesis", "derivation", "review"} <= set(wf.contributed):
             raise RegistryError("a third solver is drawn only after the hypothesis, derivation and review are recorded")
-        if not isinstance(payload["contents"], dict):
-            raise RegistryError("malformed corroboration assignment")
-        self._check_agreed(wf, payload["contents"])
-        full = self.prepare_corroboration(wf.workflow_id, payload["contents"])
+        if not check_is_derivable(wf.body["comparison"]):
+            raise RegistryError("the task has an objective check: its answers cannot be 'agreed', so no third "
+                                "solver is drawn")
+        # What the registry can see of 'agreed' it checks now, so that the claim is only about the contents,
+        # and nothing another party does later makes it false (ADR 0005 §7).
+        pair = diversity.pair_relationships(*(self.node(wf.holder(r)["node_id"]) for r in ("hypothesis", "derivation")))
+        if wf.weakened or not diversity.independence(pair)["established"]:
+            raise RegistryError("the hypothesis and derivation are not established as independent, or the assignment "
+                                "was weakened: their answers cannot be 'agreed', so no third solver is drawn")
+        # The requester claims that the answers agree, without showing them to the node drawn; its first
+        # synthesis proves it (ADR 0005 §6.2).
+        claim = {"network_id": self.network_id, "workflow_id": wf.workflow_id}
+        if not verify(wf.body["requester_public_key"], self.network_id, "assignCorroboration", claim,
+                      payload["signature"]):
+            raise RegistryError("only the workflow's requester may claim that its answers agree: invalid signature "
+                                "(ADR 0005 §6.2 item 2)")
+        full = self.prepare_corroboration(wf.workflow_id, payload["signature"])
         if not request and canonical_bytes(payload) != canonical_bytes(full):  # true is not 1 (ADR 0007 §38)
             raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
         self._validate_grants(full["grants"])
@@ -582,6 +597,10 @@ class RoleRules:
             wf.corroboration = payload["result"]
             wf.current += [dict(a) for a in payload["result"]["assignments"]]
             self._commit_grants(wf, payload["grants"])
+            operator = self._requester_operator(wf)
+            self.state.claim_records.setdefault(operator, {"made": 0, "bad": 0})["made"] += 1
+            wf.claim = {"operator_id": operator, "deadline": 0, "held": [], "outcome": None}
+            self._claim_due(wf)
 
         commit.full = payload  # type: ignore[attr-defined]
         return commit
@@ -646,43 +665,6 @@ class RoleRules:
             return self.state.checkpoints[cp_id]
         raise RegistryError(f"no {role} contribution recorded by its holder in workflow {wf.workflow_id}")
 
-    def _check_agreed(self, wf: WorkflowState, contents: Any) -> None:
-        """A third solver is drawn only for an agreed answer, and the registry establishes it (ADR 0006 §7).
-
-        Agreement is possible only where the task has no objective check; there the check outcomes
-        follow from the answers alone. So the registry recomputes the synthesis the workflow would
-        record without a third solver, from the signed contents, and requires its status to be
-        ``agreed``. Nothing is taken on trust.
-        """
-        from ..workflow import synthesis_from_contents
-
-        roles = ("hypothesis", "derivation", "review")
-        if not isinstance(contents, dict) or set(contents) != set(roles):
-            raise RegistryError("a corroboration assignment carries the hypothesis, derivation and review contents")
-        if not check_is_derivable(wf.body["comparison"]):
-            raise RegistryError("the task has an objective check: its answers cannot be 'agreed', so no third "
-                                "solver is drawn")
-        parsed = {}
-        for role in roles:
-            text = contents[role]
-            if not isinstance(text, str) or \
-                    content_hash(text.encode("utf-8")) != self._role_checkpoint(wf, role)["artifact"]["content_hash"]:
-                raise RegistryError(f"the {role} content is not the one its node signed")
-            try:
-                parsed[role] = parse_json(text)
-            except ValueError as e:
-                raise RegistryError(f"the {role} content is not JSON") from e
-        task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
-        checks = self._derived_checks(task, parsed)
-        try:
-            status = synthesis_from_contents(self, wf, task, parsed, checks["hypothesis"],
-                                             checks["derivation"])["status"]
-        except (KeyError, TypeError, ValueError) as e:
-            raise RegistryError(f"agreement cannot be established from the contents: {e}") from e
-        if status != "agreed":
-            raise RegistryError(f"the signed contents do not establish agreement (status {status!r}): no third "
-                                "solver is drawn")
-
     def _validate_withdrawal(self, payload: dict[str, Any]):
         request = isinstance(payload, dict) and set(payload) == REQUEST_FIELDS["recordWithdrawal"]
         if not isinstance(payload, dict) or not request and set(payload) != {"body", "signature", "result", "grants"}:
@@ -743,13 +725,19 @@ class RoleRules:
                                    "height": self._exec_height(), "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
             if body["reason"] not in LEDGER_REASONS:  # an authority's act, not silence (Amendment 19, §36.9)
-                records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
+                if body["role"] == selection.CORROBORATION:
+                    # Counted once the claim it was drawn on is proved: it may never have been asked (ADR 0005 §6).
+                    if wf.claim["outcome"] is None:
+                        wf.claim["held"].append([body["node_id"], body["reason"]])
+                else:
+                    records.apply_liveness(self.state.records, node_id=body["node_id"], reason=body["reason"])
             if body["role"] == selection.CORROBORATION:
                 # No third solver left is not too few participants: the agreed answer is simply not
                 # corroborated, and the workflow still records its synthesis (ADR 0005).
                 wf.current = [a for a in wf.current if a["role"] != body["role"]]
                 wf.current += [dict(a) for a in result["assignments"]]
                 self._commit_grants(wf, payload["grants"])
+                self._claim_due(wf)
                 return
             if result["outcome"] == "insufficient":
                 # The workflow ends, at the end of the block (Amendment 4, §15.2 item 2).
@@ -778,6 +766,14 @@ class RoleRules:
             raise RegistryError(f"this synthesis is already recorded for workflow {wf.workflow_id}")
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
+        if wf.claim is not None and wf.claim["outcome"] == "unproved":
+            raise RegistryError(f"workflow {wf.workflow_id} ended with no status: its claim of agreement was not proved "
+                                f"by height {wf.claim['deadline']} (ADR 0005 §6.2 item 5)")
+        if wf.claim is not None and wf.claim["outcome"] is None and self._exec_height() >= wf.claim["deadline"]:
+            raise RegistryError(f"the claim of workflow {wf.workflow_id} was not proved by height {wf.claim['deadline']}")
+        if wf.holder(selection.CORROBORATION) is not None and selection.CORROBORATION not in wf.contributed:
+            raise RegistryError(f"the third solver of workflow {wf.workflow_id} may still answer: a synthesis would "
+                                "show it the answers (ADR 0005 §6.2 item 3)")
         cr = wf.checks
         if cr is not None and cr["missed_reveal"]:
             raise RegistryError(f"workflow {wf.workflow_id} missed its reveal and ended with no status "
@@ -836,6 +832,10 @@ class RoleRules:
             first = not wf.syntheses
             wf.syntheses.append(payload)
             wf.synthesis_ids.add(synthesis_id)
+            if first and wf.claim is not None:  # the record was recomputed from what the nodes signed
+                record = payload["record"]
+                holds = record["derivation_agrees"] is True and record["review"]["verdict"] != "reject"
+                self._settle_claim(wf, "proved" if holds else "false")
             if first:  # the workflow ends, at the end of the block (Amendment 4, §15.2 item 1)
                 self._ending.setdefault(wf.workflow_id, False)
             if first and cr is not None:  # the solvers were counted at settlement (§11.5.2 item 3)

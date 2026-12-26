@@ -2,27 +2,23 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/assignCorroboration.schema.json",
   "title": "assignCorroboration",
-  "description": "Ask for the corroboration role of a workflow to be drawn. A request carries only the workflow and the contents so far; the state machine computes the assignment. A payload carrying more must equal what it computes (ADR 0007 \u00a713).",
+  "description": "Ask for a third solver, on the requester's signed claim that the hypothesis and derivation agree (ADR 0005 \u00a76). A request carries only the workflow and the signature; the state machine computes the assignment. A payload carrying more must equal what it computes (ADR 0007 \u00a713).",
   "anyOf": [
     {
       "description": "The request: the state machine computes the rest.",
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "contents",
         "network_id",
+        "signature",
         "workflow_id"
       ],
       "properties": {
-        "contents": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Each role's text, under the role's name."
-        },
         "network_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "signature": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
         },
         "workflow_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
@@ -33,20 +29,13 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "contents",
         "grants",
         "network_id",
         "result",
+        "signature",
         "workflow_id"
       ],
       "properties": {
-        "contents": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Each role's text, under the role's name."
-        },
         "grants": {
           "type": "array",
           "items": {
@@ -236,6 +225,9 @@
               "type": "array"
             }
           }
+        },
+        "signature": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
         },
         "workflow_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"

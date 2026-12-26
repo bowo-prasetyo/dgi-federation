@@ -187,6 +187,13 @@ def build_requester_registration(network_id: str, *, requester_id: str, requeste
             "requester_signature": requester_key.sign(network_id, "registerRequester/proof-of-possession", body)}
 
 
+def build_agreement_claim(network_id: str, *, workflow_id: str, requester_key: KeyPair) -> dict[str, Any]:
+    """The request of ``assignCorroboration`` (ADR 0005 §6.2 item 2): the requester's claim that the
+    answers agree, which asks for a third solver. It shows neither answer."""
+    body = {"network_id": network_id, "workflow_id": workflow_id}
+    return {**body, "signature": requester_key.sign(network_id, "assignCorroboration", body)}
+
+
 def build_supplier_registration(network_id: str, *, supplier_id: str, supplier_key: KeyPair, operator_id: str,
                                 operator_key: KeyPair) -> dict[str, Any]:
     """``registerSupplier`` (Amendment 16, §33.3 item 1): a registered operator ties a calibration

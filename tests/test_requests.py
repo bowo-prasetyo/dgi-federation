@@ -73,7 +73,7 @@ def staged():
     requests = {
         "roleAssignment": {"network_id": net, "workflow_id": wid_a},
         "assignCorroboration": {"network_id": net, "workflow_id": captured["workflow_id"],
-                                "contents": captured["contents"]},
+                                "signature": captured["signature"]},
         "recordWithdrawal": build_withdrawal_request(net, workflow_id=wid_c, role="hypothesis", node_id=hyp,
                                                      reason="no_answer", signer_kind="node", signer_id=hyp,
                                                      key=node.key),

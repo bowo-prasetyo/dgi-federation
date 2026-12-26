@@ -146,9 +146,18 @@ class FederationNode:
         self._seq = max(self._seq + 1, self.registry.next_sequence(self.node_id))
         return self._seq
 
+    def _blind(self, workflow_id: str, role: str, artifact_type: str, grant_id: str | None) -> str:
+        """256 bits only this node can compute, from a signature it never shows. In a signed content they
+        keep the content's hash, which is on the ledger, from giving away an answer someone can guess
+        (ADR 0005 §6.2 item 1). Derived, so that a run is reproducible."""
+        signature = self.key.sign(self.network_id, "contentBlind", {
+            "artifact_type": artifact_type, "grant_id": grant_id, "role": role, "workflow_id": workflow_id})
+        return hash_value({"content_blind": signature})[len("sha256:"):]
+
     # -- producing artifacts -------------------------------------------------------
     def produce(self, *, workflow_id: str, artifact_type: str, content: dict[str, Any], sequence: int,
                 parents: list[str], role: str, grant_id: str | None = None) -> Produced:
+        content = {**content, "blind": self._blind(workflow_id, role, artifact_type, grant_id)}
         store = self._access(workflow_id, grant_id) or self.store
         artifact = sign_artifact(
             network_id=self.network_id, key=self.key, node_id=self.node_id, agent_id=self.spec.agent_id,
@@ -205,6 +214,7 @@ class FederationNode:
             raise ValueError("refusing to review an artifact with an invalid signature")
         store = self._access(workflow_id, grant_id) or self.store
         hyp_content = parse_json(store.get(hypothesis.content_hash).decode("utf-8"))  # integrity-checked read
+        hyp_content.pop("blind", None)  # it says nothing about the answer: no prompt carries it (ADR 0005 §6)
         try:
             result = self._call_model(task, workflow_id, grant_id, lambda: self.provider.review(task, hyp_content))
             content = {"task_id": task.task_id, "reviewed_artifact": hypothesis.content_hash,

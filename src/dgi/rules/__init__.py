@@ -31,7 +31,7 @@ class CapError(RegistryError):
 REQUEST_FIELDS = {
     "roleAssignment": {"network_id", "workflow_id"},
     "recordWithdrawal": {"body", "signature"},
-    "assignCorroboration": {"network_id", "workflow_id", "contents"},
+    "assignCorroboration": {"network_id", "workflow_id", "signature"},
 }
 
 

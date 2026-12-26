@@ -68,6 +68,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     _result,
     beacon_value,
     build_activation,
+    build_agreement_claim,
     build_attestation,
     build_checker_registration,
     build_missed_deadline,
