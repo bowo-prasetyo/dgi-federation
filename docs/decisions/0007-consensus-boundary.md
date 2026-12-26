@@ -3378,3 +3378,5 @@ The tests import functions this fix adds, so they cannot run on the code before 
 | A gate that closes at the start of a block (ADR 0005 §7.3) | `::test_a_validation_kept_before_a_scheduled_change_is_not_used_after_it`, `tests/test_commit_reveal.py::test_the_gate_reads_what_the_block_counted_first` | pass: both validators put the registration on probation |
 
 Seven single changes to the rule, each undoing one part of it, each made a test fail.
+
+10. **The suite:** 1568 passed and 1 skipped without a CometBFT binary, and 105 passed, none skipped, in the CometBFT test files (the round attack's own, which needs a patched binary, runs in CI). `ruff` finds nothing new.
