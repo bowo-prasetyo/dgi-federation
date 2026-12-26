@@ -163,11 +163,12 @@ class RegistryState:
     # Commit and reveal (ADR 0007 §7, §11.4, §11.5.2).
     requester_operators: dict[str, str] = field(default_factory=dict)  # requester_id -> operator_id
     supplier_operators: dict[str, str] = field(default_factory=dict)  # supplier_id -> operator_id (Amendment 16)
-    # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals}
-    reveal_records: dict[str, dict[str, int]] = field(default_factory=dict)
+    # operator_id -> {"due": workflows with a real check past their reveal deadline, "missed": missed reveals},
+    # and "probation" once it was over the gate: the last workflow it registered then (ADR 0007 §44)
+    reveal_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> {"made": claims of agreement its requesters made, "bad": those false or unproved}
-    # (ADR 0005 §6.2 item 7).
-    claim_records: dict[str, dict[str, int]] = field(default_factory=dict)
+    # (ADR 0005 §6.2 item 7), and "probation" as above.
+    claim_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Workflows with a real check whose roles are not all closed yet, and those with answers pending.
     unclosed: dict[str, None] = field(default_factory=dict)
     answer_pending: dict[str, None] = field(default_factory=dict)

@@ -78,7 +78,7 @@ Closing only the first would leave the answers one guess away. This amendment cl
 **A false or unproved claim costs the requester, and never a node.**
 
 6. **The third solver's silence is charged only when the claim is proved.** This keeps what ADR 0006 §7 fixed: a forced draw must not put a missed deadline on a node that was never asked. A `missed_deadline` or `no_answer` in this role still moves the role on at once, but its liveness event is held with the workflow. It is counted when the claim is proved, and dropped if the claim is false or unproved.
-7. **The requester's operator is counted.** The ledger keeps, per operator, the claims made and those false or unproved. With at least 20 made and more than 10% of them bad, its requesters may not register new workflows whose policy has `third_agrees`, until the share falls. These are the numbers of the missed-reveal gate (ADR 0007 §11.4 item 3).
+7. **The requester's operator is counted.** The ledger keeps, per operator, the claims made and those false or unproved. With at least 20 made and more than 10% of them bad, its requesters may not register new workflows whose policy has `third_agrees`, until the share falls. These are the numbers of the missed-reveal gate (ADR 0007 §11.4 item 3). *Corrected by ADR 0007 §44 (proposed 2026-12-26): over the gate they may register one such workflow at a time, since otherwise the share could never fall.*
 8. **Such a policy needs a requester registered by an operator**, as a task with a real check already does (ADR 0007 §11.4 item 2). Otherwise nobody would answer for a false claim.
 
 **Unchanged:** which node is drawn, the comparison, the synthesis record, the acceptance rule and the floor (§2 items 4 and 6 to 9). A workflow under another policy changes only in the `blind` field of its contents.
@@ -171,7 +171,7 @@ Tests are in `tests/test_third_solver_blind.py` unless another file is named.
 | 4. No node is charged | `::test_a_false_claim_charges_the_requester_and_no_node`, `::test_a_claim_never_proved_charges_the_requester_and_no_node`, `::test_a_proved_claim_charges_each_silent_node_once` | pass |
 | 5. No early synthesis | `::test_a_synthesis_waits_for_the_third_solver_in_the_same_block_too` | pass |
 | 6. The deadline | `::test_the_deadline_ends_the_workflow_with_no_operation` | pass |
-| 7. The gate | `::test_the_gate_closes_above_a_tenth_and_opens_again`, `::test_such_a_policy_needs_a_requester_an_operator_registered` | pass |
+| 7. The gate | `::test_the_gate_closes_above_a_tenth_and_opens_again` (it set the counts by hand; replaced with ADR 0007 §44), `::test_such_a_policy_needs_a_requester_an_operator_registered` | pass |
 | 8. Nothing gained | `::test_no_false_claim_makes_an_answer_accepted` | pass |
 | 9. Honest results, mock | two experiments: `high_stakes` on `nocheck-confirm`, `default` on `math-120`, two seeds each | reports identical to `main`'s |
 | 9. Honest results, recorded | *Replay a recording* #64 (this build) and #65 (`main`), nocheck-targeted, F, 20 seeds, `high_stakes` | identical to `main`'s; **not the numbers of third-solver.md**, see below |

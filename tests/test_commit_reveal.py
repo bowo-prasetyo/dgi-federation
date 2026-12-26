@@ -279,12 +279,13 @@ def test_missed_reveal_before_the_deadline_is_refused_and_after_it_ends_the_work
                                                  input_contents(run.fed.store, inputs)))
 
 
-def test_an_operator_over_the_missed_reveal_gate_may_not_register_checked_work(cfg, tasks):
+def test_an_operator_over_the_missed_reveal_gate_registers_checked_work_one_at_a_time(cfg, tasks):
     run = Run(cfg, tasks, register=False)
     operator = run.reg.state.requester_operators[run.fed.requester.requester_id]
     records_ = run.reg.machine.state.reveal_records
     records_[operator] = {"due": 20, "missed": 3}  # 15%: over the gate
-    with pytest.raises(RegistryError, match="missed 3 of 20 reveals"):
+    run.reg.register_workflow(run.registration("wf-cr-0.r1000"))
+    with pytest.raises(RegistryError, match="3 of 20 reveals missed.*one such workflow at a time"):
         run.reg.register_workflow(run.registration())
     general = next(t for t in tasks if t.verifier["type"] == "none")
     run.reg.register_workflow(run.registration("wf-cr-none.r1000", task=general, commit=False))  # unchecked: allowed
@@ -297,8 +298,8 @@ def test_an_operator_over_the_missed_reveal_gate_may_not_register_checked_work(c
 @pytest.mark.parametrize("checked_before", [True, False])
 def test_the_gate_reads_what_the_block_counted_first(cfg, tasks, checked_before):
     """The start of a block counts the reveal deadlines that pass in it, which can close the gate. A
-    validator that validated a registration before that block kept the result and applied it, and one
-    that had not refused it: two states for one block (ADR 0005 §7)."""
+    validator that validated a registration before that block kept the result, and one that had not made
+    another: two states for one block (ADR 0005 §7.3). Now both put it on probation (§44)."""
     run = Run(cfg, tasks)
     run.contribute_all()
     run.publish("hypothesis")
@@ -316,7 +317,63 @@ def test_the_gate_reads_what_the_block_counted_first(cfg, tasks, checked_before)
     block = BlockContext(deadline, machine.network_id, "sha256:" + "0" * 64, 0)
     machine.begin_block(block)
     result = machine.apply("registerWorkflow", payload, Context(block, 0))
-    assert not result.applied and "missed 3 of 20 reveals" in result.log
+    assert result.applied
+    assert machine.state.reveal_records[operator] == {"due": 20, "missed": 3, "probation": "wf-cr-2.r1000"}
+
+
+def test_an_operator_shut_out_by_the_missed_reveal_gate_earns_its_way_back(cfg, tasks):
+    """ADR 0007 §44, with real workflows only: 17 revealed and 3 missed close the gate, and with nothing
+    outstanding the operator still reaches a tenth again, one workflow at a time."""
+    run = Run(cfg, tasks, register=False)
+    operator = run.reg.state.requester_operators[run.fed.requester.requester_id]
+    n = 0
+
+    def one(reveal):
+        nonlocal n
+        n += 1
+        run.wid, run.arts = f"wf-cr-{n}.r1000", {}
+        run.register()
+        run.contribute_all()
+        run.publish("hypothesis")
+        run.publish("derivation")
+        if reveal:
+            run.reveal()
+        while run.reg.height < run.cr["reveal_deadline"]:
+            run.reg.advance()
+
+    def refused():
+        with pytest.raises(RegistryError, match="one such workflow at a time"):
+            run.reg.register_workflow(run.registration("wf-cr-second.r1000"))
+
+    def tally():
+        rec = run.reg.state.reveal_records[operator]
+        return rec["due"], rec["missed"]
+    for i in range(20):
+        one(reveal=i >= 3)
+        if i < 3:
+            run.missed_reveal()
+    assert tally() == (20, 3)
+    one(reveal=False)  # on probation, and it misses again: it holds the place until that is recorded
+    assert tally() == (21, 3)
+    refused()
+    run.missed_reveal()
+    assert tally() == (21, 4)
+    while tally()[0] < 40:
+        run.wid, run.arts, n = f"wf-cr-{n + 1}.r1000", {}, n + 1
+        run.register()
+        refused()  # in the state from its registration to its reveal
+        run.contribute_all()
+        refused()
+        run.publish("hypothesis")
+        run.publish("derivation")
+        refused()
+        run.reveal()
+        while run.reg.height < run.cr["reveal_deadline"]:
+            run.reg.advance()
+    assert tally() == (40, 4)  # a tenth: the gate is open, for several at once
+    for wid in ("wf-cr-a.r1000", "wf-cr-b.r1000"):
+        run.reg.register_workflow(run.registration(wid))
+    run.reg.verify_log()
 
 
 # -- §11.7 item 7: answer publication ---------------------------------------------------------

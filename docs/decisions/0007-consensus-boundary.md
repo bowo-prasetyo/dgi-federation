@@ -665,7 +665,7 @@ The leak cannot be closed without taking the reveal out of the requester's hands
 
 1. **A missed reveal is recorded.** The reveal deadline counts from the workflow's **settlement height**: the height of the last `publishAnswer` if every contributed answer is published below the answer deadline, and otherwise the answer deadline itself (§11.5.2 item 1; Revision 5 of §11.5, made independent of anyone's act by Revision 7). So a node that withholds its answer does not shorten the requester's time, its silence is never the requester's missed reveal, and the reveal deadline starts whether or not anyone acts. Once a workflow's reveal deadline has passed without a reveal, anyone may submit `missedReveal` (unsigned and recomputed, like a missed deadline). The state machine checks it against the height. It ends the workflow with no status and adds one to the requester's operator's count of missed reveals. The solving nodes' contributions are not liveness events: they answered.
 2. **Requesters of checked work are tied to an operator.** A workflow with a real check (§7.1 item 1) may be registered only by a requester that a registered operator has registered with a signed `registerRequester` operation. Workflows without a check keep today's rule.
-3. **A gate on missed reveals.** Once the requesters of an operator have 20 workflows with a real check past their reveal deadline, an operator with more than 10% of them missed may not register new workflows with a real check until the share falls to 10% or less. This works like ADR 0004's liveness gate, and its numbers are fixed here in the same way: a published threshold that the owner may change with data. Revealing more later is how the share falls; a missed reveal is never removed.
+3. **A gate on missed reveals.** Once the requesters of an operator have 20 workflows with a real check past their reveal deadline, an operator with more than 10% of them missed may not register new workflows with a real check until the share falls to 10% or less. This works like ADR 0004's liveness gate, and its numbers are fixed here in the same way: a published threshold that the owner may change with data. Revealing more later is how the share falls; a missed reveal is never removed. *Corrected by §44 (proposed 2026-12-26): refusing every registration left an operator no way to reveal more, so it may register one such workflow at a time.*
 4. **What it leaves.** Below the gate, an operator can still withhold one reveal in ten, and choose which. Its missed reveals are public, with the workflows they concern. Removing the choice needs a reveal that happens without the requester: the checks encrypted at registration so that the network can decrypt them once no role of the workflow is open, the review included (§11.3), for example by a threshold of validators. That depends on the beacon ADR (§8), which may bring the threshold keys, and is left to it.
 
 ### 11.5 Comparison checks inside consensus
@@ -3336,3 +3336,45 @@ The tests import functions this fix adds, so they cannot run on the code before 
 | 4: every operation | the nested copies in §37's and §41's passes, wherever the suite applies an operation | item 7 |
 
 7. **The suite:** 1533 passed and 1 skipped without a CometBFT binary, and 104 passed, none skipped, in the CometBFT test files (the round attack's own, which needs a patched binary, runs in CI). Two mock evaluations (`genesis-mock` on `math-120`, `pool-mock` on `hard-60`) are identical to `main`'s with hashes and times masked. Ruff reports nothing new.
+
+## 44. Fix: an operator over a gate can earn its way back
+
+- **Status:** **Proposed** (2026-12-26). Built with this record. Found by the owner in the claim gate of ADR 0005 §6.2 item 7. The missed-reveal gate of §11.4 item 3, whose rule it copied, had the same fault. It changes which registrations are accepted, for operators over a gate only.
+
+1. **The fault.** Each gate refuses an operator's new workflows of one kind while more than 10% of at least 20 counted ones are bad, "until the share falls". Both counts only grow, and only a new workflow of that kind adds a good one. An operator over the gate with nothing outstanding could never add one, so it was shut out for good.
+   - **Reproduced on `main`** for both gates. For the claim gate: after 20 claims, 3 of them false, every registration was refused, and still was 3,000 heights later.
+   - It fell hardest on honest operators: an outage that leaves three early claims unproved was enough. A dishonest one registers a new operator.
+   - ADR 0005's test of the gate opened it again by editing the counts, so it did not show that an operator could.
+
+2. **The rule.** An operator over a gate registers workflows of that kind **one at a time**. The next is accepted once the last one is decided:
+   - **a workflow with a real check,** when it is revealed, or its missed reveal is recorded. Anyone can record it, the operator included;
+   - **a workflow that may ask for a third solver,** when it ends. A claim made in it is settled by then;
+   - **either,** when it has ended for another reason, such as too few participants.
+
+3. **The place is held until the outcome is known, even if the share falls before.** A claim is counted as made when the third solver is drawn, and a reveal as due at its deadline, each before the ledger knows whether it is bad. Otherwise the gate would open on a claim nobody has proved.
+
+4. **A workflow that cannot end holds the place for a limited time.** If a node signs an answer and never hands it over, the requester has no synthesis to send, and nothing ends the workflow. Without a claim it holds the place for 10,000 heights (`GRANT_TTL`) at most. With a claim, the claim's own deadline ends it (ADR 0005 §6.2 item 5). A workflow with a real check needs no such limit: every step to its reveal deadline has a deadline of its own.
+
+5. **What it gives.** The counts are never reset, so the way back is as long as the record is bad: from 3 of 20, ten good ones; from 20 of 20, 180.
+
+6. **Alternatives.** *Counts that decay, or a window of time:* an operator would come back by waiting, having shown nothing. *An appeal to the validators:* a vote for every outage.
+
+7. **What it does not close.**
+   - An operator over a gate can still spend one draw at a time on a bad workflow, or leave one unended for 10,000 heights, register another, and claim in both. Each bad one still counts.
+   - Workflows registered before the gate closed are not counted against the one.
+   - A new operator still starts with 20 free (ADR 0005 §6.4 item 6).
+
+8. **All validators must run this fix.** The state holds, per operator over a gate, the last workflow it registered then. A ledger in which no gate refused a registration replays unchanged.
+
+9. **Tests.**
+
+| Item | Test | Result |
+| --- | --- | --- |
+| 1, 2, 3, 5: claims, real workflows only | `tests/test_third_solver_blind.py::test_an_operator_shut_out_by_false_claims_earns_its_way_back` | passes; before the fix the 21st registration is refused |
+| 1, 2, 3, 5: reveals, real workflows only | `tests/test_commit_reveal.py::test_an_operator_shut_out_by_the_missed_reveal_gate_earns_its_way_back` | passes; before the fix the 21st registration is refused |
+| 2: a bad one on probation | `tests/test_third_solver_blind.py::test_a_false_claim_on_probation_leaves_the_operator_further_behind` | passes |
+| 2: the threshold, and other policies | `::test_only_policies_that_ask_for_a_third_solver_are_gated`, `tests/test_commit_reveal.py::test_an_operator_over_the_missed_reveal_gate_registers_checked_work_one_at_a_time` | pass |
+| 4: a workflow that cannot end | `tests/test_third_solver_blind.py::test_a_workflow_that_cannot_end_does_not_hold_the_place_for_ever` | passes |
+| A gate that closes at the start of a block (ADR 0005 §7.3) | `::test_a_validation_kept_before_a_scheduled_change_is_not_used_after_it`, `tests/test_commit_reveal.py::test_the_gate_reads_what_the_block_counted_first` | pass: both validators put the registration on probation |
+
+Seven single changes to the rule, each undoing one part of it, each made a test fail.

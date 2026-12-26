@@ -88,7 +88,8 @@ class Flow:
             fed.workflow.run(task)
         except Stop:
             pass
-        del self.reg.assign_corroboration, self.reg.submit_synthesis
+        finally:
+            del self.reg.assign_corroboration, self.reg.submit_synthesis
         self.wid = next(reversed(self.reg.state.workflows))
         self.key = fed.requester.key
 
@@ -416,23 +417,97 @@ def test_a_proved_claim_is_not_counted_again_at_its_deadline(nocheck):
 
 # -- 7: the gate ------------------------------------------------------------------------------
 
-def test_the_gate_closes_above_a_tenth_and_opens_again(nocheck):
-    fed = federation(nocheck[:4], right)
-    f = Flow(fed, nocheck[0])
+def _settled(fed, task, good=True):
+    """A whole workflow whose claim is proved, or false because the reviewer rejected the answer."""
+    for n in fed.nodes.values():
+        n.provider.verdict = "accept" if good else "reject"
+    f = Flow(fed, task)
     f.draw()
+    third = f.third(right(0, task))
+    f.reg.record_checkpoint(third.checkpoint)
+    f.reg.submit_synthesis(f.synthesis(third))
+    assert f.wf.claim["outcome"] == ("proved" if good else "false")
+    return f
+
+
+def _tally(f):
+    return f.tally["made"], f.tally["bad"]
+
+
+def test_an_operator_shut_out_by_false_claims_earns_its_way_back():
+    """ADR 0007 §44, with real workflows only: 3 false claims of 20 close the gate, and with nothing
+    outstanding the operator still reaches a tenth again, one workflow at a time."""
+    tasks = load_tasks(ROOT / "benchmarks" / "nocheck-confirm.jsonl")[:34]
+    fed, todo = federation(tasks, right), iter(tasks)
+    for i in range(20):
+        last = _settled(fed, next(todo), good=i >= 3)
+    assert _tally(last) == (20, 3) and all(w.ended_at for w in fed.registry.state.workflows.values())
+    spare = tasks[-1]
+    for made in range(21, 31):
+        f = Flow(fed, next(todo))  # on probation
+        with pytest.raises(RegistryError, match="one such workflow at a time"):
+            Flow(fed, spare)
+        f.draw()
+        assert _tally(f) == (made, 3)
+        with pytest.raises(RegistryError, match="one such workflow at a time"):
+            Flow(fed, spare)  # the last claim brings the share to a tenth, but it is not proved yet
+        third = f.third("x")
+        f.reg.record_checkpoint(third.checkpoint)
+        f.reg.submit_synthesis(f.synthesis(third))
+    assert _tally(f) == (30, 3)
+    Flow(fed, next(todo))  # open again, for several at once
+    Flow(fed, next(todo))
+    fed.registry.verify_log()
+
+
+def test_a_false_claim_on_probation_leaves_the_operator_further_behind(nocheck):
+    fed = federation(nocheck[:4], right)
     operator = fed.registry.state.requester_operators[fed.requester.requester_id]
-    records = fed.registry.state.claim_records
-    records[operator] = {"made": 20, "bad": 3}
-    with pytest.raises(RegistryError, match="3 of 20 claims"):
+    fed.registry.state.claim_records[operator] = {"made": 29, "bad": 3}
+    f = _settled(fed, nocheck[0], good=False)
+    assert _tally(f) == (30, 4)
+    Flow(fed, nocheck[1])  # still one at a time
+    with pytest.raises(RegistryError, match="4 of 30 claims"):
+        Flow(fed, nocheck[2])
+
+
+def test_only_policies_that_ask_for_a_third_solver_are_gated(nocheck):
+    fed = federation(nocheck[:6], right)
+    operator = fed.registry.state.requester_operators[fed.requester.requester_id]
+    kept = fed.registry.state.claim_records
+    for open_ in ({"made": 20, "bad": 2}, {"made": 19, "bad": 19}):  # a tenth; and fewer than 20
+        kept[operator] = open_
+        Flow(fed, nocheck[0])
         Flow(fed, nocheck[1])
-    ordinary = fed.workflow.selection
-    fed.workflow.selection = replace(ordinary, acceptance="default")  # only third_agrees is gated
-    Flow(fed, nocheck[1])
-    fed.workflow.selection = ordinary
-    for open_ in ({"made": 20, "bad": 2}, {"made": 19, "bad": 19}, {"made": 31, "bad": 3}):
-        records[operator] = open_
-        fed.registry.machine._check_claims(f.wf.body)
+        assert "probation" not in kept[operator]
+    kept[operator] = {"made": 20, "bad": 3}
     Flow(fed, nocheck[2])
+    with pytest.raises(RegistryError, match="3 of 20 claims"):
+        Flow(fed, nocheck[3])
+    fed.workflow.selection = replace(fed.workflow.selection, acceptance="default")
+    Flow(fed, nocheck[3])
+
+
+def test_a_workflow_that_cannot_end_does_not_hold_the_place_for_ever(nocheck, monkeypatch):
+    """A node that never hands over what it signed leaves the requester no synthesis to send."""
+    from dgi.rules import commit_reveal
+
+    monkeypatch.setattr(commit_reveal, "GRANT_TTL", 60)
+    fed = federation(nocheck[:4], right)
+    operator = fed.registry.state.requester_operators[fed.requester.requester_id]
+    fed.registry.state.claim_records[operator] = {"made": 20, "bad": 3}
+    stuck = Flow(fed, nocheck[0])
+    stuck.until(stuck.wf.height + 58)
+    with pytest.raises(RegistryError, match="one such workflow at a time"):
+        Flow(fed, nocheck[1])
+    stuck.until(stuck.wf.height + 59)
+    f = Flow(fed, nocheck[1])
+    f.draw()  # with a claim it holds the place until the claim is settled, which has its own deadline
+    f.wf.claim["deadline"] += 200
+    fed.registry.machine.touched["workflows"].add(f.wid)
+    f.until(f.wf.height + 61)
+    with pytest.raises(RegistryError, match="one such workflow at a time"):
+        Flow(fed, nocheck[2])
 
 
 def test_such_a_policy_needs_a_requester_an_operator_registered(nocheck):
@@ -446,8 +521,9 @@ def test_such_a_policy_needs_a_requester_an_operator_registered(nocheck):
 
 def test_a_validation_kept_before_a_scheduled_change_is_not_used_after_it(nocheck):
     """A claim turns unproved at the start of a block and closes the gate. A validator that had checked a
-    registration before that block must refuse it, as one that had not does: else their states differ."""
-    codes = []
+    registration before that block must put it on probation, as one that had not does: else their states
+    differ (ADR 0005 §7.3, ADR 0007 §44)."""
+    kept = []
     for checked_before in (True, False):
         fed = federation(nocheck[:2], right)
         f = Flow(fed, nocheck[0])
@@ -467,8 +543,9 @@ def test_a_validation_kept_before_a_scheduled_change_is_not_used_after_it(nochec
             assert machine.check("registerWorkflow", sent[0]).code == CODE_APPLIED
         block = BlockContext(machine.state.height + 1, machine.network_id, "sha256:" + "0" * 64, 0)
         machine.begin_block(block)
-        codes.append(machine.apply("registerWorkflow", sent[0], Context(block, 0)).code)
-    assert codes == [CODE_REJECTED, CODE_REJECTED]
+        assert machine.apply("registerWorkflow", sent[0], Context(block, 0)).applied
+        kept.append(dict(machine.state.claim_records[operator]))
+    assert kept == [{"made": 20, "bad": 3, "probation": sent[0]["body"]["workflow_id"]}] * 2
 
 
 # -- 8: a false claim gains nothing -----------------------------------------------------------
