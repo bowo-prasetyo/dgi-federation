@@ -1,6 +1,6 @@
 # ADR 0010: Authorization gateways, and what continues when the chain does not
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-25, with the build of its part 1. The **build record** (§9) is proposed.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the four decisions of §8. Proposed 2026-12-25, with the build of its part 1. Its **build record** (§9) was accepted on 2026-12-26.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md): the state machine, its committed heights (§6), the block interval in the genesis (Amendment 6, §18), and the node lifecycle (Amendment 19, §36), which left enforcement and revocation at gateways to Phase 3 (§36.4, §36.7 item 3).
 - **Date:** 2026-12-25
 - **Spec sections:** §3.2 (the authorization and reconciliation boundary), §8.9 (revocation), §8.11 (usage limits), §8.12 (consistency classes), §10 (gateways), §11.1 (safety does not wait for finality), and Phase 3 of the roadmap
