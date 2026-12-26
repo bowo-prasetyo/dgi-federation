@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** Proposed (2026-12-26). Nothing is built. The owner's decisions are in §8.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Nothing is built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -168,6 +168,8 @@ These four change consensus. They are independent of the rest and useful without
 5. **Finding full nodes.** CometBFT's own peer exchange does that.
 
 ## 8. The owner's decisions
+
+All five were decided as recommended (2026-12-26).
 
 1. **Fix the four faults first (§3.1), in a pull request of their own?** Recommended: **yes**. They are in what already runs, and containment would rest on items 1 to 3. The alternative is to build them with step 1.
 2. **Who may contain.** Recommended: **the operator for its own nodes, and more than two thirds of the power for any**, as for a suspension. The alternative is to let a smaller group act for a short time. It is faster, but it could keep chosen nodes out of chosen draws, and the draws are what the results rest on.
