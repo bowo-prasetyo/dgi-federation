@@ -8,6 +8,7 @@ the one asked for."""
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import queue
 import threading
@@ -16,7 +17,7 @@ from collections.abc import Callable, Iterable
 from http.client import HTTPException
 from typing import Any, TypeVar
 
-from ..affiliations import owner_of
+from ..affiliations import dependencies_of, owner_of
 from ..canonical import content_hash, hash_value
 from ..gateways import STORE_PURPOSE, copies_needed, gateway_of, storage_receipt
 from ..keys import KeyPair, verify
@@ -184,6 +185,19 @@ class RemoteGateway:
         return f"gateway:{self.gateway_id}:{digest}"
 
 
+def _apart(free: list[Any], n: int, chosen: list[str], operator: dict[str, str], depends: dict[str, set]) -> Any:
+    """The first of the ``n`` gateways in ``free`` (or as many as there are owners) that share the fewest dependencies
+    with each other and with those ``chosen``; of equals, the first in order. None if there is none."""
+    n = max(1, min(n, len({operator[g.gateway_id] for g, _ in free})))
+
+    def shared(some: tuple[Any, ...]) -> int:
+        ids = [g.gateway_id for g, _ in some]
+        return sum(len(depends[a] & depends[b]) for i, a in enumerate(ids) for b in (*chosen, *ids[:i]))
+
+    sets = (some for some in itertools.combinations(free, n) if len({operator[g.gateway_id] for g, _ in some}) == n)
+    return min(sets, key=shared, default=(None,))[0]
+
+
 class GatewayNetwork:
     """The gateways of the ledger's policies, for the nodes and requesters that read ``registry``'s ledger.
     ``options``: for each :class:`RemoteGateway`; ``patience`` and ``sleep``: for each :class:`NodeAccess`."""
@@ -297,7 +311,8 @@ class NetworkAccess:
 
     def _put_copies(self, data: bytes, digest: str, needed: int, receipts: dict[str, str]) -> tuple[str, dict[str, str]]:
         """Write to ``needed`` gateways at once, to another for each that fails, and to one more whenever nothing has
-        come for ``SPARE`` seconds. Returns as soon as there are enough receipts; a writer that is still waiting
+        come for ``SPARE`` seconds. Of those it can choose from, it takes the ones whose operators share the fewest
+        declared dependencies (ADR 0014 §3.2 item 10). Returns as soon as there are enough receipts; a writer that is still waiting
         is left to itself."""
         state = self.registry.machine.state
         # The ledger would not take the receipt of one that has been stopped.
@@ -305,8 +320,10 @@ class NetworkAccess:
                    if gateway_of(state, g.gateway_id)["stopped_at"] is None]  # type: ignore[index]
         order = {g.gateway_id: i for i, (g, _) in enumerate(waiting)}
         operator = {g.gateway_id: owner_of(state, g.listed["operator_id"]) for g, _ in waiting}  # a group is one
+        depends = {gid: {(kind, name) for kind, names in dependencies_of(state, g["operator_id"]).items() for name in names}
+                   for gid, g in state.gateways.items()}
         done: queue.Queue[tuple[RemoteGateway, NodeAccess, BaseException | None]] = queue.Queue()
-        running: set[str] = set()  # the operators whose gateways are being written to
+        running: dict[str, str] = {}  # the operators whose gateways are being written to -> the gateway
         silent: list[tuple[RemoteGateway, NodeAccess]] = []
         refusal: GatewayRefused | None = None
         spare, rounds = 0, 1
@@ -322,11 +339,12 @@ class NetworkAccess:
                 done.put((gateway, access, None))
 
         while len(receipts) < needed:
-            taken = running | {operator[g] for g in receipts if g in operator}
-            pick = next((x for x in waiting if operator[x[0].gateway_id] not in taken), None)
+            taken = running.keys() | {operator[g] for g in receipts if g in operator}
+            free = [x for x in waiting if operator[x[0].gateway_id] not in taken]
+            pick = _apart(free, needed - len(receipts) - len(running), [*running.values(), *receipts], operator, depends)
             if pick is not None and len(receipts) + len(running) < needed + spare:
                 waiting.remove(pick)
-                running.add(operator[pick[0].gateway_id])
+                running[operator[pick[0].gateway_id]] = pick[0].gateway_id
                 threading.Thread(target=write, args=pick, daemon=True, name="dgi-write").start()
                 continue
             if not running:
@@ -340,7 +358,7 @@ class NetworkAccess:
             except queue.Empty:
                 spare += 1
                 continue
-            running.discard(operator[gateway.gateway_id])
+            del running[operator[gateway.gateway_id]]
             if e is None:
                 receipts.update(access.storage(digest)["receipts"])
             elif isinstance(e, GatewayRefused):

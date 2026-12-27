@@ -421,15 +421,15 @@ def test_with_no_operators_named_the_set_is_the_genesiss_and_does_not_change():
     assert not r.applied and "fixed" in r.log
 
 
-def test_the_report_flags_a_provider_and_a_network_prefix_above_the_cap():
+def test_the_report_flags_a_host_and_a_network_prefix_above_the_cap():
     c = Chain()
     c.ok(*[("declareAffiliation", build_affiliation(NET, operator_id=f"op-{i}", operator_key=c.okeys[i], group=None,
-                                                    version=1, provider="cloud-a" if i < 2 else f"cloud-{i}",
+                                                    version=1, dependencies={"hosting": ["cloud-a" if i < 2 else f"cloud-{i}"]},
                                                     p2p_id=f"peer{i}")) for i in range(4)])
     peers = {"peer0": "10.0.0.1", "peer1": "10.0.1.1", "peer2": "10.0.0.2", "peer3": "192.168.4.4"}
     report = validator_report(c.m.state, c.params, c.height, peers)
     flags = report["flags"]
-    assert any(f.startswith("provider cloud-a holds 20 of 40") for f in flags)
+    assert any(f.startswith("hosting cloud-a holds 20 of 40") for f in flags)
     assert any(f.startswith("network_prefix 10.0.0.0/24 holds 20 of 40") for f in flags)
     assert not any(f.startswith("operator") for f in flags)
 

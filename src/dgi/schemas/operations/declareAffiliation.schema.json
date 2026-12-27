@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/declareAffiliation.schema.json",
   "title": "declareAffiliation",
-  "description": "An operator's declaration of its group (who has common control of it), region, provider and peer id, with the signature of an operator of the group when it joins one that has members (ADR 0007 \u00a734, ADR 0014 \u00a73.1).",
+  "description": "An operator's declaration of its group (who has common control of it), what it depends on and its peer id, with the signature of an operator of the group when it joins one that has members (ADR 0007 \u00a734, ADR 0014 \u00a73).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,15 +14,17 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "dependencies",
         "group",
         "network_id",
         "operator_id",
         "p2p_id",
-        "provider",
-        "region",
         "version"
       ],
       "properties": {
+        "dependencies": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/dependencies"
+        },
         "group": {
           "type": [
             "null",
@@ -39,12 +41,6 @@
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
         },
         "p2p_id": {
-          "type": "string"
-        },
-        "provider": {
-          "type": "string"
-        },
-        "region": {
           "type": "string"
         },
         "version": {

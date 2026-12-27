@@ -190,6 +190,14 @@ class RoleRules:
         grants, _ = self._issue(wf, body["assignments"], proof, suffix="")
         return {**body, "grants": grants}
 
+    def could_draw(self, requirements: dict[str, Any], without: frozenset[str]) -> bool:
+        """Would a draw for a workflow registered now meet what it asks for, if the nodes ``without`` were not there?
+        For the dependency report (ADR 0014 §3.2 item 8): a weaker draw doesn't count."""
+        pool = [e for e in self._pool_snapshot(requirements) if e["node_id"] not in without]
+        result = selection.draw(pool_now(self.state, self.params, pool), "", "", requirements, self.stopped_nodes(pool),
+                                frozenset(e["node_id"] for e in pool if e.get("on_trial")), self.barred_by_validators(pool))
+        return result["outcome"] == "assigned"
+
     def _pool_now(self, wf: WorkflowState) -> list[dict[str, Any]]:
         return pool_now(self.state, self.params, wf.pool)
 
