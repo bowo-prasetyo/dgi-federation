@@ -8,10 +8,12 @@ import base64
 import copy
 import json
 import socket
+import sys
 import threading
 import time
 from collections import Counter
 from itertools import pairwise
+from types import SimpleNamespace
 
 import pytest
 from test_containment import _tally, stop
@@ -957,7 +959,8 @@ def test_dgi_availability(make, tmp_path, monkeypatch, capsys):
     genesis, blocks = tmp_path / "genesis.json", tmp_path / "application.sqlite"
     genesis.write_text("{}")
     blocks.write_bytes(b"")
-    monkeypatch.setattr("dgi.cometbft.app.load_genesis", lambda path: w.genesis)
+    # In its place: the module needs protobuf, which only the ``cometbft`` extra installs.
+    monkeypatch.setitem(sys.modules, "dgi.cometbft.app", SimpleNamespace(load_genesis=lambda path: w.genesis))
     monkeypatch.setattr("dgi.orderer.BlockStore", lambda *a: w.chain.app.store)
     args = ["availability", "--genesis", str(genesis), "--blocks", str(blocks)]
     for i, g in enumerate(w.gateways):
