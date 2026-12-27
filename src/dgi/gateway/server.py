@@ -7,6 +7,8 @@ Every call is one POST of a JSON object on a connection of its own:
 ``/v1/standing``          ``{"caller"}``                                 ``{"height", "upper", "sequence"}``
 ``/v1/use``               ``{"request"}``, with ``"data"`` for a write   ``{"outcome", "reason", "receipt"}``, with ``"data"`` for a read
 ``/v1/notice``            ``{"operation", "payload", "approvals"}``      ``{"outcome", "reason"}``
+``/v1/leave``             ``{"data"}``: a message                          ``{"outcome", "reason"}``
+``/v1/collect``           ``{"request"}``                                ``{"outcome", "reason"}``, with ``"data"``: a message
 ========================  =============================================  ==================================
 
 ``data`` is base64. Strangers can connect, so everything has a bound before it is read, and nothing a caller
@@ -36,6 +38,7 @@ from ..gateways import gateway_of
 from ..keys import KeyPair
 from .core import REFUSED, Gateway, wall_ms
 from .log import LogError
+from .messages import MAX_MESSAGE, MessageRefused
 from .notices import NoticeRefused
 from .policy import PolicyError
 from .source import FullNodeSource
@@ -199,7 +202,8 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     # -- calls ---------------------------------------------------------------------------------------------
     def answer(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        call = {"/v1/standing": self._standing, "/v1/use": self._use, "/v1/notice": self._notice}.get(path)
+        call = {"/v1/standing": self._standing, "/v1/use": self._use, "/v1/notice": self._notice,
+                "/v1/leave": self._leave, "/v1/collect": self._collect}.get(path)
         if call is None:
             raise BadCall(404, "no such call")
         if self.failed is not None:
@@ -223,20 +227,36 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         return self.gateway.standing(who)
 
     def _use(self, body: dict[str, Any]) -> dict[str, Any]:
-        data = body.get("data")
-        if data is not None:
-            try:
-                data = base64.b64decode(data, validate=True)
-            except (binascii.Error, ValueError, TypeError) as e:
-                raise BadCall(400, "data is base64") from e
-            if len(data) > MAX_ARTIFACT:
-                raise BadCall(413, f"an artifact is at most {MAX_ARTIFACT} bytes")
+        data = self._data(body, MAX_ARTIFACT) if body.get("data") is not None else None
         try:
             decision, out = self.gateway.use(body.get("request"), data)
         except IntegrityError:
             return {"outcome": REFUSED, "reason": "damaged", "receipt": None}
         answer = {"outcome": decision.outcome, "reason": decision.reason, "receipt": decision.receipt}
         return answer if out is None else {**answer, "data": base64.b64encode(out).decode()}
+
+    @staticmethod
+    def _data(body: dict[str, Any], most: int) -> bytes:
+        try:
+            data = base64.b64decode(body.get("data"), validate=True)
+        except (binascii.Error, ValueError, TypeError) as e:
+            raise BadCall(400, "data is base64") from e
+        if len(data) > most:
+            raise BadCall(413, f"data is at most {most} bytes here")
+        return data
+
+    def _leave(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return {"outcome": ACCEPTED if self.gateway.leave(self._data(body, MAX_MESSAGE)) else KNOWN, "reason": ""}
+        except MessageRefused as e:
+            return {"outcome": REFUSED, "reason": str(e)}
+
+    def _collect(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            raw = self.gateway.collect_message(body.get("request"))
+        except MessageRefused as e:
+            return {"outcome": REFUSED, "reason": str(e)}
+        return {"outcome": ACCEPTED, "reason": "", "data": base64.b64encode(raw).decode()}
 
     def _notice(self, body: dict[str, Any]) -> dict[str, Any]:
         approvals = body.get("approvals", [])

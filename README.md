@@ -30,6 +30,8 @@ Phase 3 (operational and constitutional integration) has its first part built, u
 
 The second part is built, under [ADR 0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md): validators can approve the gateways and their limits on the ledger, each grant keeps the policy it was issued under, and gateways record their logs' heads there, so that a restored old log is found. Each gateway can run as its own process, reached over TLS pinned to its key on the ledger; it alone holds the artifacts, and nodes and requesters read them only through it.
 
+The third part is built, under [ADR 0012](docs/decisions/0012-incident-containment-and-discovery.md): the validators can bar nodes from single roles for a time and stop a workflow whose recorded work can't be trusted, a report shows each incident from the blocks and logs, and requesters and nodes reach each other through the gateways, so that a node can run as a process of its own with no port open.
+
 What Phase 1 built, and still runs:
 
 - A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. By default a node whose record against its co-solvers shows it is the weaker solver is kept out of the solving roles (configuration F, [§14.8](docs/decisions/0001-task-scoped-role-assignment.md#148-adoption)); a new pool builds those records by running calibration tasks through the normal protocol with `dgi run --state-dir`. The original three-node setup with fixed roles still runs unchanged.
@@ -104,6 +106,12 @@ In this repository the nodes and the store share one process, so the gateway sho
 ```bash
 dgi gateway serve --gateway-id gw-0 --genesis genesis.json --rpc http://127.0.0.1:26657 \
   --state-dir gateway-state --log-key log.key --tls-key tls.key --listen 0.0.0.0:8443
+```
+
+A registered node can then run as a process of its own too. It collects its work from the ledger's gateways and records it itself, so it needs no address and opens no port ([ADR 0012 §3.3](docs/decisions/0012-incident-containment-and-discovery.md#33-step-2-messages-through-the-gateways)):
+
+```bash
+dgi node serve --node-id node-a --config federation.toml --genesis genesis.json --rpc http://127.0.0.1:26657 --key node-a.key
 ```
 
 ### Task-scoped roles: a pool and the A–F experiment

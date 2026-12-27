@@ -19,6 +19,7 @@ from typing import Any, Callable
 from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_artifact
 from .canonical import canonical_bytes, hash_value, parse_json
 from .gateway import Gateway, GatewayRefused, NodeAccess
+from .gateway.authority import contribution
 from .keys import KeyPair
 from .local_registry import LocalRegistry
 from .provenance import NodeSpec
@@ -84,7 +85,7 @@ class Produced:
 
 class FederationNode:
     def __init__(self, spec: NodeSpec, key: KeyPair, provider: ModelProvider, *, registry: LocalRegistry,
-                 store: ArtifactStore, bus: LocalBus, tasks: dict[str, Task], clock: Callable[[], int],
+                 store: ArtifactStore | None, bus: LocalBus | None, tasks: dict[str, Task], clock: Callable[[], int],
                  gateway: Gateway | None = None) -> None:
         self.spec = spec
         self.key = key
@@ -97,7 +98,8 @@ class FederationNode:
         self.clock = clock
         self.network_id = registry.network_id
         self._seq = 0
-        bus.attach(spec.node_id, self._handle)
+        if bus is not None:  # else its messages reach it through gateways (dgi.gateway.mail)
+            bus.attach(spec.node_id, self.handle)
 
     # -- identity helpers ------------------------------------------------------
     @property
@@ -210,7 +212,9 @@ class FederationNode:
                parent: str, *, grant_id: str | None = None) -> Produced:
         self.check_grant(workflow_id, "review", grant_id)
         author_key = self.registry.public_key(hypothesis.signer)
-        if not verify_artifact(hypothesis, author_key, self.network_id):
+        # The ledger's record of it is enough: its author signed the checkpoint that names this content. Else who
+        # passes on a signature that doesn't hold could make the reviewer look silent (ADR 0012 §12).
+        if not (self._recorded(workflow_id, hypothesis) or verify_artifact(hypothesis, author_key, self.network_id)):
             raise ValueError("refusing to review an artifact with an invalid signature")
         store = self._access(workflow_id, grant_id) or self.store
         hyp_content = parse_json(store.get(hypothesis.content_hash).decode("utf-8"))  # integrity-checked read
@@ -230,6 +234,11 @@ class FederationNode:
         return self.produce(workflow_id=workflow_id, artifact_type="adversarial_review", content=content,
                             sequence=sequence, parents=[parent], role="review", grant_id=grant_id)
 
+    def _recorded(self, workflow_id: str, hypothesis: SignedArtifact) -> bool:
+        wf = self.registry.state.workflows.get(workflow_id)
+        return wf is not None and contribution(self.registry.machine, wf, "hypothesis") == hypothesis.content_hash \
+            and wf.holder("hypothesis")["node_id"] == hypothesis.signer
+
     def _no_answer(self, workflow_id: str, role: str, error: str) -> None:
         """Raise :class:`NoAnswer` for a registered workflow. Ledgers written before ADR 0001
         have no grants to withdraw from: there the error stays in the artifact, as before."""
@@ -242,9 +251,23 @@ class FederationNode:
                                         reason="no_answer", signer_kind="node", signer_id=self.node_id, key=self.key)
 
     # -- message handling ----------------------------------------------------------
-    def _handle(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _task(self, p: dict[str, Any]) -> Task:
+        """The task a request is about: as it carries it, once that is the task the ledger names (ADR 0012 §3.3
+        item 15). A task the node has under the same id is used if it is the same: the mock answers are there."""
+        view, wf = p.get("task"), self.registry.state.workflows.get(p["workflow_id"])
+        held = self.tasks.get(p["task_id"])
+        if view is None or wf is None:
+            if held is None:
+                raise ValueError(f"the request carries no task, and {self.node_id} has none named {p['task_id']}")
+            return held
+        if hash_value(view) != wf.body["task_hash"]:
+            raise ValueError(f"the request's task is not the one workflow {p['workflow_id']} registered")
+        return held if held is not None and held.public_view() == view else Task.from_public_view(view)
+
+    def handle(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Do what a checked request asks, and return the signed reply."""
         p = body["payload"]
-        task = self.tasks[p["task_id"]]
+        task = self._task(p)
         try:
             if body["kind"] == "solve":
                 out = self.solve(task, p["workflow_id"], p["sequence"], p["artifact_type"],
@@ -263,8 +286,18 @@ class FederationNode:
                      "error": f"gateway: {e}"}
         except NoAnswer as e:
             reply = {"no_answer": e.request, "error": str(e)}
+        return self.reply(body, reply)
+
+    def reply(self, body: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        p = body["payload"]
+        reply.update({k: p[k] for k in ("workflow_id", "grant_id") if p.get(k) is not None})
         return LocalBus.envelope(self.network_id, self.key, self.node_id, body["sender"], body["kind"] + ".reply",
                                  reply, self.clock())
+
+    def give_up(self, body: dict[str, Any], error: str) -> dict[str, Any]:
+        """The reply to a request the node can't fulfil: its role moves on at once, and not at its deadline."""
+        p = body["payload"]
+        return self.reply(body, {"no_answer": self._withdrawal(p["workflow_id"], p["role"]), "error": error})
 
     def request(self, recipient: str, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
         env = LocalBus.envelope(self.network_id, self.key, self.node_id, recipient, kind, payload, self.clock())

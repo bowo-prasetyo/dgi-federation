@@ -32,6 +32,18 @@ from .authority import (
     unauthorized,
 )
 from .log import EventLog, LogError
+from .messages import (
+    MALFORMED,
+    MISADDRESSED,
+    NO_MESSAGE,
+    REPLY,
+    Box,
+    MessageRefused,
+    check_collection,
+    check_message,
+    decode,
+    held_for,
+)
 from .notices import NOTICES, NoticeRefused, check_notice, notice_ended
 from .policy import (
     ACTIONS,
@@ -140,6 +152,8 @@ class Gateway:
         self._sequences: dict[str, int] = {}  # caller -> its last sequence seen here
         self._last: dict[str, dict[str, Any]] = {}  # caller -> the event of its last request
         self.notices: dict[str, dict[str, Any]] = {}  # notice id -> the notice, until it settles
+        self.box = Box()  # messages between requesters and nodes (ADR 0012 §3.3)
+        self._swept = -1  # the height at which those of no more use were last dropped
         self._mark: dict[str, Any] | None = None  # the last view acted on
         self._mark_checked = False
         self._time = 0  # the latest time acted on
@@ -245,6 +259,7 @@ class Gateway:
                     self._first_height = height
                 self.caught_up = height > self._first_height and now - since <= RECENT_MS
         self._settle_notices(now)
+        self._sweep()
         return reachable
 
     def _check_log(self) -> None:
@@ -407,6 +422,77 @@ class Gateway:
             if any(n["target"] == ["node", sender] for n in self.notices.values()):
                 return None
             return self.source.read(lambda m, h, a: None if self._problem(h, back) else m.sender_key(sender))
+
+    # -- messages (ADR 0012 §3.3): best effort, and not logged ------------------------------------------------
+    def leave(self, raw: bytes) -> bool:
+        """Hold a message for its recipient; False if it is held already. Raises :class:`MessageRefused`."""
+        envelope = decode(raw)
+        with self.lock:
+            def check(machine: StateMachine, height: int, app_hash: str) -> Any:
+                slot = check_message(machine, envelope)
+                self._may_message(machine, height, back, slot, envelope["body"]["payload"]["workflow_id"], False)
+                return slot
+
+            back = self._look()
+            return self.box.put(self.source.read(check), envelope, raw)
+
+    def collect_message(self, request: Any) -> bytes:
+        """The message its recipient asks for. Raises :class:`MessageRefused`."""
+        try:
+            schemas.validate("message_collection", request)
+        except (schemas.SchemaError, RecursionError) as e:
+            raise MessageRefused(MALFORMED) from e
+        body = request["body"]
+        if (body["network_id"], body["gateway_id"]) != (self.network_id, self.gateway_id):
+            raise MessageRefused(MISADDRESSED)
+        with self.lock:
+            def check(machine: StateMachine, height: int, app_hash: str) -> Any:
+                slot = check_collection(machine, request)
+                policy = self._may_message(machine, height, back, slot, body["workflow_id"], slot.which == REPLY)
+                if not height <= body["valid_until"] <= height + policy.request_window:
+                    raise MessageRefused("request_window")
+                return slot
+
+            back = self._look()
+            raw = self.box.get(self.source.read(check))
+        if raw is None:
+            raise MessageRefused(NO_MESSAGE)
+        return raw
+
+    def _look(self) -> bool:
+        """Look at the chain, and drop the messages it has no more use for. Whether the clock was set back."""
+        now, back = self._now()
+        self._sync(now)
+        if not self.caught_up:
+            raise MessageRefused("not_caught_up")
+        return back
+
+    def _sweep(self) -> None:
+        def sweep(machine: StateMachine, height: int, app_hash: str) -> None:
+            if height != self._swept:
+                self.box.drop_unless(lambda slot, wid: held_for(machine, slot, wid, height))
+                self._swept = height
+        if len(self.box):
+            self.source.read(sweep)
+
+    def _may_message(self, machine: StateMachine, height: int, back: bool, slot: Any, workflow_id: str,
+                     by_requester: bool) -> GatewayPolicy:
+        """The policy of the message's grant, if this gateway serves it and nobody was stopped. An old view serves,
+        as for a model call. ``by_requester``: what a node left before it was stopped stays its requester's to
+        collect, unless the workflow was stopped (ADR 0012 §3.2 item 8)."""
+        problem = self._problem(height, back)
+        if problem is not None:
+            raise MessageRefused(problem)
+        node_id = machine.state.workflows[workflow_id].grants[slot.grant_id]["subject"]["node_id"]
+        use = {"workflow_id": workflow_id, "grant_id": slot.grant_id, "node_id": node_id,
+               "action": COLLECT_ARTIFACT if by_requester else CALL_MODEL}
+        if any(noticed(machine, n["target"], use) for n in self.notices.values()):
+            raise MessageRefused("restricted_by_notice")
+        policy = self.policies.governing(machine, use)
+        reason = restricted(machine, use) or self.policies.not_serving(machine, self.gateway_id, policy)
+        if reason is not None or policy is None:
+            raise MessageRefused(reason or NO_POLICY)
+        return policy
 
     # -- the resources (§3 item 2) -----------------------------------------------------------------------
     def use(self, request: Any, data: bytes | None = None) -> tuple[Decision, bytes | None]:

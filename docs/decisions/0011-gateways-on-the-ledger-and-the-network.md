@@ -122,7 +122,7 @@ Items 1 to 5 were measured or read on the code at `main` after ADR 0010 §10.6. 
 
 1. **The third solver's blindness (§2 item 6).** It needs an amendment to ADR 0005: the draw must show the registry that the answers agree without publishing them. Recommended next, before part 3, whatever is decided here.
 2. **Part 3:** incident containment narrower than a whole node or grant, and node discovery.
-3. **Messages between nodes** still use the in-process bus. Nodes on separate hosts need that, too.
+3. **Messages between nodes** still use the in-process bus. Nodes on separate hosts need that, too. *(Built under [ADR 0012](0012-incident-containment-and-discovery.md) §3.3.)*
 4. **Copies of artifacts, unused shares and lost gateways' artifacts:** Phase 4.
 5. **What a faulty gateway costs its operator.** Reconciliation finds the fault; the validators can stop the gateway. No penalty follows.
 6. **The size of a log**, still read whole on start (ADR 0010 §7 item 7). An anchor is a natural place to cut one later.
@@ -221,5 +221,5 @@ Tests are in `tests/test_gateway_network.py`, and in `tests/test_cometbft_gatewa
 - **`dgi gateway-reconcile` reads a local state directory only.** Logs of several gateways are reconciled from Python, as the tests do.
 - **An author can record a checkpoint for an artifact it never stored.** The reviewer then finds it at no gateway and loses its role, though the fault is the author's. ADR 0010 left this open too.
 - **If the gateway that holds an artifact is lost or stopped before the requester collects it**, the workflow can't be finished (§3.2 item 13).
-- **Nodes and requester still exchange their messages in one process.** This step puts the gateways on the network, not the nodes' message bus.
+- **Nodes and requester still exchange their messages in one process.** This step puts the gateways on the network, not the nodes' message bus. *(ADR 0012 §3.3 does.)*
 - **Not measured:** many callers at once, and links slower than one machine's loopback.
