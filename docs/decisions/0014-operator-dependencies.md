@@ -304,7 +304,7 @@ In check 16, one provider had one of four validators and one of three gateways, 
 
 **Faults put into the code one at a time:** 91, each caught by a test. 69 were caught at once. For 20, a test was missing or too weak, and was added. One was no fault, since a later check refused the same input, and was replaced by a real one. One showed a check that could never matter, and the code was simplified. The first run of the new tests also found a mistake: an open finding about dependencies made another operator's declaration fail. It is fixed.
 
-**The whole suite:** @T@ tests pass and one is skipped, and 109 pass with real CometBFT processes. With nothing declared, both mock experiments give the same reports as before, byte for byte.
+**The whole suite:** 2,031 tests pass and one is skipped, and 109 pass with real CometBFT processes. With nothing declared, both mock experiments give the same reports as before, byte for byte.
 
 ### 11.4 Limits
 
