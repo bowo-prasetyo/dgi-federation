@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is **proposed**. Step 2 is not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -235,7 +235,7 @@ A node that works again waits once, at most 1,000 heights, and then takes one ro
 
 ## 11. Build record (step 1: containment)
 
-- **Status:** **Proposed** (2026-12-26), for the owner to accept.
+- **Status:** **Accepted** (2026-12-27), by the owner, as built. Proposed on 2026-12-26.
 
 Built on 2026-12-26, as §3.2 says. The ledger's rules are in `src/dgi/incidents.py`, the gateways' in `src/dgi/gateway/`, and the report in `src/dgi/incident_report.py`. There are three new operations, `containNodes`, `releaseNodes` and `stopWorkflow`, so the state machine now takes 40. Step 2 is not built.
 
