@@ -101,6 +101,12 @@ This lists each incident: what the validators or an operator ordered, who approv
 dgi incidents --state-dir .dgi --network-id dgi-local-mock
 ```
 
+This says, for each artifact of an open workflow, how many gateways were last shown to hold it ([ADR 0013](docs/decisions/0013-artifact-availability.md)):
+
+```bash
+dgi availability --state-dir .dgi --network-id dgi-local-mock
+```
+
 In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)). A gateway of its own process does. Once the validators have approved it, run it beside a full CometBFT node that is not a validator ([ADR 0011 §3.2](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md#32-on-the-network)):
 
 ```bash
