@@ -127,7 +127,8 @@ def build_affiliation_proposal(network_id: str, *, operator_id: str, operator_ke
     if dependencies is not None and group is not None:
         raise ValueError("a finding is about the owner or about dependencies")
     found = {"group": group} if dependencies is None else {"dependencies": dependencies}
-    body = {"network_id": network_id, "operator_id": operator_id, "subject": subject, **found, "version": version, "evidence_hash": evidence_hash, "valid_until": valid_until}
+    body = {"network_id": network_id, "operator_id": operator_id, "subject": subject, **found,
+            "version": version, "evidence_hash": evidence_hash, "valid_until": valid_until}
     return _signed(network_id, "proposeAffiliation", body, operator_key)
 
 

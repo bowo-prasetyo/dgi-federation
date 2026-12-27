@@ -312,8 +312,8 @@ class NetworkAccess:
     def _put_copies(self, data: bytes, digest: str, needed: int, receipts: dict[str, str]) -> tuple[str, dict[str, str]]:
         """Write to ``needed`` gateways at once, to another for each that fails, and to one more whenever nothing has
         come for ``SPARE`` seconds. Of those it can choose from, it takes the ones whose operators share the fewest
-        declared dependencies (ADR 0014 §3.2 item 10). Returns as soon as there are enough receipts; a writer that is still waiting
-        is left to itself."""
+        declared dependencies (ADR 0014 §3.2 item 10). Returns as soon as there are enough receipts; a writer that is
+        still waiting is left to itself."""
         state = self.registry.machine.state
         # The ledger would not take the receipt of one that has been stopped.
         waiting = [(g, a) for g, a in self._each(WRITE_ARTIFACT)
