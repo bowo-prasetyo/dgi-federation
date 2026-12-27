@@ -266,7 +266,7 @@ def used_id(operation: Any, payload: Any) -> str:
 
 def deadline_sensitive(operation: Any, payload: Any) -> bool:
     """Is this, by its form, an operation for a role with a deadline (§10.6.3 item 1)? A checkpoint
-    under a grant, a ``no_answer`` or ``withdrawn`` event, or a ``publishAnswer`` (§11.5 Revision 6).
+    under a grant, a ``no_answer``, ``unavailable`` or ``withdrawn`` event, or a ``publishAnswer`` (§11.5 Revision 6).
     A drand ``beaconRound`` is reported and forced the same way (ADR 0009 §3 item 5)."""
     if not isinstance(payload, dict):
         return False
@@ -279,7 +279,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
         return isinstance(auth, dict) and isinstance(auth.get("capability_grant_id"), str)
     if operation == "recordWithdrawal":
         body = payload.get("body")
-        return isinstance(body, dict) and body.get("reason") in ("no_answer", "withdrawn")
+        return isinstance(body, dict) and body.get("reason") in ("no_answer", "unavailable", "withdrawn")
     return False
 
 

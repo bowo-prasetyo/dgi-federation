@@ -90,8 +90,10 @@ class SettlementRules:
             for role in sorted(cr["answer_roles"]):
                 if role not in cr["answers"]:
                     cr["missed"].append(role)
-                    records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
-                                           reason=records.WITHHELD_ANSWER, height=height)
+                    # Gateways signed that they had it: its author held nothing back (ADR 0013 §3.1 item 4).
+                    if "storage" not in self._role_checkpoint(wf, role):  # type: ignore[attr-defined]
+                        records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
+                                               reason=records.WITHHELD_ANSWER, height=height)
             self._settle_answers(wf, height)
             self.touched["workflows"].add(wid)
 

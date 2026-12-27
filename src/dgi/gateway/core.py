@@ -11,13 +11,19 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .. import schemas
 from ..canonical import content_hash, hash_value
-from ..gateways import build_anchor, current_policy, gateway_of
+from ..gateways import (
+    STORE_PURPOSE,
+    build_anchor,
+    current_policy,
+    gateway_of,
+    storage_receipt,
+)
 from ..keys import KeyPair
 from ..rules import operation_id
 from .authority import (
@@ -54,6 +60,7 @@ from .policy import (
     READ_ARTIFACT,
     STOPPED,
     STRICT,
+    UNLISTED,
     WRITE_ARTIFACT,
     GatewayPolicy,
     Policies,
@@ -70,6 +77,10 @@ T = TypeVar("T")
 
 ALLOWED, REFUSED, PENDING = "allowed", "refused", "pending"
 NOT_HELD = "not_held"  # this gateway does not have the artifact: another may
+DAMAGED = "damaged"  # what it has no longer matches its hash
+SILENT = "silent"  # the gateway did not answer, or not as a gateway does
+# What fails in the gateways, whoever asks. A node refused for one of these could not do its work (ADR 0013 §3.1 item 5).
+GATEWAYS_FAIL = frozenset({SILENT, NOT_HELD, DAMAGED, STOPPED, UNLISTED})
 # How far the clock may step back without the gateway taking it for a rollback.
 CLOCK_TOLERANCE_MS = 1_000
 # How long a node goes on asking while the answer is ``pending``, and the pauses between (seconds): short
@@ -95,6 +106,11 @@ class GatewayRefused(Exception):
         super().__init__(f"{outcome}: {reason}")
         self.outcome, self.reason, self.receipt = outcome, reason, receipt
 
+    @property
+    def unavailable(self) -> bool:
+        """Is it the gateways that failed, and not the caller?"""
+        return self.outcome == PENDING or self.reason in GATEWAYS_FAIL
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -103,6 +119,8 @@ class Decision:
     # The signed event, for the caller to keep. None if the request was not the node's, or was seen
     # before: nothing is logged for it, so that only a node's own signatures can grow the log.
     receipt: dict[str, Any] | None = None
+    # For a write: the gateway's signature on its storage receipt (:func:`dgi.gateways.storage_receipt`).
+    stored: str | None = None
 
 
 @dataclass(frozen=True)
@@ -509,7 +527,9 @@ class Gateway:
             return decision, None
         if data is not None:
             store.put(data)
-            return decision, None
+            return replace(decision, stored=self.key.sign(self.network_id, STORE_PURPOSE, storage_receipt(
+                self.network_id, gateway_id=self.gateway_id, workflow_id=body["workflow_id"], grant_id=body["grant_id"],
+                content_hash=body["resource"], size=len(data)))), None
         return decision, store.get(body["resource"])  # checked against its hash by the store
 
     def _done(self, request: Any, action: str, data: bytes | None = None) -> bytes | None:
@@ -677,6 +697,7 @@ class NodeAccess:
         self.workflow_id, self.grant_id = workflow_id, grant_id
         self.epoch, self.height, self.window = epoch, height, window
         self.patience, self.sleep = patience, sleep
+        self._stored: dict[str, dict[str, Any]] = {}  # digest -> its size and the gateway's receipt
 
     def _request(self, action: str, resource: str, standing: dict[str, int]) -> dict[str, Any]:
         g = self.gateway
@@ -695,6 +716,9 @@ class NodeAccess:
             if standing["height"] >= self.height or last:
                 decision, out = self.gateway.use(self._request(action, resource, standing), data)
                 if decision.outcome == ALLOWED:
+                    if data is not None:
+                        self._stored[resource] = {"size": len(data), "receipts":
+                                                  {self.gateway.gateway_id: decision.stored} if decision.stored else {}}
                     return out
                 if decision.reason == "replayed" and taken < COLLISIONS:
                     taken += 1  # another of the caller's threads used the number first: nothing was counted
@@ -719,6 +743,10 @@ class NodeAccess:
 
     def location(self, digest: str) -> str:
         return self.gateway.location(digest)
+
+    def storage(self, digest: str) -> dict[str, Any]:
+        """What a checkpoint carries of an artifact it wrote: its size, and the receipts for it (ADR 0013 §3.1)."""
+        return self._stored[digest]
 
     def call_model(self, task_hash: str, call: Callable[[], T]) -> T:
         self._use(CALL_MODEL, task_hash)

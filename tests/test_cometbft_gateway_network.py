@@ -61,7 +61,9 @@ class Deployment:
     """Four validators, a full node and a gateway process for each gateway, and a federation that reaches
     its models and artifacts through them alone."""
 
-    def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int, *, extra: int | None = None) -> None:  # noqa: F811
+    def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int, *, extra: int | None = None,  # noqa: F811
+                 copies: int | None = None) -> None:
+        self.copies = copies
         self.cfg, self.tasks, self.dir, self.n = cfg, tasks, tmp_path, n
         self.procs: dict[int, subprocess.Popen] = {}
         self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=extra or n, checker_operators=tuple(
@@ -97,7 +99,7 @@ class Deployment:
         p = build_gateway_policy(
             self.cfg.network_id, operator_id=net.validator_operator(0), operator_key=net.operator_key(0), version=version,
             gateways=listed, limits=dict.fromkeys(LIMITED_ACTIONS, 12), valid_until=net.committed(0) + 5000,
-            new={g: keys_of(g) for g in new}, anchor_interval=5)
+            new={g: keys_of(g) for g in new}, anchor_interval=5, copies=self.copies)
         self.commit("proposeGatewayPolicy", p)
         for i in range(3):
             self.commit("approveValidatorChange", build_approval(
@@ -164,15 +166,19 @@ def _until(what: str, predicate, timeout: float = 60):
 
 
 def test_a_workflow_an_outage_and_a_stopped_gateway_through_three_gateway_processes(cfg, tasks, tmp_path, monkeypatch):  # noqa: F811
-    d = Deployment(cfg, tasks, tmp_path, monkeypatch, 3)
+    d = Deployment(cfg, tasks, tmp_path, monkeypatch, 3, copies=2)
     try:
         # A workflow, with nobody holding a store but the gateways.
         result = d.fed.workflow.run(tasks[0])
         wf = d.fed.registry.any_workflow(result.workflow_id)
         assert wf.withdrawals == [] and wf.syntheses and set(result.roles) >= {"hypothesis", "derivation", "review"}
         used = [r["event"]["body"]["request"]["body"]["action"] for r in d.receipts if r["event"]["body"]["use"]]
-        assert {a: used.count(a) for a in LIMITED_ACTIONS} == {CALL_MODEL: 3, "write_artifact": 3, READ_ARTIFACT: 1,
+        assert {a: used.count(a) for a in LIMITED_ACTIONS} == {CALL_MODEL: 3, "write_artifact": 6, READ_ARTIFACT: 1,
                                                                COLLECT_ARTIFACT: 3}
+        # Two gateways of different operators signed for each contribution (ADR 0013 §3.1 item 3).
+        checkpoints = [e["entry"]["payload"] for e in d.fed.registry.machine.entries
+                       if e["entry"]["operation"] == "recordCheckpoint"]
+        assert [len(c["storage"]["receipts"]) for c in checkpoints] == [2, 2, 2]
 
         # Every validator is killed: bounded work goes on, and what one gateway is told, all enforce.
         wid = d.assign(tasks[1])

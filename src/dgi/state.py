@@ -119,6 +119,8 @@ class WorkflowState:
     # Once the validators have stopped it (ADR 0012 §3.2 item 8): {"height", "incident_id", "reason_code",
     # "reason_hash"}. Its outcome is then "stopped".
     stopped: dict[str, Any] | None = field(default=None, metadata={SPARSE: True})
+    # Who gave a role up as ``unavailable``, as [role, node_id], while no other node has done it (ADR 0013 §3.1 item 5).
+    unavailable: list[list[str]] = field(default_factory=list, metadata={SPARSE: True})
 
     @property
     def requirements(self) -> dict[str, Any]:

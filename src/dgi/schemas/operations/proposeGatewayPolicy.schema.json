@@ -141,6 +141,12 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000000000
+        },
+        "copies": {
+          "description": "How many gateways, each of another operator, store each contribution (ADR 0013 \u00a73.1 item 1). Left out: one, with no receipt.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
         }
       }
     },

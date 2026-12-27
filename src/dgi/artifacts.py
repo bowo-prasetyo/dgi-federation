@@ -42,7 +42,8 @@ class ArtifactStore:
             self._mem[digest] = data
         else:
             path = self._path(digest)
-            if not path.exists():
+            # What is there may be damaged: whoever stores it again expects it to be readable (ADR 0013 §3.1 item 2).
+            if not path.exists() or path.read_bytes() != data:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # Whole or not at all: a part left by a crash would stand in the way of the same content for good.
                 with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", delete=False) as f:
@@ -54,6 +55,13 @@ class ArtifactStore:
                     except BaseException:
                         Path(f.name).unlink(missing_ok=True)
                         raise
+                # The names too, down from the store itself: a file whose name is lost with the power is lost.
+                for directory in (path.parent, path.parent.parent, self.root):
+                    fd = os.open(directory, os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
         return digest
 
     def location(self, digest: str) -> str:

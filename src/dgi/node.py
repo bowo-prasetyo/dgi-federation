@@ -20,6 +20,7 @@ from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_arti
 from .canonical import canonical_bytes, hash_value, parse_json
 from .gateway import Gateway, GatewayRefused, NodeAccess
 from .gateway.authority import contribution
+from .gateways import copies_needed
 from .keys import KeyPair
 from .local_registry import LocalRegistry
 from .provenance import NodeSpec
@@ -175,7 +176,7 @@ class FederationNode:
         }
         if grant_id is not None:
             authorization["capability_grant_id"] = grant_id
-        checkpoint = {
+        checkpoint: dict[str, Any] = {
             "operation": "recordCheckpoint",
             "checkpoint_id": f"{workflow_id}.cp{sequence}",
             "network_id": self.network_id,
@@ -193,6 +194,10 @@ class FederationNode:
             "nonce": hashlib.sha256(f"{self.key.public}|{signer_seq}".encode()).hexdigest()[:32],
             "timestamp": self.clock(),
         }
+        if self._copies(workflow_id, grant_id):  # who stored it (ADR 0013 §3.1 item 3)
+            if store is self.store:
+                raise GatewayRefused("refused", "the grant's policy asks for copies at gateways, and the node has none")
+            checkpoint["storage"] = store.storage(artifact.content_hash)
         signature = self.key.sign(self.network_id, "recordCheckpoint", checkpoint_signing_body(checkpoint))
         checkpoint["signatures"] = [{"signer": self.node_id, "signature": signature}]
         return Produced(artifact, checkpoint, content)
@@ -246,9 +251,15 @@ class FederationNode:
             return
         raise NoAnswer(self._withdrawal(workflow_id, role), error)
 
-    def _withdrawal(self, workflow_id: str, role: str) -> dict[str, Any]:
+    def _copies(self, workflow_id: str, grant_id: str | None) -> int:
+        """How many gateways the ledger asks for a receipt from, for what is contributed under the grant."""
+        wf = self.registry.state.workflows.get(workflow_id)
+        grant = wf.grants.get(grant_id) if wf is not None else None
+        return 0 if grant is None else copies_needed(self.registry.state, grant)
+
+    def _withdrawal(self, workflow_id: str, role: str, reason: str = "no_answer") -> dict[str, Any]:
         return build_withdrawal_request(self.network_id, workflow_id=workflow_id, role=role, node_id=self.node_id,
-                                        reason="no_answer", signer_kind="node", signer_id=self.node_id, key=self.key)
+                                        reason=reason, signer_kind="node", signer_id=self.node_id, key=self.key)
 
     # -- message handling ----------------------------------------------------------
     def _task(self, p: dict[str, Any]) -> Task:
@@ -281,8 +292,11 @@ class FederationNode:
             reply: dict[str, Any] = {"artifact": out.artifact.to_dict(), "checkpoint": out.checkpoint}
         except GatewayRefused as e:
             # The node could not do the work: a liveness event, like a model that gives no answer (ADR 0004).
-            # If the gateway has stopped the node itself, it takes no reply from it either.
-            reply = {"no_answer": self._withdrawal(p["workflow_id"], p.get("role", "review")),
+            # If the gateway has stopped the node itself, it takes no reply from it either. Where copies are asked
+            # for, the node says so if it was the gateways that failed (ADR 0013 §3.1 item 5).
+            failed = e.unavailable and self._copies(p["workflow_id"], p.get("grant_id"))
+            reply = {"no_answer": self._withdrawal(p["workflow_id"], p.get("role", "review"),
+                                                   "unavailable" if failed else "no_answer"),
                      "error": f"gateway: {e}"}
         except NoAnswer as e:
             reply = {"no_answer": e.request, "error": str(e)}
