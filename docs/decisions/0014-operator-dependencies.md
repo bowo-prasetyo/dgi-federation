@@ -243,7 +243,7 @@ The tests are in `tests/test_affiliations.py`.
 
 **Faults put into the rules one at a time:** 100, each caught by a test. 91 were caught at once. For eight, a test was missing or too weak, and was added. One showed a condition that could never matter, and the code was simplified.
 
-**The whole suite:** @T@ tests pass and one is skipped, and 108 pass with real CometBFT processes. One of those 108, `test_a_killed_gateway_and_a_lost_disk…` of ADR 0013, failed once while other tests ran on the same machine: a copy's last check hadn't been recorded yet when the test ended. It passed alone and in the full rerun.
+**The whole suite:** 1,974 tests pass and one is skipped, and 108 pass with real CometBFT processes. One of those 108, `test_a_killed_gateway_and_a_lost_disk…` of ADR 0013, failed once while other tests ran on the same machine: a copy's last check hadn't been recorded yet when the test ended. It passed alone and in the full rerun.
 
 **Three earlier tests were changed.** One checks the new wording for operators that declared nothing. Two of ADR 0005 changed a solver's lineage after its workflow's last role had closed, which no longer changes a status (choice 7).
 
