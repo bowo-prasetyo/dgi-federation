@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator, ValidationError, validators
 from referencing import Registry, Resource
 
 SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record",
-                "operation_common", "gateway_request")
+                "operation_common", "gateway_request", "incident_record")
 
 
 class SchemaError(ValueError):

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/releaseNodes.schema.json",
+  "title": "releaseNodes",
+  "description": "Lift a containment before its end, by the authority that imposed it (ADR 0012 §3.2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authority",
+        "incident_id",
+        "network_id",
+        "nodes",
+        "operator_id",
+        "reason_code",
+        "reason_hash",
+        "valid_until"
+      ],
+      "properties": {
+        "authority": {
+          "enum": [
+            "operator",
+            "validators"
+          ]
+        },
+        "incident_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "Each node with its version for the authority that acts, in order of node_id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "node_id",
+              "version"
+            ],
+            "properties": {
+              "node_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "version": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "resolved",
+            "superseded",
+            "unfounded"
+          ]
+        },
+        "reason_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "valid_until": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

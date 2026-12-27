@@ -578,7 +578,7 @@ def _candidates(pool: list[dict[str, Any]], seed: str, workflow_id: str, role: s
     for op in ranking:
         if op in excluded:
             continue
-        nodes = [e for e in pool if e["operator_id"] == op]
+        nodes = [e for e in pool if e["operator_id"] == op and role not in e.get("barred", ())]
         out += sorted(nodes, key=lambda e: rank_key(seed, workflow_id, role, e["node_id"]))
     return out
 
@@ -632,26 +632,39 @@ def _notes(assignment: dict[str, dict[str, Any]] | None) -> list[str]:
             + "; ".join(ind["reasons"]) + "): the outcome can be at most 'supported'"]
 
 
-def _skip(pool: list[dict[str, Any]], excluded_nodes: frozenset[str], result: dict[str, Any]) -> list[dict[str, Any]]:
+def _skip(pool: list[dict[str, Any]], excluded_nodes: frozenset[str], barred: dict[str, tuple[str, ...]],
+          roles: tuple[str, ...], result: dict[str, Any]) -> list[dict[str, Any]]:
     """Leave out the nodes of the frozen pool that the validators have suspended (ADR 0007 §36.3 item 7,
-    ADR 0012 §3.1 item 2). The
-    result names them only when there are some, so draws without them are unchanged."""
+    ADR 0012 §3.1 item 2), and those kept out of every role in ``roles``. One kept out of some of them stays, marked
+    with those ``barred``: by its operator when the pool was frozen, or by the validators now (ADR 0012 §3.2). The
+    result names either only when there are some, so draws without them are unchanged."""
     skipped = sorted(e["node_id"] for e in pool if e["node_id"] in excluded_nodes)
     if skipped:
         result["inactive_nodes"] = skipped
-    return [e for e in pool if e["node_id"] not in excluded_nodes]
+    out, named = [], {}
+    for e in pool:
+        kept_out = {*e.get("barred", ()), *barred.get(e["node_id"], ())} & set(roles)
+        if kept_out:
+            named[e["node_id"]] = sorted(kept_out)
+        if e["node_id"] not in excluded_nodes and kept_out != set(roles):
+            out.append({**e, "barred": sorted(kept_out)} if kept_out else e)
+    if named:
+        result["barred_roles"] = named
+    return out
 
 
 def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
-         excluded_nodes: frozenset[str] = frozenset(), on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
+         excluded_nodes: frozenset[str] = frozenset(), on_trial: frozenset[str] = frozenset(),
+         barred: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
     """Compute the role assignment for a workflow. Pure and deterministic. ``excluded_nodes``: nodes
     of the pool that the validators have suspended, which keep their place in the rankings but are not
-    drawn. ``on_trial``: nodes over the liveness gate that may be drawn all the same."""
+    drawn. ``on_trial``: nodes over the liveness gate that may be drawn all the same. ``barred``: node -> the
+    roles that the validators keep it out of."""
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
-    pool = _skip(pool, excluded_nodes, result)
+    pool = _skip(pool, excluded_nodes, barred or {}, ROLES, result)
     # The liveness gate first, so that F's minimum pool and re-admission count only nodes
     # that can be drawn (ADR 0004).
     pool = _gate(pool, requirements, result, on_trial)
@@ -668,6 +681,8 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
         fixed_ids = requirements["fixed_roles"]
         missing = [f"{role}: node {fixed_ids[role]} is not an Active node at the pool height"
                    for role in ROLES if fixed_ids[role] not in by_id]
+        missing += [f"{role}: node {fixed_ids[role]} is contained" for role in ROLES
+                    if role in by_id.get(fixed_ids[role], {}).get("barred", ())]
         if missing:
             return {**result, "outcome": "insufficient", "assignments": [], "unmet": missing, "notes": []}
         chosen: dict[str, dict[str, Any]] | None = {role: by_id[fixed_ids[role]] for role in ROLES}
@@ -696,6 +711,11 @@ def _gate(pool: list[dict[str, Any]], requirements: dict[str, Any], result: dict
     return live
 
 
+def _can_solve(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The nodes not kept out of both solving roles: only they count towards a pool of solvers."""
+    return [e for e in pool if not {"hypothesis", "derivation"} <= set(e.get("barred", ()))]
+
+
 def _annotate(pool: list[dict[str, Any]],
               requirements: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str] | None]:
     """Configuration F: mark each entry ``solver_eligible`` (a copy; the frozen pool is unchanged).
@@ -704,7 +724,7 @@ def _annotate(pool: list[dict[str, Any]],
     """
     if requirements["mode"] not in PAIRED_MODES:
         return pool, None
-    eligible, readmitted = paired_eligible(pool, requirements)
+    eligible, readmitted = paired_eligible(_can_solve(pool), requirements)
     return [{**e, "solver_eligible": e["node_id"] in eligible} for e in pool], readmitted
 
 
@@ -724,7 +744,7 @@ def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
         ops = {e["operator_id"] for e in pool if kind in e["capabilities"] and e["solver_eligible"]}
         met = len(ops) >= requirements["paired_contributor_eligibility"]["min_operators"]
     else:
-        met = contributor_pool_met(pool, requirements)
+        met = contributor_pool_met(_can_solve(pool), requirements)
     if not met:
         return [c for c in constraints if c != C_CONTRIBUTOR_ELIGIBLE], [C_CONTRIBUTOR_POOL]
     return constraints, []
@@ -746,7 +766,8 @@ def _finish(result: dict[str, Any], chosen: dict[str, dict[str, Any]] | None, br
 def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
                 current: list[dict[str, str]], role: str, excluded_operators: set[str],
                 excluded_nodes: frozenset[str] = frozenset(),
-                on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
+                on_trial: frozenset[str] = frozenset(),
+                barred: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
     """Deterministic replacement for ``role`` (ADR 0001 §4.3).
 
     The next operator in the role's ranking that satisfies the constraints given
@@ -760,7 +781,7 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
     # The current holders keep their roles even if the gate would leave them out now.
     by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
     fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
-    pool = _skip(pool, excluded_nodes, result)
+    pool = _skip(pool, excluded_nodes, barred or {}, (role,), result)
     pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
     if requirements["mode"] == "fixed":
         # A fixed assignment has no ranking to fall back on: the role cannot be refilled.
@@ -781,7 +802,8 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
 def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: dict[str, Any],
                  current: list[dict[str, str]], excluded_operators: set[str],
                  excluded_nodes: frozenset[str] = frozenset(),
-                 on_trial: frozenset[str] = frozenset()) -> dict[str, Any]:
+                 on_trial: frozenset[str] = frozenset(),
+                 barred: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
     """The third independent solver for an agreed answer (ADR 0005). Pure and deterministic.
 
     The draw's own ranking for the role ``corroboration``, over operators that hold no role in
@@ -795,7 +817,7 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
                               "weakened": [], "unmet": []}
     by_id = {e["node_id"]: e for e in pool}
     holders = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] in ROLES}
-    pool = _skip(pool, excluded_nodes, result)
+    pool = _skip(pool, excluded_nodes, barred or {}, (CORROBORATION,), result)
     pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
     taken = {a["operator_id"] for a in current} | set(excluded_operators)
     kind = requirements["task_kind"]

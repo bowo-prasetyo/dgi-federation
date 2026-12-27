@@ -54,6 +54,8 @@ Phase 2 put authorization on a ledger: who is a node, which key it holds, which 
    - **It ends by itself.** Once the ledger has moved past the version or height the notice names, the ledger answers and the notice is settled. If the ledger never records it, it lapses at the proposal's `valid_until`, or, for an operator's, `notice_ttl` heights after it was accepted.
    - The gateway keeps the notice and submits it to the chain until it settles.
 
+   *(Added by ADR 0012 §3.2: the validators' `containNodes`, where it stops open work, and `stopWorkflow` are notices too. A notice then names several nodes and the barred roles, or one workflow. `releaseNodes` is not a notice, since it loosens.)*
+
 8. **The log.** Each authenticated request, each notice and each settlement is an event: signed by the gateway, numbered, and chained to the one before by hash. The event is on disk before the gateway answers, so a crash can lose a use that was counted but never one that was made. The signed event is the caller's receipt. On start the gateway checks the whole log and rebuilds its counters from it. A last line without its newline was never acknowledged and is dropped; any other defect stops the gateway. With a **witness**, a second file for the log's head, best kept on another medium, a log restored from an old copy is refused.
 
 9. **Reconciliation is a computation.** Given the genesis, the blocks, the policy and the gateways' logs, anyone can compute the same report. It replays the chain and judges each allowed use at the height it was decided on, and over the heights up to U that the gateway could not see:

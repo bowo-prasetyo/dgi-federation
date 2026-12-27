@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..incidents import open_work_stopped
 from ..keys import KeyPair, verify
 from .policy import (
     ACTIONS,
@@ -26,6 +27,7 @@ REQUEST_PURPOSE = "gatewayRequest"
 # Why a request is not authorized. The first group restricts: seen on a stale view, it still holds. The
 # second may only mean that the view is old.
 NODE_INACTIVE, GRANT_REVOKED, GRANT_OVER = "node_inactive", "grant_revoked", "grant_over"
+NODE_CONTAINED, WORKFLOW_STOPPED = "node_contained", "workflow_stopped"
 NOT_THE_SUBJECT, ROLE_NOT_ALLOWED, WRONG_RESOURCE = "not_the_subject", "role_not_allowed", "wrong_resource"
 UNKNOWN_GRANT, NOT_RECORDED, ROLE_OPEN = "unknown_grant", "not_recorded", "role_open"
 MAY_BE_STALE = frozenset({UNKNOWN_GRANT, NOT_RECORDED, ROLE_OPEN})
@@ -65,20 +67,45 @@ def signed_by_caller(machine: StateMachine, request: dict[str, Any]) -> bool:
 
 
 def targets(body: dict[str, Any]) -> tuple[list[str], ...]:
-    """What a notice can stop, of a request: its node and its grant. No notice stops a requester."""
-    return () if body["action"] == COLLECT_ARTIFACT else (["node", body["node_id"]], ["grant", body["grant_id"]])
+    """What a notice can stop, of a request: its workflow, and for a node's its node and its grant. Of a
+    containment, see :func:`noticed`."""
+    workflow = ["workflow", body["workflow_id"]]
+    if body["action"] == COLLECT_ARTIFACT:
+        return (workflow,)
+    return (["node", body["node_id"]], ["grant", body["grant_id"]], workflow)
+
+
+def role_of(machine: StateMachine, body: dict[str, Any]) -> str | None:
+    """The role of the request's grant, if the ledger has the grant."""
+    wf = machine.state.workflows.get(body["workflow_id"])
+    grant = wf.grants.get(body["grant_id"]) if wf is not None else None
+    return None if grant is None else grant["capability"]["scope"]["role"]
+
+
+def noticed(machine: StateMachine, target: list[Any], body: dict[str, Any]) -> bool:
+    """Does a notice with this target stop the request? A containment's names nodes, each with its version, and
+    roles. Once a node's version has moved on, the ledger answers for that node (ADR 0012 §3.2 item 11)."""
+    if target[0] != "nodes":
+        return target in targets(body)
+    rec = machine.state.nodes.get(body["node_id"])
+    return body["action"] != COLLECT_ARTIFACT and rec is not None \
+        and target[1].get(rec.node_id) == rec.validators_version and role_of(machine, body) in target[2]
 
 
 def restricted(machine: StateMachine, body: dict[str, Any]) -> str | None:
-    """Has an authority stopped the node or its grant, at the committed height? A restriction with an end
+    """Has an authority stopped the node, its grant, its role or the workflow, at the committed height? A restriction with an end
     holds until the height of its end is committed (§3 item 4)."""
+    wf = machine.state.workflows.get(body["workflow_id"])
+    if wf is not None and wf.stopped is not None:
+        return WORKFLOW_STOPPED  # for its requester too (ADR 0012 §3.2 item 8)
     if body["action"] == COLLECT_ARTIFACT:
         return None  # what a grant's holder recorded before it was stopped stays the requester's to read
     if not machine.is_active(body["node_id"]):
         return NODE_INACTIVE
-    wf = machine.state.workflows.get(body["workflow_id"])
     if wf is not None and body["grant_id"] in wf.authority_revoked:
         return GRANT_REVOKED
+    if open_work_stopped(machine.state.nodes[body["node_id"]], role_of(machine, body), machine.state.height + 1):
+        return NODE_CONTAINED
     return None
 
 

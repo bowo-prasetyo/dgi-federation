@@ -20,6 +20,7 @@ from ..rules import operation_id
 from .authority import (
     caller,
     caller_key,
+    noticed,
     restricted,
     signed_by_caller,
     targets,
@@ -33,6 +34,8 @@ from .notices import (
     UNAUTHORIZED,
     NoticeRefused,
     check_notice,
+    containment_applied,
+    containment_over,
     notice_ended,
     notice_terms,
 )
@@ -67,19 +70,21 @@ def replay(genesis: Genesis, records: Iterable[dict[str, Any]]) -> Iterator[tupl
 class _Use:
     """One use a gateway allowed, and what is found out about it."""
 
-    def __init__(self, gateway_id: str, event: dict[str, Any], noticed: bool) -> None:
+    def __init__(self, gateway_id: str, event: dict[str, Any], held: list[_Notice]) -> None:
         body = event["body"]
         self.gateway_id, self.seq, self.at = gateway_id, event["seq"], body["at"]
         self.request, self.view = body["request"], body["view"]
         self.body = self.request["body"]
         self.key: str | None = None  # the node's key at the view's height
         self.outcome: str | None = None
-        self.reason: str | None = "allowed_against_a_notice" if noticed else None
+        self.reason: str | None = None
         self.height: int | None = None
         self.policy_hash = body.get("policy_hash")  # the policy the gateway says it judged by
         self.policy: GatewayPolicy | None = None  # the one that governs the use, once known
-        if noticed:
-            self.outcome = VIOLATION
+        # A containment is held against the use once its grant's role is read from the ledger.
+        self.contained = [n.notice["target"] for n in held if n.outcome is None and n.notice["target"][:1] == ["nodes"]]
+        if any(n.notice["target"] in targets(self.body) for n in held):
+            self.outcome, self.reason = VIOLATION, "allowed_against_a_notice"
 
     def find(self, outcome: str, reason: str, height: int) -> None:
         if self.outcome is None:
@@ -280,8 +285,7 @@ def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: 
         elif event["kind"] == "decision":
             totals[body["outcome"]] += 1
             if body["outcome"] == ALLOWED:
-                asked = body["request"]["body"]
-                uses.append(_Use(gid, event, any(n.notice["target"] in targets(asked) for n in active.values())))
+                uses.append(_Use(gid, event, list(active.values())))
         elif event["kind"] == "notice":
             held = _Notice(gid, event)
             notices.append(held)
@@ -334,7 +338,8 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policie
                 u.find(DISPUTED, "another_chain", height)
                 continue
             u.policy = policies.governing(machine, u.body)
-            reason = _against_the_rules(genesis, policies, machine, u)
+            reason = "allowed_against_a_notice" if any(noticed(machine, t, u.body) for t in u.contained) \
+                else _against_the_rules(genesis, policies, machine, u)
             sequences = seen_requests.setdefault(f"{u.gateway_id}/{caller(u.body)}", set())
             if u.body["sequence"] in sequences:
                 reason = reason or "replayed"
@@ -375,7 +380,7 @@ def _judge_notice(policies: Policies, machine: StateMachine, n: _Notice, height:
         ended = notice_ended(machine, height, n.notice)
         if ended is not None and (ended != ANSWERED or n.applied_at is None):
             n.find(OVERTAKEN, ended, height)
-        elif ended is not None and _lifted(machine, n.notice):
+        elif ended is not None and _lifted(machine, n.notice, height):
             n.find(OVERTAKEN, "lifted", height)
     if n.settled_view is not None and height == n.settled_view["height"]:
         # A notice dropped early frees the node it stopped: that is the gateway's fault, whatever else holds.
@@ -406,10 +411,15 @@ def _took_effect(machine: StateMachine, n: _Notice, height: int) -> bool:
     notice = n.notice
     if notice["authority"] == "operator":
         return True
-    kind, target = notice["target"]
+    kind, target = notice["target"][:2]
     body = notice["payload"]["body"]
     if height > body["valid_until"]:
         return False
+    if kind == "workflow":
+        stopped = machine.state.workflows[target].stopped if target in machine.state.workflows else None
+        return stopped is not None and stopped["incident_id"] == body["incident_id"]
+    if kind == "nodes":
+        return containment_applied(machine, notice, height)
     if kind == "grant":
         # A finished workflow retires from the state (ADR 0007 Amendment 14). A revocation takes effect only on
         # an active grant of one still there, and one that did was seen at its own height.
@@ -418,8 +428,10 @@ def _took_effect(machine: StateMachine, n: _Notice, height: int) -> bool:
     return machine.state.nodes[target].validators_version > notice["version"]
 
 
-def _lifted(machine: StateMachine, notice: dict[str, Any]) -> bool:
-    """Whether a suspension that took effect has been lifted since."""
+def _lifted(machine: StateMachine, notice: dict[str, Any], height: int) -> bool:
+    """Whether a suspension or a containment that took effect has been lifted since."""
+    if notice["target"][0] == "nodes":
+        return containment_over(machine, notice, height)
     return notice["operation"] == "suspendNode" and machine.is_active(notice["target"][1])
 
 

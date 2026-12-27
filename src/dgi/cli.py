@@ -385,6 +385,47 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+def _cmd_incidents(args: argparse.Namespace) -> int:
+    """What was done for each incident, from the blocks and the gateways' logs (ADR 0012 §3.2 item 10)."""
+    from .config import GATEWAY_ID, gateway_log
+    from .consensus import Genesis
+    from .gateway import GatewayPolicy
+    from .gateway.log import parse_lines
+    from .incident_report import incidents
+    from .orderer import BlockStore
+
+    if bool(args.state_dir) == bool(args.genesis) or bool(args.genesis) != bool(args.blocks) \
+            or args.state_dir and (args.log or not args.network_id):
+        print("give --state-dir and --network-id, or --genesis and --blocks with a --log for each gateway", file=sys.stderr)
+        return 2
+    try:
+        if args.genesis:
+            from .cometbft.app import load_genesis
+            genesis, blocks = load_genesis(Path(args.genesis)), Path(args.blocks)
+            paths = {gid: Path(path) for gid, _, path in (x.partition("=") for x in args.log or ())}
+        else:
+            state = Path(args.state_dir)
+            genesis, blocks = Genesis(args.network_id), state / "registry.blocks.sqlite"
+            path = gateway_log(state, GATEWAY_ID)
+            paths = {GATEWAY_ID: path} if path.exists() else {}
+        for needed in (blocks, *paths.values()):
+            if not needed.is_file():
+                print(f"no {needed}", file=sys.stderr)
+                return 2
+        logs = {gid: parse_lines(path.read_bytes(), path.name)[0] for gid, path in paths.items()}
+        document = next((lines[0]["event"]["body"]["policy"] for lines in logs.values() if lines), None)
+        policy = None if document is None else GatewayPolicy.from_dict(document)
+        report = incidents(genesis, BlockStore(blocks, genesis.chain_id, "application").records(), policy, logs)
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, LookupError, TypeError, RuntimeError) as e:
+        print(f"INVALID: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.state_dir) / "registry.jsonl"
     if not path.exists():
@@ -795,6 +836,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--state-dir", required=True)
     p.add_argument("--network-id", required=True)
     p.set_defaults(func=_cmd_reconcile)
+
+    p = sub.add_parser("incidents", help="what was done for each incident, from the blocks and the gateways' logs "
+                                         "(ADR 0012)")
+    p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
+    p.add_argument("--network-id", help="with --state-dir")
+    p.add_argument("--genesis", help="or a CometBFT network's genesis.json")
+    p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
+    p.add_argument("--log", action="append", metavar="GATEWAY=FILE", help="with --genesis: a gateway's log; repeat it")
+    p.set_defaults(func=_cmd_incidents)
 
     p = sub.add_parser("gateway", help="an authorization gateway of the ledger, as a process of its own (ADR 0011)")
     p = p.add_subparsers(dest="gateway_command", required=True).add_parser(

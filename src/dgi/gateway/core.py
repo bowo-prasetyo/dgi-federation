@@ -25,10 +25,10 @@ from .authority import (
     build_request,
     caller,
     contribution,
+    noticed,
     requester,
     restricted,
     signed_by_caller,
-    targets,
     unauthorized,
 )
 from .log import EventLog, LogError
@@ -362,7 +362,7 @@ class Gateway:
             return None, "replayed"
         if view.problem is not None:
             return PENDING, view.problem
-        if self._noticed(*targets(body)):
+        if any(noticed(machine, n["target"], body) for n in self.notices.values()):
             return REFUSED, "restricted_by_notice"
         reason = restricted(machine, body)
         if reason is not None:
@@ -398,16 +398,13 @@ class Gateway:
             return REFUSED, "share_used"
         return ALLOWED, "authorized"
 
-    def _noticed(self, *what: list[str]) -> bool:
-        return any(n["target"] in what for n in self.notices.values())
-
     def sender_key(self, sender: str) -> str | None:
         """The key a message from ``sender`` must be signed with, or None if it may send none (best
         effort: an old view serves, one known to be wrong does not). Not logged."""
         with self.lock:
             now, back = self._now()
             self._sync(now)
-            if self._noticed(["node", sender]):
+            if any(n["target"] == ["node", sender] for n in self.notices.values()):
                 return None
             return self.source.read(lambda m, h, a: None if self._problem(h, back) else m.sender_key(sender))
 

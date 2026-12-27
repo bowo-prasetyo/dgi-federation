@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/containNodes.schema.json",
+  "title": "containNodes",
+  "description": "Bar 1 to 16 nodes from roles, by their operator or by the validators (ADR 0012 §3.2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authority",
+        "incident_id",
+        "network_id",
+        "nodes",
+        "open_work",
+        "operator_id",
+        "reason_code",
+        "reason_hash",
+        "roles",
+        "until",
+        "valid_until"
+      ],
+      "properties": {
+        "authority": {
+          "enum": [
+            "operator",
+            "validators"
+          ]
+        },
+        "incident_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "Each node with its version for the authority that acts, in order of node_id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "node_id",
+              "version"
+            ],
+            "properties": {
+              "node_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              },
+              "version": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "open_work": {
+          "type": "boolean"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "abuse",
+            "compromise",
+            "disclosure",
+            "false_claim",
+            "maintenance",
+            "malfunction",
+            "manipulation",
+            "other"
+          ]
+        },
+        "reason_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "corroboration",
+              "derivation",
+              "hypothesis",
+              "review"
+            ]
+          }
+        },
+        "until": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "valid_until": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

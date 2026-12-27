@@ -162,7 +162,7 @@ class CalibrationRules:
             if not wfs:
                 raise RegistryError(f"task {h} of the set has not run for operator {operator}: a set is revealed only "
                                     "after all its tasks, run by its own operator's requesters (ADR 0007 §33.3 item 2)")
-            pending = [wf.workflow_id for wf in wfs if not wf.syntheses and wf.outcome != "insufficient"]
+            pending = [wf.workflow_id for wf in wfs if not wf.syntheses and wf.outcome not in ("insufficient", "stopped")]
             if pending:
                 raise RegistryError(f"workflow {pending[0]} of the set has not finished")
         workflows = sorted(wf.workflow_id for wfs in by_hash.values() for wf in wfs)

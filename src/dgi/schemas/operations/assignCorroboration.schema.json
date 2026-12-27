@@ -215,6 +215,16 @@
                 "type": "string"
               }
             },
+            "barred_roles": {
+              "type": "object",
+              "description": "Node id -> the roles it is kept out of (ADR 0012 §3.2). Present only when there are some.",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
             "inactive_nodes": {
               "type": "array",
               "items": {

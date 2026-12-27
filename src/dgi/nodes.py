@@ -37,7 +37,7 @@ AUTHORITIES = (BY_OPERATOR, BY_VALIDATORS)
 SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT = "suspendNode", "reinstateNode", "revokeCapability"
 NODE_PROPOSALS = (SUSPEND_NODE, REINSTATE_NODE, REVOKE_GRANT)
 # The withdrawal reasons a ledger signs once a node or a grant can no longer be used (§36.3 items 4 to 6).
-LEDGER_REASONS = ("suspended", "exited", "revoked")
+LEDGER_REASONS = ("suspended", "exited", "revoked", "contained")
 # \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
 _HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
@@ -354,6 +354,7 @@ class NodeRules:
             rec.status, rec.exited_at = "Exited", h
             # Those in force say how it left; the validators' last one, what it can't be blamed for (ADR 0012).
             rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h) or k == BY_VALIDATORS}
+            rec.containments.pop(BY_OPERATOR, None)
             rec.model, rec.runtime, rec.infrastructure, rec.provenance_history = {}, {}, [], []
             rec.operator_version += 1
             self._change_node(rec)
@@ -391,13 +392,18 @@ class NodeRules:
         self._change_node(rec)
 
     # -- withdrawals the ledger signs (§36.3 items 4 to 6) ------------------------------------------
-    def ledger_withdrawal_allowed(self, wf: WorkflowState, reason: str, node_id: str, grant_id: str) -> None:
+    def ledger_withdrawal_allowed(self, wf: WorkflowState, reason: str, role: str, node_id: str, grant_id: str) -> None:
         if reason == "suspended":
             if self.node_status(node_id) != "Suspended":
                 raise _error(f"node {node_id} is not suspended")
         elif reason == "exited":
             if self.node_status(node_id) != "Exited":
                 raise _error(f"node {node_id} has not exited")
+        elif reason == "contained":
+            from .incidents import open_work_stopped
+
+            if not open_work_stopped(self.state.nodes[node_id], role, self._exec_height()):  # type: ignore[attr-defined]
+                raise _error(f"the validators do not stop node {node_id}'s open work in {role} (ADR 0012 §3.2 item 7)")
         elif grant_id not in wf.authority_revoked:
             raise _error(f"grant {grant_id} is not revoked")
 
@@ -410,6 +416,8 @@ class NodeRules:
                 raise RuntimeError(f"node {nid} is {rec.status}")
             if set(rec.suspensions) - set(AUTHORITIES) or (rec.suspensions and rec.status == "Registered"):
                 raise RuntimeError(f"node {nid}'s suspensions are wrong")
+            if set(rec.containments) - set(AUTHORITIES) or (rec.status == "Exited" and BY_OPERATOR in rec.containments):
+                raise RuntimeError(f"node {nid}'s containments are wrong")
             if not rec.key_history or rec.key_history[-1][1] != rec.public_key:
                 raise RuntimeError(f"node {nid}'s key history does not end with its key")
             for _, key in rec.key_history:

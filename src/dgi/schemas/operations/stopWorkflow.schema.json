@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/stopWorkflow.schema.json",
+  "title": "stopWorkflow",
+  "description": "End a workflow whose recorded work can't be trusted, by the validators (ADR 0012 §3.2 item 8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "incident_id",
+        "network_id",
+        "operator_id",
+        "reason_code",
+        "reason_hash",
+        "valid_until",
+        "workflow_id"
+      ],
+      "properties": {
+        "incident_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "abuse",
+            "compromise",
+            "disclosure",
+            "false_claim",
+            "maintenance",
+            "malfunction",
+            "manipulation",
+            "other"
+          ]
+        },
+        "reason_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "valid_until": {
+          "type": "integer"
+        },
+        "workflow_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

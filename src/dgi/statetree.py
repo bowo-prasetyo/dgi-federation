@@ -34,11 +34,14 @@ _EMPTY = hashlib.sha256(b"").digest()
 _EMPTY_L1 = hashlib.sha256(_EMPTY * FANOUT).digest()
 
 ChangeLog = set  # of (path, key)
+# A field of a record marked with this is left out of its value while it is empty, so that a state which has
+# never used it keeps its root (ADR 0012 §3.2 item 11). A restored record has it at its default.
+SPARSE = "sparse"
 
 
 def _extra(value: Any) -> Any:
     if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: getattr(value, f.name) for f in fields(value)}
+        return {f.name: v for f in fields(value) if (v := getattr(value, f.name)) or not f.metadata.get(SPARSE)}
     if isinstance(value, (set, frozenset)):
         return sorted(value)
     raise TypeError(f"{type(value).__name__} is not part of the registry state")

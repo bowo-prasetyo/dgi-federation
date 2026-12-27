@@ -9,6 +9,7 @@ from typing import Any
 
 from . import selection
 from .statetree import (
+    SPARSE,
     RecordsDict,
     TrackedDict,
     TrackedList,
@@ -45,6 +46,10 @@ class NodeRecord:
     operator_version: int = 0
     validators_version: int = 0
     exited_at: int | None = None
+    # Containments (ADR 0012 §3.2), by authority -> {"roles", "open_work", "from", "until", "incident_id",
+    # "reason_code", "reason_hash"}: the operator's until it lifts it, the validators' last one, kept after its
+    # end, with "stopped": role -> [from, until], when the open work in it was last stopped.
+    containments: dict[str, dict[str, Any]] = field(default_factory=dict, metadata={SPARSE: True})
 
     @property
     def declared_capabilities(self) -> list[str]:
@@ -61,7 +66,7 @@ class WorkflowState:
     pool: list[dict[str, Any]]
     pool_hash: str
     assignment: dict[str, Any] | None = None  # the roleAssignment payload
-    outcome: str | None = None  # assigned | assigned_weaker | insufficient | unassigned (Amendment 15)
+    outcome: str | None = None  # assigned | assigned_weaker | insufficient | unassigned (Amendment 15) | stopped (ADR 0012)
     current: list[dict[str, str]] = field(default_factory=list)  # role holders now, after replacements
     weakened: list[str] = field(default_factory=list)
     withdrawn_operators: set[str] = field(default_factory=set)
@@ -109,6 +114,9 @@ class WorkflowState:
     # Grants the validators revoked (Amendment 19, §36.3 item 5): never usable again; each role moves
     # on by a withdrawal the ledger signs.
     authority_revoked: list[str] = field(default_factory=list)
+    # Once the validators have stopped it (ADR 0012 §3.2 item 8): {"height", "incident_id", "reason_code",
+    # "reason_hash"}. Its outcome is then "stopped".
+    stopped: dict[str, Any] | None = field(default=None, metadata={SPARSE: True})
 
     @property
     def requirements(self) -> dict[str, Any]:

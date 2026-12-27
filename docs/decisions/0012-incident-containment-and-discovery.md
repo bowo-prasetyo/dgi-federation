@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Steps 1 and 2 are not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -231,4 +231,45 @@ A node that works again waits once, at most 1,000 heights, and then takes one ro
 | 4. The liveness gate | A node over the gate gets one role, no second one while it is open, and is back under the gate after the arithmetic number of roles, by operations alone |
 | Mutants | 20 single faults put into the new rules, one at a time, are each caught. Two were caught only after a case was added for them: a suspension lifted after the deadline, and one lifted before an exit |
 | Full suite | 1,610 passed, 1 skipped, 1 failed: an older test that called a changed function without its new height argument. That test was corrected, two cases were added to the new tests, and both files then passed. The 105 tests on CometBFT all pass. The tests of attacks on its rounds need a special build and run only in CI |
+| Two mock experiments, against the version before | The reports are identical |
+
+## 11. Build record (step 1: containment)
+
+- **Status:** **Accepted** (2026-12-27), by the owner, as built. Proposed on 2026-12-26.
+
+Built on 2026-12-26, as §3.2 says. The ledger's rules are in `src/dgi/incidents.py`, the gateways' in `src/dgi/gateway/`, and the report in `src/dgi/incident_report.py`. There are three new operations, `containNodes`, `releaseNodes` and `stopWorkflow`, so the state machine now takes 40. Step 2 is not built.
+
+### 11.1 Choices made in the build
+
+1. **The reason codes** are `abuse`, `compromise`, `disclosure`, `false_claim`, `maintenance`, `malfunction`, `manipulation` and `other`. §3.2 item 9 asked for a fixed list without giving it. A code says what is suspected, not what was found.
+2. **The incident record is a schema**, `incident_record.schema.json`: the network, the incident, the reason code, what was observed and when, and the hashes of the evidence. `record_hash` gives the hash that the operations carry.
+3. **A release names the incident.** It lifts only the containment that was imposed for that incident, so it can't lift a newer one by mistake.
+4. **A containment that stops no open work is not a notice.** It changes nothing at a gateway, since new roles are only given by the ledger.
+5. **When open work was last stopped is kept, for each role, after the containment ends.** Otherwise a deadline missed under a containment would be counted once it was over. This is the rule of step 0 for suspensions (§10.2 item 3).
+6. **A workflow that ends in the same block as an approved stop has ended.** The stop then does nothing.
+7. **A stopped workflow keeps its place in the settlement queue until its turn.** Its turn does nothing, and it isn't retired before. So the queue stays in order and no other workflow waits longer.
+8. **A stopped workflow in a calibration set isn't scored.** The set can still be revealed, and the others in it are scored.
+9. **A run whose workflow is stopped returns the status `stopped`**, not an error. A run moves on at once from a holder whose open work is stopped.
+
+### 11.2 Limits
+
+- **Only the latest stop of open work is kept, for each role.** If two separate ones touch the same turn, only the later is considered. The same holds for suspensions (§10.3).
+- **A containment does not stop the requester from collecting what the node already wrote.** Only `stopWorkflow` does.
+- **All validators must upgrade together.** An older version refuses the new operations.
+- **A report over gateways' logs needs logs that hold.** A log that is broken is refused, as reconciliation refuses it.
+
+### 11.3 Checks (§6, step 1)
+
+| Check | Result |
+|---|---|
+| 5. Roles, alone and together | Each of the four roles is barred alone, and in three combinations, with and without open work: in the assignment, replacements, the third solver's draw, grants, contributions and gateway actions. A node gets no barred role and still gets the others |
+| 6. Authority | The validators need more than two thirds of the power, on the ledger and at a gateway. An operator can't contain another's node, stop open work or change a draw of a frozen pool |
+| 7. The rows of §4 | Each is reached by operations alone. The rows about the liveness gate and open proposals were tested in step 0 |
+| 8. A stopped workflow | Stopped at 15 points of a run, with a check and without one. Reads and collection are refused, nothing is counted as missed for anyone, and the task runs again at once. Three cases need the public beacon or a sealed set. Their tests apply the stop directly, because those test ledgers list no validators who could approve one |
+| 9. Sixteen nodes | One had changed in between. It was left out and the other 15 were contained |
+| 10. Notices | Both are taken, enforced in an outage, handed on, kept over a restart, settled, lapsed and reconciled |
+| 11. The report | It matches what was done in several incidents, from the blocks and the logs alone. It also reads the blocks a CometBFT validator stored |
+| 12. The same root | After replay and from a snapshot. On CometBFT, four validators and a fifth node that joined by state sync agree after a containment and a stop. On two sets of 12 mock tasks that contain nothing, the state root is the one step 0 gives, with the hash of the source code, which each node registers, held fixed |
+| Mutants | 64 single faults put into the new rules, one at a time, are each caught. Three were caught only after a test was added or tightened for them. A 65th changed nothing that can be seen, because the condition it removed was redundant; that condition was taken out |
+| Full suite | 1,722 passed, 1 skipped. The 106 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
 | Two mock experiments, against the version before | The reports are identical |
