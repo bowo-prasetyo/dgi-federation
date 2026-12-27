@@ -10,14 +10,16 @@ from types import SimpleNamespace
 
 import pytest
 from test_affiliations import PROOF, find, finding, found, groups, said, say
+from test_containment import contain, stop
 from test_gateway import OKEYS, World
 from test_incident_faults import _pass
 from test_ledger_gateways import keys_of
 from test_storage import make, signed  # noqa: F401  (a fixture)
-from test_validators import NET, Chain
+from test_validators import NET, Chain, key
 
-from dgi import affiliations, cli
+from dgi import affiliations, cli, selection
 from dgi.affiliations import KINDS, dependencies_of
+from dgi.canonical import content_hash
 from dgi.dependency_report import _Changes, _Network, dependencies
 from dgi.gateway import GatewayRefused
 from dgi.gateway.client import _apart
@@ -182,7 +184,7 @@ def test_one_host_in_three_spellings_and_a_silence_are_flagged_as_a_possible_fai
     assert (one["disclosed"]["blocks"], one["disclosed"]["power_left"]) == (True, 10)
     assert (one["worst"]["blocks"], one["worst"]["power_left"]) == (True, 0)
     assert "if hosting hetzner.com fails, it stops: blocks (10 of 40 power left)" in r["flags"]
-    assert any("undisclosed" in f and "blocks (0 of 40 power left)" in f for f in r["flags"])
+    assert any("undisclosed" in f and "it also stops: blocks (0 of 40 power left)" in f for f in r["flags"])
 
 
 def test_where_nobody_says_anything_all_may_depend_on_one(world):
@@ -314,7 +316,7 @@ def test_a_stopped_gateway_holds_nothing_and_a_group_is_one(make):  # noqa: F811
     w.registry.record_checkpoint(signed(w))
     a, b = sorted(w.registry.state.checkpoints[next(reversed(w.registry.state.checkpoints))]["storage"]["receipts"])
     for op in everyone(w):
-        depends(w, op, **{**ALL_NONE, "hosting": ["x.com"] if op == f"operator-of-{a}" else []})
+        depends(w, op, **{**ALL_NONE, "hosting": ["x.com"] if op in (f"operator-of-{a}", "val-op-0") else []})
     assert report(w)["flags"] == []
     w.stop(b)
     r = report(w)  # two are left, and a's failure loses the artifact and leaves one
@@ -325,7 +327,21 @@ def test_a_stopped_gateway_holds_nothing_and_a_group_is_one(make):  # noqa: F811
     assert r["now"]["new_work"] is True and len(r["now"]["lost_artifacts"]) == 1  # fewer copies are asked for, as before
     assert r["flags"] == ["with nothing failing, 1 artifacts of open workflows have no gateway left"]
     w.stop(next(g for g in w.ids if g not in (a, b)))
-    assert "with nothing failing, no gateway of the policy is left" in report(w)["flags"]
+    # What doesn't work already is nobody's failure: x.com still has a validator.
+    r = report(w)
+    assert r["flags"] == ["with nothing failing, no gateway of the policy is left",
+                          "with nothing failing, 1 artifacts of open workflows have no gateway left"]
+    says = row(r, "hosting", "x.com")["disclosed"]
+    assert says["operators"] == ["val-op-0"] and says["new_work"] is False and says["lost_artifacts"] == []
+
+
+def test_a_policy_that_asks_for_no_copies_needs_one_gateway(make):  # noqa: F811
+    w = make(n=2, copies=None)
+    for i in range(2):
+        depends(w, f"operator-of-gw-{i}", **{**ALL_NONE, "hosting": ["both.com"], "dns": [f"dns{i}.com"]})
+    r = report(w)
+    assert row(r, "hosting", "both.com")["disclosed"]["new_work"]
+    assert not any(row(r, "dns", f"dns{i}.com")["disclosed"]["new_work"] for i in range(2))
 
 
 def test_gateways_of_one_group_are_one_when_new_work_is_asked_about(make):  # noqa: F811
@@ -345,6 +361,56 @@ def test_an_open_workflows_own_rules_are_asked_about_too(monkeypatch):
     gone = r["kinds"]["dns"]["names"][0]["worst"]["no_draw"]
     assert [d for d in gone if d["workflows"] == [w.wid]] == [
         {"task_kind": "math", "mode": mine["mode"], "independence": mine["independence"], "workflows": [w.wid]}]
+
+
+def test_a_draw_is_asked_about_with_what_the_validators_and_the_record_say_of_nodes(world, monkeypatch):
+    """Who is contained may not hold the role, and who is on trial may be drawn."""
+    w, seen = world, []
+    draw = selection.draw
+    monkeypatch.setattr(selection, "draw", lambda *a, **kw: seen.append(kw) or draw(*a, **kw))
+    snapshot = type(w.registry.machine)._pool_snapshot
+    monkeypatch.setattr(type(w.registry.machine), "_pool_snapshot", lambda self, req: [
+        {**e, "on_trial": True} if e["node_id"] == "node-b" else e for e in snapshot(self, req)])
+    asked = SelectionConfig().requirements("math")
+    assert w.registry.machine.could_draw(asked, frozenset())
+    assert seen.pop() == {"on_trial": frozenset({"node-b"}), "barred": {}}
+    _pass(w, "containNodes", contain(w, ["node-a", "node-b", "node-c", "node-d", "node-e", "node-f"], ("review",)))
+    assert not w.registry.machine.could_draw(asked, frozenset())
+
+
+def test_only_what_runs_and_what_is_open_counts(make):  # noqa: F811
+    w = make(n=3)
+    w.registry.record_checkpoint(signed(w))
+    before = report(w)
+    assert before["operators"]["operator-2"]["nodes"] == ["node-b"]
+    assert w.wid in {x for d in _Network(w.registry.machine).draws.values() for x in d["workflows"]}
+    gateways = [f"operator-of-gw-{i}" for i in range(3)]
+    assert _Network(w.registry.machine).without(gateways)["lost_artifacts"]
+    _pass(w, "stopWorkflow", stop(w))
+    left = _Network(w.registry.machine)
+    assert left.without(gateways)["lost_artifacts"] == []
+    assert w.wid not in {x for d in left.draws.values() for x in d["workflows"]}
+    rec = w.registry.node("node-b")
+    w.registry._append("exitNode", build_exit_node(w.net, node_id="node-b", operator_id="operator-2",
+                                                   operator_key=w.fed.operator_keys["operator-2"], version=rec.operator_version))
+    assert "operator-2" not in report(w)["operators"]
+
+
+def test_all_validators_of_an_operator_fail_with_it():
+    c = Chain(5)
+    c.approve(c.propose_admission("op-0", c.okeys[0], key("second"), power=1), 0, 1, 2, 3)
+    c.ok(), c.ok()
+    assert _Network(c.m).power["op-0"] == 11 and _Network(c.m).without(["op-0"])["power_left"] == 40
+
+
+def test_what_stops_either_way_is_said_once(world):
+    w = world
+    for op in everyone(w):
+        depends(w, op, **{**{k: v for k, v in ALL_NONE.items() if (op, k) != ("operator-5", "dns")},
+                          **({"dns": ["x.org"]} if op.startswith("operator-") and op != "operator-5" else {})})
+    r = report(w)
+    assert row(r, "dns", "x.org")["worst"]["no_draw"] == row(r, "dns", "x.org")["disclosed"]["no_draw"] != []
+    assert len(r["flags"]) == 1 and r["flags"][0].startswith("if dns x.org fails, it stops: draws for")
 
 
 # -- check 14: what changed -----------------------------------------------------------------------------------------------
@@ -415,17 +481,56 @@ def test_a_declaration_and_a_finding_in_one_block_are_told_apart():
         ("challenge_ended", None, None)]
 
 
-def test_a_challenge_that_a_rival_overtook_was_dropped():
+def test_each_kind_of_change_is_told_apart_from_the_others():
+    c, changes = Chain(), _Changes()
+    say(c, 1, None)
+    find(c, 2, None)
+    find(c, 2, None, dependencies={"dns": ["x"]}, by=1)
+    changes.start(c.m)
+
+    def rows() -> list[tuple]:
+        changes.rows.clear()
+        changes.block(c.height, c.m)
+        return [(x["what"], x.get("group"), x.get("dependencies"), x.get("evidence_hash")) for x in changes.rows]
+
+    c.propose_admission("op-9", c.new_operator("op-9"), key("ninth"))  # about something else: no challenge
+    assert rows() == []
+    say(c, 1, "acme")  # only the group is new
+    assert rows() == [("declared", [None, "acme"], {}, None)]
+    ended = ("challenge_ended", None, None, None)
+    # Findings about dependencies: of one whose owner is attested, and the same again of one whose owner isn't.
+    for i, names, differs in ((2, ["y"], {"dns": [["x"], ["y"]]}), (1, ["z"], {"dns": [None, ["z"]]}), (1, ["z"], {})):
+        p = finding(c, i, None, dependencies={"dns": names}, by=1)
+        c.ok(("proposeAffiliation", p))
+        assert rows() == [("challenged", None, {"dns": names}, PROOF)]
+        c.approve(pid(p), 0, 1, 2)
+        assert rows() == [("found", None, differs, PROOF), ended]
+    p = finding(c, 3, "other", by=1)
+    say(c, 3, None)
+    c.ok(("proposeAffiliation", p))
+    rows()
+    c.ok(*[("approveValidatorChange", build_approval(NET, proposal_id=pid(p), validator_key=c.vkeys[i])) for i in range(3)],
+         ("declareAffiliation", said(c, 3, "mine")))
+    assert rows() == [("found", [None, "other"], None, PROOF), ended]  # nothing it declared is left to see
+
+
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("a, b", [({"group": "acme"}, {"group": "other"}), ({"group": "acme"}, {"dependencies": {"dns": ["x"]}}),
+                                  ({"dependencies": {"dns": ["y"]}}, {"dependencies": {"dns": ["x"]}})])
+def test_a_challenge_that_a_rival_overtook_was_dropped(a, b, together):
     c, changes = Chain(), _Changes()
     changes.start(c.m)
-    one, other = finding(c, 1, "acme"), finding(c, 1, "other", by=1)
-    c.ok(("proposeAffiliation", one), ("proposeAffiliation", other))
+    two = [finding(c, 1, x.get("group"), by=i, **{k: v for k, v in x.items() if k != "group"}) for i, x in enumerate((a, b))]
+    c.ok(*[("proposeAffiliation", p) for p in two])
     changes.block(c.height, c.m)
-    for p in (one, other):
-        c.approve(pid(p), 0, 1, 2)
+    first = min(two, key=pid) if together else two[0]
+    votes = [[("approveValidatorChange", build_approval(NET, proposal_id=pid(p), validator_key=c.vkeys[i])) for i in range(3)]
+             for p in two]
+    for block in [votes[0] + votes[1]] if together else votes:
+        c.ok(*block)
         changes.block(c.height, c.m)
     ends = {x["proposal_id"]: x["ended"] for x in changes.rows if x["what"] == "challenge_ended"}
-    assert ends == {pid(one): "passed", pid(other): "dropped"}
+    assert ends == {pid(p): "passed" if p is first else "dropped" for p in two}
 
 
 # -- check 15: where an author stores its work -----------------------------------------------------------------------------
@@ -454,6 +559,24 @@ def test_an_author_stores_its_work_all_the_same_where_all_share_one(make):  # no
     w.down(0)
     w.wid = w.assign(2)
     assert _receipts(w) == [{"gw-1", "gw-2"}] * 3
+
+
+def test_the_whole_set_is_chosen_at_once(make):  # noqa: F811
+    """gw-1 shares a name with each of the others, which share none: whoever starts with it ends with a shared one."""
+    w = make(n=3)
+    for i, dns in enumerate((["a.org"], ["a.org", "b.org"], ["b.org"])):
+        depends(w, f"operator-of-gw-{i}", dns=dns)
+    assert _receipts(w) == [{"gw-0", "gw-2"}] * 3
+
+
+def test_another_copy_is_stored_apart_from_the_ones_there_are(make):  # noqa: F811
+    w = make(n=4)
+    for i, (host, dns) in enumerate((("a.com", "x"), ("a.com", "y"), ("b.com", "x"), ("b.com", "y"))):
+        depends(w, f"operator-of-gw-{i}", hosting=[host], dns=[dns])
+    for i in range(4):
+        access = w.access("hypothesis")
+        access.put(b"an answer", {f"gw-{i}": "its receipt"})
+        assert set(access.storage(content_hash(b"an answer"))["receipts"]) == {f"gw-{i}", f"gw-{3 - i}"}
 
 
 def test_another_is_picked_apart_from_those_that_signed():
