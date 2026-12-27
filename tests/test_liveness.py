@@ -126,8 +126,9 @@ def test_the_requester_cannot_move_a_role_by_claiming_unavailability(cfg, tasks)
     claim = build_withdrawal_request(reg.network_id, workflow_id="wf-1.r1000", role="derivation",
                                      node_id=holder["node_id"], reason="unavailable", signer_kind="requester",
                                      signer_id=fed.requester.requester_id, key=fed.requester.key)
-    with pytest.raises(RegistryError, match="reason must be one of"):
+    with pytest.raises(RegistryError, match="as is 'unavailable'"):  # the node's word, and nobody else's (ADR 0013)
         reg.record_withdrawal(reg.prepare_withdrawal(claim))
+    assert reg.workflow("wf-1.r1000").holder("derivation") == holder
 
 
 # -- in a running workflow ----------------------------------------------------------

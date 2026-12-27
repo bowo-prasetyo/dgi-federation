@@ -770,7 +770,7 @@ class RoleRules:
                    "missed_deadline": ("ledger", ""), "suspended": ("ledger", ""), "exited": ("ledger", ""),
                    "revoked": ("ledger", ""), "contained": ("ledger", "")}
         if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
-            raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' and 'unavailable' by the node itself; "
+            raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' by the node itself, as is 'unavailable'; "
                                 "'missed_deadline' by no one (signer_kind 'ledger', empty signer_id), as the "
                                 "registry checks it against the grant's expiry")
         if body["reason"] == "missed_deadline":

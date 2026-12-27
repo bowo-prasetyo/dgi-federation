@@ -202,7 +202,11 @@ Beyond step 1's checks:
 - With every copy lost, no reviewer is blamed.
 - On CometBFT, a workflow runs through three gateway processes with two copies of each contribution.
 
-The full suites are still running. Their results will be added here.
+**Results:**
+- The full suite passes: 1,844 tests, 1 skipped. The first full run had two failures, both in `test_liveness.py`, where a refusal's text had changed. The operations were refused as before.
+- On CometBFT, 107 tests pass.
+- 44 faults were put into the new rules one at a time. 42 were caught at once, and the other two after their tests were made stricter.
+- The two mock experiments give the same results as on the code before this step.
 
 ### 10.4 Limits that remain until step 2
 
