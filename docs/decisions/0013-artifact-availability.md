@@ -1,6 +1,6 @@
 # ADR 0013: Keeping artifacts available, and not blaming those who did their part
 
-- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is proposed.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted (2026-12-27).
 - **Depends on:** [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways on the ledger and on the network), which left copies of artifacts to Phase 4 (its §3.2 item 13 and §7 item 4); [ADR 0012](0012-incident-containment-and-discovery.md) §3.3 (nodes as processes of their own)
 - **Date:** 2026-12-27
 - **Spec sections:** §12 (artifact availability), §8.11 (usage limits), and Phase 4 of the roadmap
@@ -164,7 +164,7 @@ All five were decided as recommended (2026-12-27).
 
 ## 10. Build record (step 1: on the ledger)
 
-- **Status:** **Proposed** (2026-12-27). Only the owner accepts it.
+- **Status:** **Accepted** (2026-12-27), by the owner. Proposed on 2026-12-27.
 
 ### 10.1 What was built
 
