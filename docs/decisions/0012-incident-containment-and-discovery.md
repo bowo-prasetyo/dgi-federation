@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is built; its build record (§12) is accepted.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is built; its build record (§12) is accepted. A correction to steps 0 and 1 (§13) is built and accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -218,7 +218,7 @@ A node that works again waits once, at most 1,000 heights, and then takes one ro
 
 ### 10.3 Limits
 
-- **Only the validators' latest suspension is kept.** If two separate ones touch the same turn, only the later is considered.
+- ~~**Only the validators' latest suspension is kept.** If two separate ones touch the same turn, only the later is considered.~~ *(This was a fault, not a limit. Corrected in §13.)*
 - **All validators must upgrade together.** The draws and the state differ from the version before. A chain with an operator's suspension, or a node over the gate, may not replay on the new version.
 
 ### 10.4 Checks (§6, step 0)
@@ -253,7 +253,7 @@ Built on 2026-12-26, as §3.2 says. The ledger's rules are in `src/dgi/incidents
 
 ### 11.2 Limits
 
-- **Only the latest stop of open work is kept, for each role.** If two separate ones touch the same turn, only the later is considered. The same holds for suspensions (§10.3).
+- ~~**Only the latest stop of open work is kept, for each role.** If two separate ones touch the same turn, only the later is considered. The same holds for suspensions (§10.3).~~ *(This was a fault, not a limit. Corrected in §13.)*
 - **A containment does not stop the requester from collecting what the node already wrote.** Only `stopWorkflow` does.
 - **All validators must upgrade together.** An older version refuses the new operations.
 - **A report over gateways' logs needs logs that hold.** A log that is broken is refused, as reconciliation refuses it.
@@ -319,4 +319,52 @@ Built on 2026-12-27, as §3.3 says but for the four points in §12.1. The rules 
 | 17. CometBFT | Four validators, two gateways, a requester, and six nodes, each a process with no port open. One workflow completed. In the second, the validators barred the reviewer halfway, and another reviewed. The third was stopped while its review was awaited. The gateways' logs reconcile with the chain |
 | Mutants | 72 single faults put into the new rules, one at a time, are each caught. Eight were caught only after a test was added or tightened for them. Two show as a run that never ends, which the time limit catches |
 | Full suite | 1,767 passed, 1 skipped. The 107 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
+| Two mock experiments, against the version before | The reports are identical |
+
+## 13. Correction (steps 0 and 1: a later stop takes no excuse away)
+
+- **Status:** **Accepted** (2026-12-27), by the owner, as built. Proposed on 2026-12-27.
+
+### 13.1 What was wrong
+
+§3.1 item 3 says that no silence is counted against a node that the validators had stopped. The ledger kept only their latest suspension of a node, and for each role only the latest time its open work was stopped. A new one that came after a gap replaced the one before. If the first had touched a role's turn and the second began after the turn's deadline, the ledger no longer saw the first, and the missed deadline was counted. The owner found this.
+
+With a turn of 60 heights, counted from the grant, before the correction:
+
+| First stop | Second stop | Recorded at | Counted | Right |
+|---|---|---|---|---|
+| 10 to 20 | none | 76 | no | yes |
+| 10 to 20 | 40 to 90 | 66 | no | yes |
+| 10 to 20 | 66 to 90 | 76 | **yes** | **no** |
+| none | 66 to 90 | 76 | yes | yes |
+
+A second stop that begins before the deadline touches the turn itself, so it did no harm. But a missed deadline may be recorded long after it passed, and whoever records it can wait for a second stop. Counts are never reset, so enough of them put a node over the liveness gate.
+
+§10.3 and §11.2 listed this as a limit. That understated it: it broke the rule.
+
+### 13.2 What is done
+
+1. **Earlier times are kept.** When the validators stop a node again after a gap, the time before is kept with the new one, as `earlier`. This holds for suspensions, and for each role whose open work a containment stops. The check looks at all of them.
+2. **The gap stays a gap.** The beginning isn't moved back over it, since the node was free to work then.
+3. **What no open turn can need is dropped**, whenever the validators stop the node again: a time that was over when the oldest grant the node still holds was issued. No other can change a result, so nothing is lost. A grant past its expiry counts as held until its workflow ends, because its missed deadline can still be recorded.
+4. **Nothing is written if there is nothing to keep.** A chain where no node was stopped twice in this way has the same state as before.
+
+### 13.3 Limits
+
+- **All validators must upgrade together.** A chain where a node was stopped twice with an open turn may not replay on the new version.
+- **Penalties already counted stay.** Nothing corrects them after the fact.
+- **The list has no fixed length.** It grows by one for each separate stop while the node holds an old grant. Each needs more than two thirds of the voting power.
+
+### 13.4 Checks
+
+| Check | Result |
+|---|---|
+| The cases of §13.1, and up to four stops in a row | As they should be, for suspensions and containments |
+| Between two stops | Silence in the gap alone isn't excused |
+| Lifted, renewed, the node's exit, a grant past its expiry | The earlier time is kept in each |
+| Roles | Each has its own times. Another role's excuse nothing |
+| What is dropped | A time from before the oldest open grant, and all of them when no grant is open |
+| Replay and a snapshot | The same state |
+| Mutants | 24 single faults are each caught, two only after a test was added |
+| Full suite | 1,798 passed, 1 skipped. The 107 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
 | Two mock experiments, against the version before | The reports are identical |
