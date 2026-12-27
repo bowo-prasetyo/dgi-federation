@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is built; its build record (§12) is **proposed**.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is built; its build record (§12) is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -276,7 +276,7 @@ Built on 2026-12-26, as §3.2 says. The ledger's rules are in `src/dgi/incidents
 
 ## 12. Build record (step 2: messages through the gateways)
 
-- **Status:** **Proposed** (2026-12-27). Only the owner accepts it.
+- **Status:** **Accepted** (2026-12-27), by the owner, as built. Proposed on 2026-12-27.
 
 Built on 2026-12-27, as §3.3 says but for the four points in §12.1. The rules for a message are in `src/dgi/gateway/messages.py`. The requester's bus and the node's loop are in `src/dgi/gateway/mail.py`. Nothing on the ledger changes: there is no new operation, and no state is added. A gateway answers two more paths, `/v1/leave` and `/v1/collect`.
 
