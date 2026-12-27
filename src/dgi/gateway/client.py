@@ -16,12 +16,14 @@ from http.client import HTTPException
 from typing import Any, TypeVar
 
 from ..canonical import content_hash, hash_value
+from ..gateways import STORE_PURPOSE, copies_needed, gateway_of, storage_receipt
 from ..keys import KeyPair, verify
 from .core import (
     ALLOWED,
-    NOT_HELD,
+    GATEWAYS_FAIL,
     PENDING,
     REFUSED,
+    SILENT,
     Decision,
     GatewayRefused,
     NodeAccess,
@@ -33,7 +35,6 @@ from .policy import (
     NO_POLICY,
     READ_ARTIFACT,
     STOPPED,
-    UNLISTED,
     WRITE_ARTIFACT,
     GatewayPolicy,
     Policies,
@@ -43,11 +44,10 @@ from .tls import PinnedConnection, WrongServer, cut
 
 T = TypeVar("T")
 
-SILENT = "silent"  # the gateway did not answer, or not as a gateway does
 ATTEMPTS = 3
 RETRY_PAUSE = 0.5
 # Why another gateway may still serve what this one did not.
-ELSEWHERE = frozenset({SILENT, "share_used", NOT_HELD, "damaged", STOPPED, UNLISTED})
+ELSEWHERE = GATEWAYS_FAIL | {"share_used"}
 
 
 class NoAnswer(OSError):
@@ -129,7 +129,7 @@ class RemoteGateway:
         reads = request["body"]["action"] in (READ_ARTIFACT, COLLECT_ARTIFACT)
 
         def read(answer: dict[str, Any]) -> tuple[Decision, bytes | None]:
-            decision = Decision(answer["outcome"], answer["reason"], answer["receipt"])
+            decision = Decision(answer["outcome"], answer["reason"], answer["receipt"], answer.get("stored"))
             if decision.outcome not in (ALLOWED, REFUSED, PENDING) or not isinstance(decision.reason, str):
                 raise NoAnswer(f"{self.gateway_id} gave no decision")
             if decision.receipt is not None:
@@ -139,6 +139,8 @@ class RemoteGateway:
                 return decision, None
             if decision.receipt is None:
                 raise NoAnswer(f"{self.gateway_id} allowed a use and signed no receipt")
+            if decision.stored is not None:
+                self._check_stored(decision.stored, request["body"], data)
             out = base64.b64decode(answer["data"], validate=True) if reads else None
             if out is not None and content_hash(out) != request["body"]["resource"]:
                 raise NoAnswer(f"{self.gateway_id} gave another artifact")
@@ -154,6 +156,13 @@ class RemoteGateway:
                 or event["body"]["outcome"] != decision.outcome or hash_value(event["body"]["request"]) != hash_value(request) \
                 or not verify(self.listed["public_key"], self.network_id, EVENT_PURPOSE, event, receipt["signature"]):
             raise NoAnswer(f"{self.gateway_id} gave a receipt that is not of this request, or not signed by it")
+
+    def _check_stored(self, signature: Any, body: dict[str, Any], data: bytes | None) -> None:
+        receipt = storage_receipt(self.network_id, gateway_id=self.gateway_id, workflow_id=body["workflow_id"],
+                                  grant_id=body["grant_id"], content_hash=body["resource"], size=len(data or b""))
+        if not isinstance(signature, str) or not verify(self.listed["public_key"], self.network_id, STORE_PURPOSE, receipt,
+                                                        signature):
+            raise NoAnswer(f"{self.gateway_id} gave a storage receipt that is not of this artifact, or not signed by it")
 
     def location(self, digest: str) -> str:
         return f"gateway:{self.gateway_id}:{digest}"
@@ -184,9 +193,11 @@ class NetworkAccess:
                  registry: Any) -> None:
         self.network, self.registry = network, registry
         self.caller_id, self.key, self.workflow_id, self.grant_id = caller_id, key, workflow_id, grant_id
-        self._written: dict[str, str] = {}  # digest -> where it was put
+        self._written: dict[str, str] = {}  # digest -> where it was put first
+        self._stored: dict[str, dict[str, Any]] = {}  # digest -> its size and the gateways' receipts
 
-    def _over(self, action: str, use: Callable[[NodeAccess], T], first: str | None = None) -> tuple[T, RemoteGateway]:
+    def _each(self, action: str, first: str | None = None) -> Iterable[tuple[RemoteGateway, NodeAccess]]:
+        """The gateways of the policy, from ``first`` on, or from the one the grant's id picks."""
         policy = self.network.policy(self.registry, {"workflow_id": self.workflow_id, "grant_id": self.grant_id,
                                                      "action": action})
         if policy is None:
@@ -194,18 +205,26 @@ class NetworkAccess:
         listed = list(policy.listed)
         start = next((i for i, g in enumerate(listed) if g["gateway_id"] == first),
                      int(content_hash(self.grant_id.encode())[-8:], 16) % len(listed))
-        refusal: GatewayRefused | None = None
         for g in listed[start:] + listed[:start]:
             gateway = RemoteGateway(self.network.network_id, g, **self.network.options)
-            access = NodeAccess(gateway, self.caller_id, self.key, self.workflow_id, self.grant_id,
-                                epoch=self.registry.authorization_epoch, height=self.registry.height,
-                                **self.network.access_options)
+            yield gateway, NodeAccess(gateway, self.caller_id, self.key, self.workflow_id, self.grant_id,
+                                      epoch=self.registry.authorization_epoch, height=self.registry.height,
+                                      **self.network.access_options)
+
+    @staticmethod
+    def _passed_over(e: GatewayRefused, before: GatewayRefused | None) -> GatewayRefused:
+        """Go on to the next gateway, if it may do what this one did not. The refusal that says most is kept."""
+        if e.outcome != PENDING and e.reason not in ELSEWHERE:
+            raise e
+        return before if before is not None and before.reason != SILENT else e
+
+    def _over(self, action: str, use: Callable[[NodeAccess], T], first: str | None = None) -> T:
+        refusal: GatewayRefused | None = None
+        for _, access in self._each(action, first):
             try:
-                return use(access), gateway
+                return use(access)
             except GatewayRefused as e:
-                if e.outcome != PENDING and e.reason not in ELSEWHERE:
-                    raise
-                refusal = refusal if refusal is not None and refusal.reason != SILENT else e
+                refusal = self._passed_over(e, refusal)
         assert refusal is not None  # a policy lists at least one
         raise refusal
 
@@ -221,18 +240,46 @@ class NetworkAccess:
         return None
 
     def get(self, digest: str) -> bytes:
-        return self._over(READ_ARTIFACT, lambda a: a.get(digest), self._held_by(digest))[0]
+        return self._over(READ_ARTIFACT, lambda a: a.get(digest), self._held_by(digest))
 
     def collect(self, digest: str) -> bytes:
-        return self._over(COLLECT_ARTIFACT, lambda a: a.collect(digest), self._held_by(digest))[0]
+        return self._over(COLLECT_ARTIFACT, lambda a: a.collect(digest), self._held_by(digest))
 
     def put(self, data: bytes) -> str:
-        digest, gateway = self._over(WRITE_ARTIFACT, lambda a: a.put(data))
-        self._written[digest] = gateway.location(digest)
-        return digest
+        """At one gateway, or at as many as the ledger will ask receipts from, each of another operator (ADR 0013
+        §3.1 item 3)."""
+        state, digest = self.registry.machine.state, content_hash(data)
+        wf = state.workflows.get(self.workflow_id)
+        grant = wf.grants.get(self.grant_id) if wf is not None else None
+        needed = copies_needed(state, grant) if grant is not None else 0
+        receipts: dict[str, str] = {}
+        operators: set[str] = set()
+        where: str | None = None
+        refusal: GatewayRefused | None = None
+        for gateway, access in self._each(WRITE_ARTIFACT):
+            if needed and (gateway.listed["operator_id"] in operators
+                           or gateway_of(state, gateway.gateway_id)["stopped_at"] is not None):  # type: ignore[index]
+                continue  # the ledger would not take its receipt
+            try:
+                access.put(data)
+                if needed and not access.storage(digest)["receipts"]:
+                    raise GatewayRefused(REFUSED, SILENT)
+            except GatewayRefused as e:
+                refusal = self._passed_over(e, refusal)
+                continue
+            where = where or gateway.location(digest)
+            receipts.update(access.storage(digest)["receipts"])
+            operators.add(gateway.listed["operator_id"])
+            if len(operators) >= needed:
+                self._written[digest], self._stored[digest] = where, {"size": len(data), "receipts": receipts}
+                return digest
+        raise refusal or GatewayRefused(REFUSED, STOPPED)
 
     def location(self, digest: str) -> str:
         return self._written[digest]
+
+    def storage(self, digest: str) -> dict[str, Any]:
+        return self._stored[digest]
 
     def call_model(self, task_hash: str, call: Callable[[], T]) -> T:
         self._over(CALL_MODEL, lambda a: a.call_model(task_hash, lambda: None))

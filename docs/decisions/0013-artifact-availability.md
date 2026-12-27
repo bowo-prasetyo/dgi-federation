@@ -1,6 +1,6 @@
 # ADR 0013: Keeping artifacts available, and not blaming those who did their part
 
-- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Nothing is built.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is proposed.
 - **Depends on:** [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways on the ledger and on the network), which left copies of artifacts to Phase 4 (its §3.2 item 13 and §7 item 4); [ADR 0012](0012-incident-containment-and-discovery.md) §3.3 (nodes as processes of their own)
 - **Date:** 2026-12-27
 - **Spec sections:** §12 (artifact availability), §8.11 (usage limits), and Phase 4 of the roadmap
@@ -161,3 +161,52 @@ All five were decided as recommended (2026-12-27).
 - **A public storage network.** Anyone could then read a hypothesis by its hash, unless it is encrypted.
 - **Ending a workflow once two operators' nodes report `unavailable`.** It would spare the other reviewers. But two operators together could then end any workflow they were drawn for.
 - **Recording each check of a copy on the ledger.** It would grow with time and not with work. The signed logs hold it, and their heads are on the ledger.
+
+## 10. Build record (step 1: on the ledger)
+
+- **Status:** **Proposed** (2026-12-27). Only the owner accepts it.
+
+### 10.1 What was built
+
+| §3.1 item | Where |
+|---|---|
+| 1. `copies` in a policy | `gateways.py`: the policy's form, and `copies_needed`, which says how many receipts a grant asks for now |
+| 2. The gateway's receipt | `gateways.py` `storage_receipt`; signed in `gateway/core.py` `use`, once the content is stored |
+| 3. A contribution carries receipts | `check_storage` in `gateways.py`. The checkpoint has a new optional field, `storage`: the size, and each gateway's signature |
+| 4. An answer that was stored | `rules/settlement.py`: its author isn't charged when it is missed |
+| 5. `unavailable` | `rules/roles.py`: held with the workflow, counted as `no_answer` when another node does the role |
+| 6, in part | `gateway/client.py` `put` writes to as many gateways as the ledger asks for, one after the other. `node.py` signs `unavailable` when it was the gateways that failed |
+
+**One fault was found in the store and fixed.** Storing an artifact again where a damaged copy lay left the damaged copy there, so a gateway would have signed for something it couldn't give back. It is now replaced. The names of a new file and its directories are also written through to the disk before the gateway signs.
+
+### 10.2 Choices made while building
+
+1. **`unavailable` is accepted only where the grant's policy asks for copies.** §3.1 item 1 says that everything else works as today. So a network that sets no `copies` still blames reviewers for a lost gateway, as in §2.
+2. **A node says `unavailable` when no gateway answered, had the artifact undamaged, or knew the chain well enough to decide.** That includes the decision on its model call. When a gateway refuses the node itself, it says `no_answer`.
+3. **Every receipt carried must be good**, also those beyond the number asked for.
+4. **A checkpoint under a policy without `copies` carries no `storage`.** Otherwise anything could be put there unchecked.
+
+### 10.3 The checks of §6
+
+| Check | Tests (`tests/test_storage.py`) |
+|---|---|
+| 1. The policy | `test_copies_is_a_whole_number…`, `test_a_policy_keeps_its_copies…`, `test_without_copies_nothing_changes` |
+| 2. The receipts | `test_a_contribution_without_enough_good_receipts…`, `test_a_gateway_the_policy_does_not_list…`, `test_two_gateways_of_one_operator…`, `test_stopped_gateways_lower…` |
+| 3. An unpublished answer | `test_an_answer_nobody_published…`, with receipts and without |
+| 4. `unavailable` | `test_unavailable_counts_once…` for each role, `test_unavailable_counts_for_nobody…`, `test_a_stopped_workflow…`, `test_a_third_solvers_unavailable…` with the claim proved, false, unproved, and nobody left |
+| 5. Excuses | `test_unavailable_said_when_the_validators_had_stopped…`: suspended, contained, revoked |
+| 6. The same state | `test_replay_and_a_snapshot…`, while it is held and once it is counted |
+
+Beyond step 1's checks:
+- Six runs that lose a copy (gateway down, disk lost, artifact damaged; before the review and after it) now complete with nobody blamed.
+- With every copy lost, no reviewer is blamed.
+- On CometBFT, a workflow runs through three gateway processes with two copies of each contribution.
+
+The full suites are still running. Their results will be added here.
+
+### 10.4 Limits that remain until step 2
+
+- **An author writes to its gateways one after the other**, and a silent one still costs 46 seconds (§2 item 4).
+- **A lost copy is not replaced.** After one loss, an artifact rests on what is left.
+- **The requester's run still stops with an error if every copy is lost after the last role**, and then a missed reveal can be recorded against its operator.
+- **A gateway stopped between its receipt and the block that records the contribution** makes that contribution refused. The node isn't asked again, so its role passes at its deadline, and that counts. Stopping a gateway is rare, and the moment is short. Step 2 lets the author write again.

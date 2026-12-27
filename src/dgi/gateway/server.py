@@ -36,7 +36,7 @@ from typing import Any
 from ..artifacts import ArtifactStore, IntegrityError
 from ..gateways import gateway_of
 from ..keys import KeyPair
-from .core import REFUSED, Gateway, wall_ms
+from .core import DAMAGED, REFUSED, Gateway, wall_ms
 from .log import LogError
 from .messages import MAX_MESSAGE, MessageRefused
 from .notices import NoticeRefused
@@ -231,8 +231,10 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         try:
             decision, out = self.gateway.use(body.get("request"), data)
         except IntegrityError:
-            return {"outcome": REFUSED, "reason": "damaged", "receipt": None}
+            return {"outcome": REFUSED, "reason": DAMAGED, "receipt": None}
         answer = {"outcome": decision.outcome, "reason": decision.reason, "receipt": decision.receipt}
+        if decision.stored is not None:
+            answer["stored"] = decision.stored
         return answer if out is None else {**answer, "data": base64.b64encode(out).decode()}
 
     @staticmethod

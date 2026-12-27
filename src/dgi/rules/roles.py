@@ -11,6 +11,7 @@ from typing import Any
 from .. import acceptance, diversity, records, schemas, selection
 from ..beacon import DRAW
 from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
+from ..gateways import copies_needed
 from ..incidents import barred_from, open_work_stopped, work_stopped_between
 from ..keys import verify
 from ..nodes import BY_OPERATOR, LEDGER_REASONS
@@ -44,10 +45,14 @@ LEGACY_FINALITY_STATUS = "local_mock"
 #   withdrawn        the node's operator, signed with the operator's key;
 #   no_answer        the node itself, signed with its key: it replied without an answer or
 #                    a verdict (for example its model failed);
+#   unavailable      the node itself, where its policy asks for copies: no gateway gave it what the
+#                    role needs, or stored its work. It counts as a ``no_answer`` once another node
+#                    has done the role, and not before (ADR 0013 §3.1 item 5);
 #   missed_deadline  anyone, unsigned: the registry checks it against its own height (the
 #                    grant expired with nothing recorded). A requester's claim that a node
 #                    was unavailable is no longer accepted: it could swap a role holder.
-WITHDRAWAL_REASONS = ("withdrawn", "no_answer", "missed_deadline", *LEDGER_REASONS)
+UNAVAILABLE = "unavailable"
+WITHDRAWAL_REASONS = ("withdrawn", "no_answer", UNAVAILABLE, "missed_deadline", *LEDGER_REASONS)
 
 
 def _check_requirements(req: Any) -> None:
@@ -288,6 +293,10 @@ class RoleRules:
         for s in cp["signatures"]:
             if not verify(self.state.nodes[s["signer"]].public_key, self.network_id, "recordCheckpoint", body, s["signature"]):
                 raise RegistryError(f"invalid signature from {s['signer']}")
+        if role_checkpoint:
+            self.check_storage(wf_state.grants[grant_id], cp)
+        elif "storage" in cp:
+            raise RegistryError("a checkpoint under no grant carries no storage receipts")
 
         def commit() -> None:
             self.state.checkpoints[cp_id] = cp
@@ -299,6 +308,7 @@ class RoleRules:
                 wf_state.grant_status[grant_id] = "used"
                 self.state.open_grants.pop(grant_id, None)
                 wf_state.contributed[first["role"]] = self._exec_height()
+                self._was_possible(wf_state, first["role"])
                 if first["role"] == selection.CORROBORATION:
                     self._claim_due(wf_state)
             else:
@@ -370,6 +380,21 @@ class RoleRules:
                 or work_stopped_between(self.state.nodes[node_id], role, start, last):
             return None
         return "withdrawn" if reason in LEDGER_REASONS else reason
+
+    def _was_possible(self, wf: WorkflowState, role: str) -> None:
+        """A node has done ``role``: each that gave it up as ``unavailable`` before gave no answer (ADR 0013 §3.1
+        item 5)."""
+        for held_role, node_id in wf.unavailable:
+            if held_role == role:
+                self._count_silence(wf, role, node_id, "no_answer")
+        wf.unavailable = [e for e in wf.unavailable if e[0] != role]
+
+    def _count_silence(self, wf: WorkflowState, role: str, node_id: str, event: str) -> None:
+        if role != selection.CORROBORATION:
+            records.apply_liveness(self.state.records, node_id=node_id, reason=event, height=self._exec_height())
+        elif wf.claim["outcome"] is None:
+            # Counted once the claim it was drawn on is proved: it may never have been asked (ADR 0005 §6).
+            wf.claim["held"].append([node_id, event])
 
     def _issue(self, wf: WorkflowState, assignments: list[dict[str, str]], proof: str,
                suffix: str) -> tuple[list[dict[str, Any]], int]:
@@ -741,10 +766,11 @@ class RoleRules:
             raise RegistryError("the role was already contributed (or its grant revoked or closed); it cannot be "
                                 "withdrawn")
         signers = {"withdrawn": ("operator", operator), "no_answer": ("node", body["node_id"]),
+                   UNAVAILABLE: ("node", body["node_id"]),
                    "missed_deadline": ("ledger", ""), "suspended": ("ledger", ""), "exited": ("ledger", ""),
                    "revoked": ("ledger", ""), "contained": ("ledger", "")}
         if (body["signer_kind"], body["signer_id"]) != signers[body["reason"]]:
-            raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' by the node itself; "
+            raise RegistryError("a withdrawal is signed by the node's operator; 'no_answer' and 'unavailable' by the node itself; "
                                 "'missed_deadline' by no one (signer_kind 'ledger', empty signer_id), as the "
                                 "registry checks it against the grant's expiry")
         if body["reason"] == "missed_deadline":
@@ -758,7 +784,9 @@ class RoleRules:
             if payload["signature"] != "":
                 raise RegistryError(f"a {body['reason']!r} withdrawal is signed by the ledger: no signature")
         else:
-            if body["reason"] == "no_answer" and not self.is_active(body["node_id"]):
+            if body["reason"] == UNAVAILABLE and not copies_needed(self.state, wf.grants[grant_id]):
+                raise RegistryError("the grant's policy asks for no copies: a node says 'no_answer' (ADR 0013 §3.1 item 5)")
+            if body["reason"] in ("no_answer", UNAVAILABLE) and not self.is_active(body["node_id"]):
                 raise RegistryError(f"node {body['node_id']} is not Active: it signs nothing (ADR 0007 §36.3 item 1)")
             key = self.state.operators[operator] if body["reason"] == "withdrawn" \
                 else self.state.nodes[body["node_id"]].public_key
@@ -781,14 +809,10 @@ class RoleRules:
                                    "reason": body["reason"], "signer_kind": body["signer_kind"],
                                    "height": self._exec_height(), "outcome": result["outcome"]})
             self.state.withdrawals_by_operator[operator] = self.state.withdrawals_by_operator.get(operator, 0) + 1
-            if event is not None:
-                if body["role"] == selection.CORROBORATION:
-                    # Counted once the claim it was drawn on is proved: it may never have been asked (ADR 0005 §6).
-                    if wf.claim["outcome"] is None:
-                        wf.claim["held"].append([body["node_id"], event])
-                else:
-                    records.apply_liveness(self.state.records, node_id=body["node_id"], reason=event,
-                                           height=self._exec_height())
+            if event == UNAVAILABLE:
+                wf.unavailable = [*wf.unavailable, [body["role"], body["node_id"]]]
+            elif event is not None:
+                self._count_silence(wf, body["role"], body["node_id"], event)
             if body["role"] == selection.CORROBORATION:
                 # No third solver left is not too few participants: the agreed answer is simply not
                 # corroborated, and the workflow still records its synthesis (ADR 0005).

@@ -29,6 +29,8 @@ LIMITED_ACTIONS = ("call_model", "read_artifact", "write_artifact", "collect_art
 WINDOWS = ("strict_max_age_ms", "request_window", "notice_ttl", "anchor_interval")
 _GATEWAY_FIELDS = {"gateway_id", "operator_id", "operator_public_key", "public_key", "tls_public_key", "address"}
 _POLICY_FIELDS = {"gateways", "limits", *WINDOWS}
+COPIES = "copies"  # how many gateways store each contribution (ADR 0013 §3.1 item 1); a policy may leave it out
+STORE_PURPOSE = "storeArtifact"
 _SIGNATURES = {"operator_signature", "log_key_signature", "tls_key_signature"}
 _HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 # A host name or an IPv4 address, or an IPv6 address in brackets; and a port.
@@ -58,12 +60,14 @@ def build_gateway_policy(network_id: str, *, operator_id: str, operator_key: Key
                          gateways: list[dict[str, Any]], limits: dict[str, int], valid_until: int,
                          new: dict[str, tuple[KeyPair, KeyPair, KeyPair]] | None = None,
                          stop: list[str] | None = None, strict_max_age_ms: int = 10_000, request_window: int = 1_000,
-                         notice_ttl: int = 1_000, anchor_interval: int = 100) -> dict[str, Any]:
+                         notice_ttl: int = 1_000, anchor_interval: int = 100, copies: int | None = None) -> dict[str, Any]:
     """``proposeGatewayPolicy``. ``new``: for each gateway the ledger does not know yet, its operator's key, its
     log key and its TLS key, which all sign the proposal."""
     body = {"network_id": network_id, "operator_id": operator_id, "version": version, "valid_until": valid_until,
             "stop": list(stop or []), "gateways": gateways, "limits": limits, "strict_max_age_ms": strict_max_age_ms,
             "request_window": request_window, "notice_ttl": notice_ttl, "anchor_interval": anchor_interval}
+    if copies is not None:
+        body[COPIES] = copies
     purpose = "proposeGatewayPolicy"
     return {"body": body, "operator_signature": operator_key.sign(network_id, purpose, body),
             "gateway_signatures": {gid: {
@@ -83,6 +87,14 @@ def build_anchor(network_id: str, *, gateway_id: str, seq: int, head: str, key: 
     """``anchorGatewayLog``: event ``seq`` of the gateway's log has hash ``head``."""
     body = {"network_id": network_id, "gateway_id": gateway_id, "seq": seq, "head": head}
     return {"body": body, "signature": key.sign(network_id, "anchorGatewayLog", body)}
+
+
+def storage_receipt(network_id: str, *, gateway_id: str, workflow_id: str, grant_id: str, content_hash: str,
+                    size: int) -> dict[str, Any]:
+    """What a gateway signs with its log key once it has stored what was written under a grant (ADR 0013 §3.1
+    item 2)."""
+    return {"network_id": network_id, "gateway_id": gateway_id, "workflow_id": workflow_id, "grant_id": grant_id,
+            "content_hash": content_hash, "size": size}
 
 
 # -- queries, for gateways and reconciliation too -----------------------------------------------------------
@@ -109,6 +121,23 @@ def current_policy(state: RegistryState) -> dict[str, Any] | None:
 
 def gateway_of(state: RegistryState, gateway_id: Any) -> dict[str, Any] | None:
     return next((g for gid, g in state.gateways.items() if gid == gateway_id), None)
+
+
+def policy_at(state: RegistryState, height: int) -> dict[str, Any] | None:
+    """The policy that governs a grant valid from ``height``."""
+    version = policy_version_at(state, height)
+    return None if version is None else policy_of(state, version)
+
+
+def copies_needed(state: RegistryState, grant: dict[str, Any]) -> int:
+    """From how many gateways, each of another operator, a contribution under ``grant`` carries receipts: as many as
+    its policy asks for, or as its operators whose gateways haven't all been stopped, and never none. 0: its
+    policy asks for no copies, or it has none (ADR 0013 §3.1 item 3)."""
+    policy = policy_at(state, grant["constraints"]["valid_from"])
+    if policy is None or COPIES not in policy:
+        return 0
+    left = {g["operator_id"] for g in policy["gateways"] if gateway_of(state, g["gateway_id"])["stopped_at"] is None}
+    return max(1, min(policy[COPIES], len(left)))
 
 
 class GatewayRules:
@@ -173,6 +202,8 @@ class GatewayRules:
         for name in WINDOWS:
             if not _int(body[name]):
                 raise _error(f"{name} must be a positive integer, at most {MAX_NUMBER}")
+        if COPIES in body and not _int(body[COPIES], 1, len(of_operator)):
+            raise _error("copies is from 1 to the number of operators among the gateways (ADR 0013 §3.1 item 1)")
         stop = body["stop"]
         if not isinstance(stop, list) or not all(isinstance(s, str) for s in stop) or len(set(stop)) != len(stop) \
                 or set(stop) & set(ids):
@@ -226,8 +257,10 @@ class GatewayRules:
 
     # -- the operations ----------------------------------------------------------------------------------
     def _validate_gateway_policy(self, payload: Any):
-        body = self._gateway_body(payload, {"network_id", "operator_id", "version", "valid_until", "stop"} | _POLICY_FIELDS,
-                                  {"operator_signature", "gateway_signatures"}, "gateway policy")
+        asked = payload.get("body") if isinstance(payload, dict) else None
+        optional = {COPIES} if isinstance(asked, dict) and COPIES in asked else set()
+        body = self._gateway_body(payload, {"network_id", "operator_id", "version", "valid_until", "stop"} | _POLICY_FIELDS
+                                  | optional, {"operator_signature", "gateway_signatures"}, "gateway policy")
         op = self._validators_operator(body, payload, "proposeGatewayPolicy")  # type: ignore[attr-defined]
         self._check_policy_form(body)
         self._next_version(body["version"])
@@ -268,7 +301,8 @@ class GatewayRules:
             state.gateway_keys[g["public_key"]] = state.gateway_keys[g["tls_public_key"]] = g["gateway_id"]
         for gid in body["stop"]:
             self._stop_gateway(gid, height)
-        state.gateway_policies[body["version"]] = {"from": height + 1, "policy": {k: body[k] for k in sorted(_POLICY_FIELDS)}}
+        state.gateway_policies[body["version"]] = {"from": height + 1, "policy": {
+            k: body[k] for k in sorted(_POLICY_FIELDS | {COPIES}) if k in body}}
         state.authorization_epoch += 1
         self._drop_policies()
 
@@ -322,6 +356,38 @@ class GatewayRules:
             self.state.gateways[gid] = {**self.state.gateways[gid],
                                         "anchor": {"seq": body["seq"], "head": body["head"], "height": height}}
         return commit
+
+    # -- receipts of what is stored (ADR 0013 §3.1 item 3) ---------------------------------------------------
+    def check_storage(self, grant: dict[str, Any], cp: dict[str, Any]) -> None:
+        """A contribution carries receipts exactly when its policy asks for copies: enough of them, each by a gateway
+        of the policy that hasn't been stopped, and no two by gateways of one operator."""
+        state, storage = self.state, cp.get("storage")
+        needed = copies_needed(state, grant)
+        if not needed:
+            if storage is not None:
+                raise _error("the grant's policy asks for no copies: the checkpoint carries no storage receipts "
+                             "(ADR 0013 §3.1 item 3)")
+            return
+        receipts = {} if storage is None else storage["receipts"]
+        if len(receipts) < needed:
+            raise _error(f"the contribution carries {len(receipts)} storage receipts, and its policy asks for {needed} "
+                         "(ADR 0013 §3.1 item 3)")
+        policy = policy_at(state, grant["constraints"]["valid_from"])
+        listed = {g["gateway_id"]: g for g in policy["gateways"]}  # type: ignore[index]
+        operators = set()
+        for gid, signature in receipts.items():
+            if gid not in listed:
+                raise _error(f"gateway {gid} is not in the grant's policy")
+            if gateway_of(state, gid)["stopped_at"] is not None:  # type: ignore[index]
+                raise _error(f"gateway {gid} has been stopped: its receipts are taken no more")
+            operators.add(listed[gid]["operator_id"])
+            body = storage_receipt(self.network_id, gateway_id=gid, workflow_id=cp["workflow"]["workflow_id"],
+                                   grant_id=grant["grant_id"], content_hash=cp["artifact"]["content_hash"],
+                                   size=storage["size"])  # type: ignore[index]
+            if not verify(listed[gid]["public_key"], self.network_id, STORE_PURPOSE, body, signature):
+                raise _error(f"invalid storage receipt from gateway {gid}")
+        if len(operators) != len(receipts):
+            raise _error("two storage receipts are from gateways of one operator")
 
     # -- how long a policy stays (§3.1 item 2) ---------------------------------------------------------------
     def _policy_used(self, grants: list[dict[str, Any]]) -> None:
