@@ -2666,7 +2666,7 @@ The intelligence work and consensus are separate roles (§3). A node registers, 
 
 9. **A diversity report, off the ledger.** `dgi validators` reports, for the current set:
    - each operator's and each affiliation group's share of the power, against the cap;
-   - what the operators declared about where they run (`declareAffiliation` also carries an optional region and hosting provider);
+   - what the operators declared about where they run (`declareAffiliation` also carries an optional region and hosting provider; since [ADR 0014](0014-operator-dependencies.md) §3.2 item 7, a list of dependencies by kind);
    - what a node sees of its peers: from CometBFT's peer list, the network prefix of each validator's address.
 
    It flags any operator, group, declared provider or observed network prefix holding more than the cap. It is evidence, not proof, and is not consensus (§34.4).

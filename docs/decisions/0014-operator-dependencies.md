@@ -1,6 +1,6 @@
 # ADR 0014: What operators depend on, and how diverse the validators are
 
-- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted. Step 2 (§3.2) isn't built yet.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted. Step 2 (§3.2) is built, and its build record (§11) is **Proposed**.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, declared affiliations, the cap), [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways), [ADR 0013](0013-artifact-availability.md) (copies at gateways of different operators; its §7 item 3 announced this part)
 - **Date:** 2026-12-27
 - **Spec sections:** §9.6 (dependency registry), §6.5 (declared, attested, challenged), §4.3 and §4.7 (independence and statuses), §16.4 tests 1 and 2, and the last two deliverables of Phase 4
@@ -252,3 +252,62 @@ The tests are in `tests/test_affiliations.py`.
 - **An operator that says nothing is still only `undeclared`.** Unless the genesis asks for declarations, its results can be `reproduced`.
 - **A network whose ledger already has affiliations, or finished results, from before this step can't be replayed with it.** The two operations and the evidence level in the records have changed. No such network is running.
 - **`region` and `provider` are still free text**, until step 2.
+
+## 11. Build record: step 2, what operators depend on
+
+- **Status:** **Proposed**, 2026-12-27, with its build. The owner accepts or rejects it.
+
+### 11.1 What was built
+
+| §3.2 item | Where |
+|---|---|
+| 7. Dependencies by kind | `affiliations.py` for the kinds and names, `validators.py` for `declareAffiliation` and `proposeAffiliation`, and their schemas |
+| 8. The report | new `dependency_report.py`, and `could_draw` in `rules/roles.py` |
+| 9. Monitoring | `dgi dependencies` with `--since`, and `dgi validators` |
+| 10. An author's choice of gateways | `gateway/client.py` |
+
+```bash
+dgi dependencies --genesis genesis.json --blocks application.sqlite --since 12000
+```
+
+### 11.2 Choices made while building
+
+1. **`none` is an empty list.** `"dns": []` says that there is none. A kind that isn't there is undisclosed.
+2. **A finding is about the owner or about dependencies, never both.** Else the validators would attest who owns an operator each time they corrected the spelling of its host. Both kinds share the count of findings.
+3. **A finding about dependencies stands before the operator's own word**, for the kinds it lists, until the next finding about dependencies replaces it. An empty one withdraws it. So an operator that moves away from a host the validators found needs them to say so.
+4. **An operator fails as a whole.** If it named a name, all its validators, gateways and nodes fail with it. It may really lose less, since the declaration doesn't say what uses what.
+5. **`new work` asks for as many owners of gateways as the policy's copies**, or as many as aren't stopped for good, as the ledger does.
+6. **A draw counts only if it meets everything asked for.** It is computed by the ledger's own rule, for each kind of task with the default rules, and with the rules of each open workflow. A network that allows weaker draws would go on with weaker results.
+7. **The exit code is 1 in the worst case too**, not only for what was disclosed. A network where many say nothing gets 1 until they speak. The report keeps the two apart, in `disclosed` and `worst`, for whoever wants to act only on the first.
+8. **If nobody names a name for a kind**, the report has one row without a name: all who said nothing may depend on the same.
+9. **What already doesn't work isn't blamed on a provider.** It is listed under `now`. If an open workflow's artifact has no gateway left, or the policy has none, that is flagged as well.
+10. **`dgi validators` holds every kind but `region` to the cap**, as it did with the provider. A region is shown.
+11. **An author chooses the whole set of gateways at once**, the one that shares the fewest names. Choosing one after the other could end with a shared provider although another set had none.
+12. **`--since` lists differences between blocks.** Saying the same again isn't listed.
+
+### 11.3 The checks of §6
+
+The tests are in `tests/test_dependencies.py`, and those with real processes in `tests/test_cometbft_dependencies.py`.
+
+| Check | Tests |
+|---|---|
+| 11. Three spellings and a silence | `test_one_host_in_three_spellings…`, `test_where_nobody_says_anything…` |
+| 12. The report against real stops | `test_the_answers_are_what_happens…` for artifacts, new work and draws, at three providers and at two of them together; `test_the_answers_differ…`, `test_a_stopped_gateway…`, `test_gateways_of_one_group…`, `test_blocks_need_more_than_two_thirds`; blocks also in check 16 |
+| 13. Undisclosed is not `none` | `test_an_undisclosed_kind_is_never_counted_as_none` |
+| 14. `--since` | `test_since_lists_each_change_and_nothing_else`, `test_a_declaration_and_a_finding_in_one_block…`, `test_a_challenge_that_a_rival_overtook…` |
+| 15. An author's choice | `test_an_author_prefers_gateways…`, `test_an_author_stores_its_work_all_the_same…`, `test_another_is_picked_apart…` |
+| 16. On CometBFT | `test_what_the_report_says_of_a_provider_comes_true_when_it_fails` |
+
+In check 16, one provider had one of four validators and one of three gateways, and the other had the rest. With the first killed, a workflow completed. With the second killed, no block came and nothing new could be stored, but every artifact was still at the first.
+
+**A correction to check 11:** while the names still differ, the report flags the possible loss of two of the four validators, which already stops the blocks. It shows all four once findings have given the three one name. No report can tell that two names mean one company.
+
+@NUM@
+
+### 11.4 Limits
+
+- **Checkers and requesters aren't in the report.** Operators that only check answers have no row, so it doesn't say when too few are left to settle a workflow.
+- **It assumes that everything else is up.** A validator or gateway that is down without the ledger knowing counts as working.
+- **Artifacts are listed only where the policy asks for copies.** Others carry no receipts.
+- **A network whose ledger has affiliations from before this step can't be replayed with it**: `region` and `provider` are gone. No such network is running.
+- Dependencies are declared, so what is false in them stays false (§5).

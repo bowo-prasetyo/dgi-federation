@@ -68,7 +68,7 @@ def _command(d: Deployment, validator: int) -> tuple[int, dict]:
     """``dgi dependencies`` on the blocks of a stopped validator."""
     blocks = d.net.nodes[validator].app_home / "application.sqlite"
     out = subprocess.run([sys.executable, "-m", "dgi.cli", "dependencies", "--genesis", str(d.genesis_file), "--blocks",
-                          str(blocks)], capture_output=True, text=True, timeout=60)
+                          str(blocks)], capture_output=True, text=True, timeout=60, check=False)
     assert out.stdout, out.stderr
     return out.returncode, json.loads(out.stdout)
 
