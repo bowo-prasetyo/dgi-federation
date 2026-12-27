@@ -6,6 +6,7 @@ import copy
 import json
 from collections import Counter
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_gateway import OKEYS, Follower, World
@@ -25,7 +26,7 @@ from test_third_solver_blind import (  # noqa: F401  (a fixture)
 )
 from test_validators import NET, Chain, key
 
-from dgi import affiliations, selection
+from dgi import affiliations, diversity, selection
 from dgi.affiliations import evidence_level, owner_of
 from dgi.canonical import hash_value
 from dgi.config import build_federation
@@ -309,6 +310,10 @@ def test_the_fewest_validator_operators_are_counted_by_groups():
     assert c.m.check("proposeValidatorRemoval", remove(1), keep=False).applied  # one of the group: none fewer
     say(c, 2, "acme", member=0)
     assert any("3 operators hold power" in f for f in validator_report(c.m.state, c.params, c.height)["flags"])
+    k = c.vkeys[0].public  # fewer than the minimum refuses only what makes it fewer still
+    less = build_power_proposal(NET, operator_id="op-0", operator_key=c.okeys[0], validator_key=k, power=9,
+                                last_change=c.m.state.validators[k]["last_change"], valid_until=c.until())
+    assert c.m.check("proposeValidatorPower", less, keep=False).applied
     rows = validator_report(c.m.state, c.params, c.height)["validators"]
     assert Counter(r["evidence"] for r in rows) == {"declared": 3, "undeclared": 2}
 
@@ -344,7 +349,7 @@ def _drawn(result: dict) -> dict[str, str]:
 @pytest.mark.parametrize("level", ["default", "strict"])
 def test_two_of_one_group_never_solve_or_review_against_each_other(level):
     req = _req(independence=level)
-    seen, thirds = Counter(), 0
+    seen, thirds = Counter(), Counter()
     for i in range(150):
         seed, wid = f"sha256:{i}", f"wf-{i}"
         first = selection.draw(TWO_OF_FIVE, seed, wid, req)
@@ -366,12 +371,12 @@ def test_two_of_one_group_never_solve_or_review_against_each_other(level):
             seen[who["hypothesis"]] += 1
         third = selection.corroborator(TWO_OF_FIVE, seed, wid, req, first["assignments"], set())
         if third["assignments"]:
-            thirds += 1
+            thirds[_drawn(third)[THIRD]] += 1
             assert _drawn(third)[THIRD] not in _drawn(first).values()
         if "g" not in _drawn(first).values():  # nor if one of the group gave a role up before
             third = selection.corroborator(TWO_OF_FIVE, seed, wid, req, first["assignments"], {"op-1"})
             assert third["outcome"] == "insufficient"
-    assert seen["g"] and thirds
+    assert seen["g"] and thirds["g"]
 
 
 @pytest.mark.parametrize(("policy", "outcome"), [("wait", "insufficient"), ("cancel", "insufficient"),
@@ -469,6 +474,34 @@ def test_a_group_of_many_is_drawn_as_often_as_one_operator():
     assert all(members[f"op-b{i}"] for i in range(10))  # and within the group by the rank of its nodes
 
 
+def test_a_draw_says_why_two_of_one_group_are_not_independent():
+    for i in range(10):
+        out = selection.draw([_owned(e, "g") for e in FIVE], f"sha256:{i}", "wf", _req(mode="random"))
+        assert out["outcome"] == "assigned" and "operators of one group" in out["notes"][0]
+
+
+def test_two_nodes_of_one_operator_are_recorded_as_that_and_nothing_more():
+    a, b = (SimpleNamespace(node_id=n, operator_id="op", model={"model_id": n}, runtime_provenance_id=n, infrastructure=[])
+            for n in "ab")
+    pair = diversity.pair_relationships(a, b, same_group=True)
+    assert pair["same_operator"] and "same_group" not in pair
+
+
+def test_an_assignment_that_was_weaker_already_is_replaced_as_before():
+    """Without groups nothing changes, also where the two solvers had one operator all along."""
+    pool = [_entry("n0", "op-1", "family-0"), *FIVE]
+    current = [{"role": r, "node_id": n, "operator_id": o}
+               for r, n, o in (("hypothesis", "n0", "op-1"), ("derivation", "n1", "op-1"), ("review", "n2", "op-2"))]
+    for i in range(40):
+        out = selection.replacement([*pool, _entry("n6", "op-1", "family-6")], f"sha256:{i}", "wf", _req(), current,
+                                    "review", {"op-2"})
+        new = next(a["operator_id"] for a in out["assignments"] if a["role"] == "review")
+        expected = [selection.C_DER_OPERATOR] + ([selection.C_REV_OPERATOR] if new == "op-1" else [])
+        assert out["weakened"] == expected and "regrouped" not in out
+        ranks = selection.rankings(pool, f"sha256:{i}", "wf")["review"]
+        assert new == next(op for op in ranks if op != "op-2")  # simply the next in the ranking
+
+
 def test_a_pool_without_groups_draws_as_before_and_its_result_names_none():
     out = selection.draw(FIVE, "sha256:s", "wf", _req())
     assert set(out["rankings"]["review"]) == {f"op-{i}" for i in range(1, 6)} and "regrouped" not in out
@@ -495,6 +528,8 @@ def test_a_weak_solver_is_let_back_in_only_if_its_owner_is_not_there_yet():
     pool = [_owned(FIVE[0], "g"), {**_owned(FIVE[1], "g"), "pairing_records": weak}, FIVE[2],
             {**FIVE[3], "pairing_records": weak}]
     assert all(selection.paired_excluded(e, PAIRED) for e in (pool[1], pool[3]))
+    assert selection.paired_eligible(pool, PAIRED)[1] == ["n4"]
+    pool[1] = _owned(FIVE[1], "g")  # three operators may solve, and two owners: one more is needed
     assert selection.paired_eligible(pool, PAIRED)[1] == ["n4"]
 
 
@@ -699,6 +734,7 @@ def test_a_third_solver_found_to_have_a_solvers_owner_counts_for_nothing(nocheck
     record = flow.wf.syntheses[0]["record"]
     derivation = flow.wf.holder("derivation")["node_id"]
     assert record["status"] == "agreed" and record["corroboration"]["agrees"]
+    assert len(record["diversity"]["pairs"]) == 3  # of the three roles, as before
     assert record["acceptance"]["accepted"] == (when != "before")
     assert record["corroboration"].get("not_independent") == (
         [f"{derivation}: operators of one group"] if when == "before" else None)
@@ -729,7 +765,7 @@ def test_no_third_solver_is_drawn_of_a_solvers_group_and_what_is_said_after_the_
 
 # -- check 8: how good the evidence is ------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("level", ["undeclared", "half", "declared", "attested", "challenged"])
+@pytest.mark.parametrize("level", ["undeclared", "half", "solvers", "declared", "attested", "challenged"])
 def test_each_result_says_what_its_independence_rests_on(world, level):
     w = world
     solvers = sorted({n.operator_id for n in w.registry.state.nodes.values()})
@@ -742,10 +778,13 @@ def test_each_result_says_what_its_independence_rests_on(world, level):
     flow = Checked(w.cfg, w.tasks[1], fed=w.fed)
     if level == "half":
         declare(w.fed, flow.wf.holder("hypothesis")["operator_id"], None)
+    if level == "solvers":  # the reviewer has said nothing, and the two it is about have
+        for role in selection.ROLES[:2]:
+            declare(w.fed, flow.wf.holder(role)["operator_id"], None)
     if level == "challenged":
         found(w, flow.wf.holder("derivation")["operator_id"], "acme", open_only=True)
     flow.contribute()
-    expected = "undeclared" if level == "half" else level
+    expected = {"half": "undeclared", "solvers": "declared"}.get(level, level)
     if level == "challenged":  # what was open when the last role closed, decided since
         w.registry.advance(41)
         assert not w.registry.state.validator_proposals
@@ -756,7 +795,7 @@ def test_each_result_says_what_its_independence_rests_on(world, level):
     said_so = {"undeclared": "not even declared", "declared": "declared, not attested",
                "attested": "attested by the validators", "challenged": "challenged"}[expected]
     assert any(f"operator independence that is {said_so}" in line for line in record["limitations"])
-    if level not in ("half", "challenged"):
+    if level not in ("half", "solvers", "challenged"):
         assert flow.wf.assignment["independence_evidence"] == level
 
 

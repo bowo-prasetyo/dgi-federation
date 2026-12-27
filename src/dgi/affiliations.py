@@ -46,8 +46,7 @@ def challenged(state: RegistryState, operator_id: str) -> bool:
 
 def silent(state: RegistryState, operator_id: str) -> bool:
     """It has said nothing about itself, and the validators have found nothing."""
-    aff = state.validator_affiliations.get(operator_id)
-    return aff is None or not aff["version"] and aff["evidence_hash"] is None
+    return operator_id not in state.validator_affiliations
 
 
 def evidence_level(state: RegistryState, operators: Iterable[str]) -> str:

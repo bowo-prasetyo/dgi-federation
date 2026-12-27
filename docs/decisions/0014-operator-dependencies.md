@@ -238,10 +238,14 @@ The tests are in `tests/test_affiliations.py`.
 | 6. Copies and gateways | `test_two_receipts_of_one_group…`, `test_as_many_copies_are_needed…`, `test_an_author_asks_gateways…`, `test_an_author_whose_gateways_turn_out…`, `test_a_policy_asks_for_no_more_copies…`, `test_a_new_gateway_of_a_group…` |
 | 7. When it is fixed | `test_a_group_known_after_the_last_role_closed…`, by word and by finding, `test_a_third_solver_found…`, `test_solvers_found_to_have_one_owner…`, `test_an_update_of_a_model_after…` |
 | 8. The levels | `test_each_result_says…`, `test_the_first_level_that_applies…` |
-| 9. No group declared | @CMP@ |
+| 9. No group declared | Both mock experiments (120 tasks with a check, and 200 without one under `high_stakes`, with two seeds in six configurations) gave the same reports as before, byte for byte. The evidence level is only in the records and the federation report, which these don't print |
 | 10. The state | `test_a_restored_state…`, `test_a_run_with_groups_replays…`, `test_a_malformed_declaration…`, `test_a_malformed_finding…`, and the standing checks on every operation the suite applies |
 
-@NUM@
+**Faults put into the rules one at a time:** 100, each caught by a test. 91 were caught at once. For eight, a test was missing or too weak, and was added. One showed a condition that could never matter, and the code was simplified.
+
+**The whole suite:** @T@ tests pass and one is skipped, and 108 pass with real CometBFT processes. One of those 108, `test_a_killed_gateway_and_a_lost_disk…` of ADR 0013, failed once while other tests ran on the same machine: a copy's last check hadn't been recorded yet when the test ended. It passed alone and in the full rerun.
+
+**Three earlier tests were changed.** One checks the new wording for operators that declared nothing. Two of ADR 0005 changed a solver's lineage after its workflow's last role had closed, which no longer changes a status (choice 7).
 
 ### 10.4 Limits
 
