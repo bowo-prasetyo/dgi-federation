@@ -1,6 +1,6 @@
 # ADR 0014: What operators depend on, and how diverse the validators are
 
-- **Status:** **Proposed** (2026-12-27), as a design. Nothing is built.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Nothing is built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, declared affiliations, the cap), [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways), [ADR 0013](0013-artifact-availability.md) (copies at gateways of different operators; its §7 item 3 announced this part)
 - **Date:** 2026-12-27
 - **Spec sections:** §9.6 (dependency registry), §6.5 (declared, attested, challenged), §4.3 and §4.7 (independence and statuses), §16.4 tests 1 and 2, and the last two deliverables of Phase 4
@@ -74,7 +74,7 @@ Each case was run on the present code.
    | `declared` | both have said so themselves |
    | `undeclared` | one of them has said nothing |
 
-   A finding carries the hash of its evidence, as incident records do. Today every result says `declared`, even where nobody declared anything. The level is recorded, and changes no status, except as the owner decides in §8 item 3.
+   A finding carries the hash of its evidence, as incident records do. Today every result says `declared`, even where nobody declared anything. The level is recorded, and changes no status, except where the genesis asks for declarations (§8 item 3).
 
 6. **Any registered operator may declare**, also where the genesis names no validator operators. Findings need validators.
 
@@ -170,6 +170,8 @@ Each case was run on the present code.
 6. **Data centres** as a kind of their own, and dependencies of dependencies. A list can grow later.
 
 ## 8. The owner's decisions
+
+All five were decided as recommended (2026-12-27).
 
 1. **Does a declared group count everywhere, or only in the report?** Recommended: **everywhere** (§3.1 item 3). The alternative is to report it and change no rule. That is much smaller, but a result would still be called independently reproduced when its own record says that one owner made both answers.
 2. **Does the ledger refuse copies that share a provider?** Recommended: **no, it is a preference and a warning** (§3.2 items 8 and 10). If it were a rule, an operator that honestly names its provider would be refused, while one that names nothing or something false would pass.
