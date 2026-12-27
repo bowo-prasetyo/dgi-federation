@@ -147,6 +147,12 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 16
+        },
+        "retention": {
+          "description": "How many heights a gateway keeps an artifact after its workflow ended (ADR 0013 \u00a73.2 item 11). Left out: for good.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
         }
       }
     },

@@ -26,6 +26,7 @@ from .authority import (
     targets,
     unauthorized,
 )
+from .copies import OTHERS, OWN, over, signed_for
 from .log import EVENT_PURPOSE, check_events, check_signatures
 from .notices import (
     ANSWERED,
@@ -130,6 +131,36 @@ class _Notice:
                 "settled_at": self.settled_view and self.settled_view["height"]}
 
 
+class _Promise:
+    """A gateway's own signed word that it does not hold an artifact, or that it deleted one. If the ledger has its
+    receipt for it and it was to be kept at that height, a promise was broken (ADR 0013 §3.2 item 12)."""
+
+    def __init__(self, gateway_id: str, event: dict[str, Any], reason: str, digest: str, workflow_ids: list[str]) -> None:
+        self.gateway_id, self.seq, self.view = gateway_id, event["seq"], event["body"]["view"]
+        self.reason, self.digest, self.workflow_ids = reason, digest, workflow_ids
+        self.broken: list[str] = []  # the workflows whose artifact it was to have
+
+    def judge(self, machine: StateMachine, height: int, app_hash: str) -> None:
+        if self.view["app_hash"] == app_hash:
+            self.broken = [w for w in self.workflow_ids if signed_for(machine, self.gateway_id, w, self.digest) is not None
+                           and not over(machine, w, height)]
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [{"gateway_id": self.gateway_id, "seq": self.seq, "reason": self.reason, "workflow_id": w,
+                 "content_hash": self.digest, "height": self.view["height"]} for w in self.broken]
+
+
+def _promises(gid: str, event: dict[str, Any]) -> list[_Promise]:
+    """What a well-formed event says that may break a promise."""
+    body = event["body"]
+    if event["kind"] == "decision" and (body["outcome"], body.get("reason")) == ("refused", "not_held"):
+        request = body["request"]["body"]
+        return [_Promise(gid, event, "not_held", request["resource"], [request["workflow_id"]])]
+    if event["kind"] == "deleted":
+        return [_Promise(gid, event, "deleted_early", a["content_hash"], a["workflow_ids"]) for a in body["artifacts"]]
+    return []
+
+
 class _Anchor:
     """One anchor of a gateway's log on the ledger."""
 
@@ -150,6 +181,7 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
     notices: list[_Notice] = []
     totals = {ALLOWED: 0, "refused": 0, "pending": 0}
     malformed: list[dict[str, Any]] = []
+    receipts = list(receipts)
     for gid in sorted(logs):
         # On the ledger's policies the key is known only once the blocks are replayed: the signatures are
         # checked then, before anything is reported.
@@ -161,7 +193,8 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
         _read_log(gid, checked[1:], uses, notices, totals, malformed)
     for u in uses:
         u.policy = policy
-    machine, anchors = _judge(genesis, blocks, policies, uses, notices)
+    promises = _all_promises(logs, receipts)
+    machine, anchors = _judge(genesis, blocks, policies, uses, notices, promises)
     if policy is None:
         keys = {gid: g["public_key"] for gid, g in machine.state.gateways.items()}
         for gid in sorted(logs):
@@ -182,12 +215,29 @@ def reconcile(genesis: Genesis, blocks: Iterable[dict[str, Any]], policy: Gatewa
         "notices": [n.row() for n in notices],
         "malformed_events": malformed,
         "missing_logs": sorted(set(keys) - {g for g, lines in logs.items() if lines}),
+        "broken_promises": sorted((row for p in promises for row in p.rows()),
+                                  key=lambda r: (r["gateway_id"], r["seq"], r["content_hash"], r["workflow_id"])),
         "receipts_not_in_a_log": _lost_receipts(network, keys, logs, receipts),
         "anchor_faults": [f for gid in sorted(logs) for f in _anchor_faults(gid, logs[gid], anchors.get(gid, []))],
         "unanchored_events": {} if policy is not None else {
             gid: max(0, len(logs[gid]) - max((a.seq for a in anchors.get(gid, [])), default=0)) for gid in sorted(logs)},
     }
     return {**report, "report_hash": hash_value(report)}
+
+
+def _all_promises(logs: dict[str, list[dict[str, Any]]], receipts: list[dict[str, Any]]) -> list[_Promise]:
+    """From the logs, and from what callers were given that a log may have lost."""
+    found: dict[str, list[_Promise]] = {}
+    events = [(gid, line) for gid in logs for line in logs[gid][1:]]
+    for r in receipts:  # their signatures are checked with the rest of them, before anything is reported
+        event = r.get("event") if isinstance(r, dict) else None
+        if isinstance(event, dict) and {"gateway_id", "seq", "kind", "body"} <= set(event) \
+                and isinstance(event["gateway_id"], str):
+            events.append((event["gateway_id"], r))
+    for gid, line in events:
+        if _malformed(line["event"]) is None:
+            found[hash_value(line)] = _promises(gid, line["event"])
+    return [p for ps in found.values() for p in ps]
 
 
 def _exceeded(uses: list[_Use]) -> list[dict[str, Any]]:
@@ -253,7 +303,21 @@ def _malformed(event: dict[str, Any]) -> str | None:
     if kind == "notice_settled":
         return None if isinstance(body.get("id"), str) and body.get("outcome") in (ANSWERED, LAPSED, UNAUTHORIZED) \
             else "malformed_settlement"
+    if kind == "copies":
+        rows = body.get("copies")
+        return None if isinstance(rows, list) and all(map(_is_copy, rows)) else "malformed_copies"
+    if kind == "deleted":
+        rows = body.get("artifacts")
+        return None if isinstance(rows, list) and all(
+            isinstance(r, dict) and isinstance(r.get("content_hash"), str) and isinstance(r.get("workflow_ids"), list)
+            and all(isinstance(w, str) for w in r["workflow_ids"]) for r in rows) else "malformed_deletion"
     return "unknown_kind"
+
+
+def _is_copy(row: Any) -> bool:
+    return isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("workflow_id", "grant_id", "content_hash")) \
+        and row.get("own") in OWN and (row.get("repaired_from") is None or isinstance(row["repaired_from"], str)) \
+        and isinstance(row.get("others"), dict) and all(v in OTHERS for v in row["others"].values())
 
 
 def _not_its_payload(notice: dict[str, Any], height: int, notice_ttl: int | None) -> str | None:
@@ -294,19 +358,22 @@ def _read_log(gid: str, lines: list[dict[str, Any]], uses: list[_Use], notices: 
                 held.find(VIOLATION, reason, held.view["height"])
             if isinstance(held.notice["id"], str):
                 active[held.notice["id"]] = held
-        else:
+        elif event["kind"] == "notice_settled":
             held = active.pop(body["id"])
             held.settled, held.settled_view = body["outcome"], body["view"]
 
 
 def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policies, uses: list[_Use],
-           notices: list[_Notice]) -> tuple[StateMachine, dict[str, list[_Anchor]]]:
+           notices: list[_Notice], promises: list[_Promise]) -> tuple[StateMachine, dict[str, list[_Anchor]]]:
     """Judge every use and notice, in one replay. Returns the state machine at the end of the blocks, and
     every anchor they hold, by gateway."""
     anchors: dict[str, list[_Anchor]] = {}
     decided: dict[int, list[_Use]] = {}
     for u in uses:
         decided.setdefault(u.view["height"], []).append(u)
+    given: dict[int, list[_Promise]] = {}
+    for p in promises:
+        given.setdefault(p.view["height"], []).append(p)
     wanted: dict[str, list[_Notice]] = {}
     for n in notices:
         if n.outcome is None:  # one whose id is not its payload's names no operation of the ledger
@@ -323,6 +390,8 @@ def _judge(genesis: Genesis, blocks: Iterable[dict[str, Any]], policies: Policie
                 anchor = entry["entry"]["payload"]["body"]
                 anchors.setdefault(anchor["gateway_id"], []).append(_Anchor(anchor, height))
         entries = len(machine.entries)
+        for p in given.get(height, ()):
+            p.judge(machine, height, app_hash)
         for n in notices:
             _judge_notice(policies, machine, n, height, app_hash)
         for u in open_uses:  # what the gateway could not see when it decided

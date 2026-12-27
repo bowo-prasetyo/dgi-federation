@@ -8,14 +8,17 @@ grant must still be usable. So an old view narrows what is allowed and never wid
 
 from __future__ import annotations
 
+import base64
 import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .. import schemas
+from ..artifacts import IntegrityError
 from ..canonical import content_hash, hash_value
 from ..gateways import (
     STORE_PURPOSE,
@@ -37,6 +40,7 @@ from .authority import (
     signed_by_caller,
     unauthorized,
 )
+from .copies import PROVE, CopyRefused, check_request, over, proof
 from .log import EventLog, LogError
 from .messages import (
     MALFORMED,
@@ -106,6 +110,8 @@ class GatewayRefused(Exception):
         super().__init__(f"{outcome}: {reason}")
         self.outcome, self.reason, self.receipt = outcome, reason, receipt
 
+    unasked = False  # silent before the use was sent: it may be asked for again anywhere
+
     @property
     def unavailable(self) -> bool:
         """Is it the gateways that failed, and not the caller?"""
@@ -170,6 +176,7 @@ class Gateway:
         self._sequences: dict[str, int] = {}  # caller -> its last sequence seen here
         self._last: dict[str, dict[str, Any]] = {}  # caller -> the event of its last request
         self.notices: dict[str, dict[str, Any]] = {}  # notice id -> the notice, until it settles
+        self._written: dict[str, set[str]] = {}  # digest -> the workflows it was written for here, until it is deleted
         self.box = Box()  # messages between requesters and nodes (ADR 0012 §3.3)
         self._swept = -1  # the height at which those of no more use were last dropped
         self._mark: dict[str, Any] | None = None  # the last view acted on
@@ -219,10 +226,15 @@ class Gateway:
             self._sequences[who], self._last[who] = request["sequence"], line
             if body["outcome"] == ALLOWED:
                 self._used[(request["grant_id"], request["action"])] = body["use"]
+                if request["action"] == WRITE_ARTIFACT:
+                    self._written.setdefault(request["resource"], set()).add(request["workflow_id"])
         elif kind == "notice":
             self.notices[body["notice"]["id"]] = body["notice"]
         elif kind == "notice_settled":
             self.notices.pop(body["id"], None)
+        elif kind == "deleted":
+            for one in body["artifacts"]:
+                self._written.pop(one["content_hash"], None)
         self._time = max(self._time, body["at"])
         if body["view"]["height"] >= (self._mark["height"] if self._mark else 0):
             self._mark = body["view"]
@@ -565,6 +577,75 @@ class Gateway:
         return NodeAccess(self, caller_id, key, workflow_id, grant_id, epoch=registry.authorization_epoch,
                           height=registry.height)
 
+    # -- copies (ADR 0013 §3.2 items 9 and 11): what :class:`dgi.gateway.copies.Copies` needs of the gateway ------------
+    def copy(self, request: Any) -> dict[str, Any]:
+        """Answer another gateway that signed for the same artifact: with a proof that this one holds it, or with the
+        content. Raises :class:`CopyRefused`. Not logged: what the other finds goes into its own log."""
+        try:
+            schemas.validate("copy_request", request)
+        except (schemas.SchemaError, RecursionError) as e:
+            raise CopyRefused(MALFORMED) from e
+        body = request["body"]
+        if (body["network_id"], body["gateway_id"]) != (self.network_id, self.gateway_id):
+            raise CopyRefused(MISADDRESSED)
+        with self.lock:
+            now, back = self._now()
+            self._sync(now)
+            if not self.caught_up:
+                raise CopyRefused("not_caught_up")
+            if any(n["target"] == ["workflow", body["workflow_id"]] for n in self.notices.values()):
+                raise CopyRefused("restricted_by_notice")
+
+            def check(machine: StateMachine, height: int, app_hash: str) -> None:
+                problem = self._problem(height, back)
+                if problem is not None:
+                    raise CopyRefused(problem)
+                check_request(machine, request, height)
+            self.source.read(check)
+        try:
+            data = self._guarded_store().get(body["content_hash"])
+        except (KeyError, FileNotFoundError) as e:
+            raise CopyRefused(NOT_HELD) from e
+        except IntegrityError as e:
+            raise CopyRefused(DAMAGED) from e
+        return {"proof": proof(self.gateway_id, body["nonce"], data)} if body["action"] == PROVE \
+            else {"data": base64.b64encode(data).decode()}
+
+    def settled_height(self) -> int | None:
+        """The height held, or None if nothing may be concluded from it: the replica has not caught up with the chain,
+        or is behind what this gateway has acted on."""
+        view = self.view()
+        return view.height if self.caught_up and view.problem is None and self.policies.on_ledger else None
+
+    def held_notices(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return list(self.notices.values())
+
+    def record_copies(self, rows: list[dict[str, Any]]) -> None:
+        with self.lock:
+            view = self.view()
+            self._record("copies", {"copies": rows}, view, self._time)
+
+    def delete_ended(self, most: int) -> int:
+        """Delete up to ``most`` artifacts whose every workflow ended at least the policy's ``retention`` ago; how many.
+        Under a policy without one, nothing is ever deleted."""
+        store = self._guarded_store()
+        with self.lock:
+            view = self.view()
+            if view.problem is not None or not self.caught_up:
+                return 0
+
+            # The replica has reached the height at which each was written, so each workflow has been registered in it.
+            gone = self.source.read(lambda m, h, a: list(islice(
+                (d for d, ids in self._written.items() if all(over(m, w, h) for w in ids)), most)))
+            if not gone:
+                return 0
+            for digest in gone:  # before the event: if this stops in between, it is done again
+                store.delete(digest)
+            self._record("deleted", {"artifacts": [{"content_hash": d, "workflow_ids": sorted(self._written[d])}
+                                                   for d in gone]}, view, self._time)
+        return len(gone)
+
     # -- notices: revocation before finality (§3 item 7) ---------------------------------------------------
     def accept_notice(self, operation: str, payload: Any, approvals: Iterable[Any] = ()) -> str:
         """Enforce a signed restriction now, whether or not the chain can record it yet. Returns its id;
@@ -765,6 +846,10 @@ class Collected:
     def get(self, digest: str) -> bytes:
         if digest not in self._held:
             machine, wf = self.registry.machine, self.registry.workflow(self.workflow_id)
+            for answer in (wf.checks or {}).get("answers", {}).values():  # its author may have published it (ADR 0013)
+                if content_hash(answer["text"].encode()) == digest:
+                    self._held[digest] = answer["text"].encode()
+                    return self._held[digest]
             role = next((r for r in wf.contributed if contribution(machine, wf, r) == digest), None)
             grant_id = None if role is None else written_under(wf, role)
             if grant_id is None:

@@ -9,6 +9,7 @@ Every call is one POST of a JSON object on a connection of its own:
 ``/v1/notice``            ``{"operation", "payload", "approvals"}``      ``{"outcome", "reason"}``
 ``/v1/leave``             ``{"data"}``: a message                          ``{"outcome", "reason"}``
 ``/v1/collect``           ``{"request"}``                                ``{"outcome", "reason"}``, with ``"data"``: a message
+``/v1/copy``              ``{"request"}``, from another gateway          ``{"outcome", "reason"}``, with ``"proof"`` or ``"data"``
 ========================  =============================================  ==================================
 
 ``data`` is base64. Strangers can connect, so everything has a bound before it is read, and nothing a caller
@@ -36,7 +37,8 @@ from typing import Any
 from ..artifacts import ArtifactStore, IntegrityError
 from ..gateways import gateway_of
 from ..keys import KeyPair
-from .core import DAMAGED, REFUSED, Gateway, wall_ms
+from .copies import Copies, CopyRefused
+from .core import ALLOWED, DAMAGED, NOT_HELD, REFUSED, Gateway, wall_ms
 from .log import LogError
 from .messages import MAX_MESSAGE, MessageRefused
 from .notices import NoticeRefused
@@ -203,7 +205,7 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # -- calls ---------------------------------------------------------------------------------------------
     def answer(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         call = {"/v1/standing": self._standing, "/v1/use": self._use, "/v1/notice": self._notice,
-                "/v1/leave": self._leave, "/v1/collect": self._collect}.get(path)
+                "/v1/leave": self._leave, "/v1/collect": self._collect, "/v1/copy": self._copy}.get(path)
         if call is None:
             raise BadCall(404, "no such call")
         if self.failed is not None:
@@ -232,6 +234,8 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             decision, out = self.gateway.use(body.get("request"), data)
         except IntegrityError:
             return {"outcome": REFUSED, "reason": DAMAGED, "receipt": None}
+        except (KeyError, FileNotFoundError):  # deleted since it was decided
+            return {"outcome": REFUSED, "reason": NOT_HELD, "receipt": None}
         answer = {"outcome": decision.outcome, "reason": decision.reason, "receipt": decision.receipt}
         if decision.stored is not None:
             answer["stored"] = decision.stored
@@ -260,6 +264,12 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             return {"outcome": REFUSED, "reason": str(e)}
         return {"outcome": ACCEPTED, "reason": "", "data": base64.b64encode(raw).decode()}
 
+    def _copy(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return {"outcome": ALLOWED, "reason": "", **self.gateway.copy(body.get("request"))}
+        except CopyRefused as e:
+            return {"outcome": REFUSED, "reason": str(e)}
+
     def _notice(self, body: dict[str, Any]) -> dict[str, Any]:
         approvals = body.get("approvals", [])
         if not isinstance(body.get("operation"), str) or not isinstance(approvals, list) or len(approvals) > 1000:
@@ -273,19 +283,22 @@ class GatewayServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 class Service:
     """What a gateway does besides answering: it looks at the chain, relays notices to it and to the other
-    gateways, and anchors its log. ``send``: (gateway as listed, notice) -> whether it has the notice now;
-    raises ``OSError`` if it does not answer."""
+    gateways, anchors its log, and looks after its copies. ``send``: (gateway as listed, notice) -> whether it has
+    the notice now; ``ask``: see :class:`dgi.gateway.copies.Copies`. Both raise ``OSError`` if it does not answer."""
 
     def __init__(self, server: GatewayServer, source: FullNodeSource, send: Callable[[dict[str, Any], dict[str, Any]], bool],
-                 *, look_every: float = 0.1, work_every: float = 1.0) -> None:
+                 ask: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]], *, look_every: float = 0.1,
+                 work_every: float = 1.0) -> None:
         self.server, self.gateway, self.source, self.send = server, server.gateway, source, send
         self.look_every, self.work_every = look_every, work_every
         self.stopping = threading.Event()
+        self.copies = Copies(self.gateway, ask)
         self._had: set[tuple[str, str]] = set()  # (notice, gateway) handed on
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dgi-spread")
         self._threads = [threading.Thread(target=self._repeat, args=(work, every), daemon=True, name=f"dgi-{name}")
                          for name, work, every in (("look", source.look, look_every), ("ledger", self._ledger, work_every),
-                                                   ("spread", self.spread, work_every))]
+                                                   ("spread", self.spread, work_every),
+                                                   ("copies", self.copies.step, work_every))]
         self._threads.append(threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True))
 
     def start(self) -> Service:
@@ -339,6 +352,7 @@ class Service:
         self.server.shutdown()
         self.server.server_close()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self.copies.close()
         for t in self._threads:
             t.join(timeout=5)
         self.gateway.close()
@@ -355,7 +369,7 @@ def open_gateway(gateway_id: str, *, genesis: Path, rpc: str, state_dir: Path, l
     from ..cometbft.app import load_genesis
     from ..cometbft.net import FullNode
     from ..cometbft.orderer import NetworkOrderer
-    from .client import send_notice
+    from .client import ask_for_copy, send_notice
     source = FullNodeSource(NetworkOrderer(FullNode(rpc), load_genesis(genesis)), wall_ms)
     gateway = Gateway(None, gateway_id, log_key, source, store=ArtifactStore(state_dir / "artifacts"),
                       log_path=state_dir / "log.jsonl", witness_path=witness)
@@ -364,4 +378,4 @@ def open_gateway(gateway_id: str, *, genesis: Path, rpc: str, state_dir: Path, l
     except BaseException:
         gateway.close()
         raise
-    return Service(server, source, lambda listed, notice: send_notice(listed, notice, timeout=5.0))
+    return Service(server, source, lambda listed, notice: send_notice(listed, notice, timeout=5.0), ask_for_copy)

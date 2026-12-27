@@ -30,6 +30,7 @@ WINDOWS = ("strict_max_age_ms", "request_window", "notice_ttl", "anchor_interval
 _GATEWAY_FIELDS = {"gateway_id", "operator_id", "operator_public_key", "public_key", "tls_public_key", "address"}
 _POLICY_FIELDS = {"gateways", "limits", *WINDOWS}
 COPIES = "copies"  # how many gateways store each contribution (ADR 0013 §3.1 item 1); a policy may leave it out
+RETENTION = "retention"  # heights an artifact is kept after its workflow ended (ADR 0013 §3.2 item 11); or for good
 STORE_PURPOSE = "storeArtifact"
 _SIGNATURES = {"operator_signature", "log_key_signature", "tls_key_signature"}
 _HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
@@ -60,7 +61,8 @@ def build_gateway_policy(network_id: str, *, operator_id: str, operator_key: Key
                          gateways: list[dict[str, Any]], limits: dict[str, int], valid_until: int,
                          new: dict[str, tuple[KeyPair, KeyPair, KeyPair]] | None = None,
                          stop: list[str] | None = None, strict_max_age_ms: int = 10_000, request_window: int = 1_000,
-                         notice_ttl: int = 1_000, anchor_interval: int = 100, copies: int | None = None) -> dict[str, Any]:
+                         notice_ttl: int = 1_000, anchor_interval: int = 100, copies: int | None = None,
+                         retention: int | None = None) -> dict[str, Any]:
     """``proposeGatewayPolicy``. ``new``: for each gateway the ledger does not know yet, its operator's key, its
     log key and its TLS key, which all sign the proposal."""
     body = {"network_id": network_id, "operator_id": operator_id, "version": version, "valid_until": valid_until,
@@ -68,6 +70,8 @@ def build_gateway_policy(network_id: str, *, operator_id: str, operator_key: Key
             "request_window": request_window, "notice_ttl": notice_ttl, "anchor_interval": anchor_interval}
     if copies is not None:
         body[COPIES] = copies
+    if retention is not None:
+        body[RETENTION] = retention
     purpose = "proposeGatewayPolicy"
     return {"body": body, "operator_signature": operator_key.sign(network_id, purpose, body),
             "gateway_signatures": {gid: {
@@ -204,6 +208,11 @@ class GatewayRules:
                 raise _error(f"{name} must be a positive integer, at most {MAX_NUMBER}")
         if COPIES in body and not _int(body[COPIES], 1, len(of_operator)):
             raise _error("copies is from 1 to the number of operators among the gateways (ADR 0013 §3.1 item 1)")
+        # No longer than the ledger keeps the workflow: once it is gone from the state, the retention has passed.
+        kept = self.params.workflow_retention  # type: ignore[attr-defined]
+        if RETENTION in body and not _int(body[RETENTION], 1, kept):
+            raise _error(f"retention is from 1 to {kept} heights, as long as the ledger keeps a finished workflow "
+                         "(ADR 0013 §3.2 item 11)")
         stop = body["stop"]
         if not isinstance(stop, list) or not all(isinstance(s, str) for s in stop) or len(set(stop)) != len(stop) \
                 or set(stop) & set(ids):
@@ -258,7 +267,7 @@ class GatewayRules:
     # -- the operations ----------------------------------------------------------------------------------
     def _validate_gateway_policy(self, payload: Any):
         asked = payload.get("body") if isinstance(payload, dict) else None
-        optional = {COPIES} if isinstance(asked, dict) and COPIES in asked else set()
+        optional = {COPIES, RETENTION} & set(asked) if isinstance(asked, dict) else set()
         body = self._gateway_body(payload, {"network_id", "operator_id", "version", "valid_until", "stop"} | _POLICY_FIELDS
                                   | optional, {"operator_signature", "gateway_signatures"}, "gateway policy")
         op = self._validators_operator(body, payload, "proposeGatewayPolicy")  # type: ignore[attr-defined]
@@ -302,7 +311,7 @@ class GatewayRules:
         for gid in body["stop"]:
             self._stop_gateway(gid, height)
         state.gateway_policies[body["version"]] = {"from": height + 1, "policy": {
-            k: body[k] for k in sorted(_POLICY_FIELDS | {COPIES}) if k in body}}
+            k: body[k] for k in sorted(_POLICY_FIELDS | {COPIES, RETENTION}) if k in body}}
         state.authorization_epoch += 1
         self._drop_policies()
 

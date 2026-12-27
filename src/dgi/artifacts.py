@@ -2,8 +2,8 @@
 
 Integrity is not availability (spec §12.1): ``get`` checks that the stored bytes
 still match their hash, while ``has`` only reports whether this one store holds
-a copy right now. Phase 1 has a single local store; replication and retrieval
-challenges come in Phase 4.
+a copy right now. Copies at several gateways, and proofs that they are still there,
+are in ``dgi.gateway.copies`` (ADR 0013).
 """
 
 from __future__ import annotations
@@ -22,6 +22,14 @@ ARTIFACT_PURPOSE = "artifact"
 
 class IntegrityError(Exception):
     """Stored content no longer matches its committed hash."""
+
+
+def _sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 class ArtifactStore:
@@ -57,11 +65,7 @@ class ArtifactStore:
                         raise
                 # The names too, down from the store itself: a file whose name is lost with the power is lost.
                 for directory in (path.parent, path.parent.parent, self.root):
-                    fd = os.open(directory, os.O_RDONLY)
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
+                    _sync_directory(directory)
         return digest
 
     def location(self, digest: str) -> str:
@@ -79,6 +83,16 @@ class ArtifactStore:
         if content_hash(data) != digest:
             raise IntegrityError(f"content for {digest} does not match its hash")
         return data
+
+    def delete(self, digest: str) -> None:
+        """Remove the content, if it is there; the names are gone from the disk when this returns."""
+        if self.root is None:
+            self._mem.pop(digest, None)
+            return
+        path = self._path(digest)
+        path.unlink(missing_ok=True)
+        if path.parent.exists():
+            _sync_directory(path.parent)
 
     def corrupt_for_test(self, digest: str, data: bytes) -> None:
         """Overwrite stored bytes without updating the hash (adversarial tests only)."""
