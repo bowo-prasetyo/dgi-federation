@@ -55,7 +55,7 @@ def test_model_agreement_never_supports_a_claim(mock_config, tasks, task_map):
     assert result.status == "agreed"
     assert result.accepted_answer == "Venus"  # accepted for that status: a signal, not proof
     assert any("not verification" in lim for lim in result.record["limitations"])
-    assert any("'agreed' relies on operator independence that is declared" in lim
+    assert any("'agreed' relies on operator independence that is not even declared" in lim
                for lim in result.record["limitations"])
 
 
