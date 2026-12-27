@@ -111,6 +111,11 @@ def in_force(suspension: dict[str, Any], height: int) -> bool:
     return suspension["until"] is None or height < suspension["until"]
 
 
+def held_between(spans: list[list[int]], first: int, last: int) -> bool:
+    """Did one of ``spans``, each [from, until], hold at a height from ``first`` to ``last``?"""
+    return any(a <= last and b > first for a, b in spans)
+
+
 def node_status(rec: NodeRecord, height: int) -> str:
     """``Registered``, ``Active``, ``Suspended`` or ``Exited``, at ``height``."""
     if rec.status == "Active" and any(in_force(s, height) for s in rec.suspensions.values()):
@@ -142,10 +147,19 @@ class NodeRules:
                          if (s := self.state.nodes[e["node_id"]].suspensions.get(BY_VALIDATORS)) and in_force(s, h))
 
     def stopped_by_validators(self, node_id: str, first: int, last: int) -> bool:
-        """Did a suspension by the validators hold at a height from ``first`` to ``last``? Only their latest is
-        kept, and one that renews another in force keeps its beginning."""
+        """Did a suspension by the validators hold at a height from ``first`` to ``last``, a turn of the node's that
+        is still open?"""
         s = self.state.nodes[node_id].suspensions.get(BY_VALIDATORS)
-        return s is not None and s["from"] <= last and s["until"] > first
+        return s is not None and held_between([*s.get("earlier", ()), [s["from"], s["until"]]], first, last)
+
+    def _still_needed(self, node_id: str, spans: list[list[int]]) -> list[list[int]]:
+        """Of the times the validators stopped a node, those that an open turn of its may have touched: all but the
+        ones over when the oldest grant it still holds was issued. A grant past its expiry counts too, since its
+        missed deadline can still be recorded, so this doesn't read ``open_grants``."""
+        since = min((g["constraints"]["valid_from"] for wf in self.state.workflows.values() if wf.ended_at is None
+                     for gid, g in wf.grants.items()
+                     if g["subject"]["node_id"] == node_id and wf.grant_status[gid] == "active"), default=None)
+        return [] if since is None else [s for s in spans if s[1] > since]
 
     # -- checks shared by the operations ----------------------------------------------------
     def _node_body(self, payload: Any, keys: set[str], sigs: set[str], what: str) -> dict[str, Any]:
@@ -378,10 +392,18 @@ class NodeRules:
         if prop["kind"] == SUSPEND_NODE:
             if prop["until"] <= height:
                 return
-            held = rec.suspensions.get(BY_VALIDATORS)
-            since = held["from"] if held is not None and in_force(held, height) else height
+            # One that renews another in force keeps its beginning. One after a gap leaves the other as it was: a
+            # later suspension takes no excuse away (ADR 0012 §13).
+            held, since, earlier = rec.suspensions.get(BY_VALIDATORS), height, []
+            if held is not None:
+                earlier = held.get("earlier", [])
+                if in_force(held, height):
+                    since = held["from"]
+                else:
+                    earlier = [*earlier, [held["from"], held["until"]]]
+                earlier = self._still_needed(rec.node_id, earlier) if earlier else []
             rec.suspensions[BY_VALIDATORS] = {"reason_hash": prop["reason_hash"], "from": since,
-                                              "until": prop["until"]}
+                                              "until": prop["until"], **({"earlier": earlier} if earlier else {})}
         else:
             s = rec.suspensions.get(BY_VALIDATORS)
             if s is None or not in_force(s, height):

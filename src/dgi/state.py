@@ -38,8 +38,9 @@ class NodeRecord:
     # capabilities were declared, read as every kind.
     capabilities: list[str] | None = None
     # The lifecycle (Amendment 19, §36.3): suspensions in force or not yet lifted, and the validators' last, by authority
-    # ("operator", "validators") -> {"reason_hash", "from", "until"}; every key the node has held,
-    # [height from which it held, key]; the versions its operator's and the validators' operations
+    # ("operator", "validators") -> {"reason_hash", "from", "until"}, the validators'
+    # with "earlier" if older ones, each [from, until], may still excuse the node in an open turn (ADR 0012 §13);
+    # every key the node has held, [height from which it held, key]; the versions its operator's and the validators' operations
     # name, each the next; the height of its exit.
     suspensions: dict[str, dict[str, Any]] = field(default_factory=dict)
     key_history: list[list[Any]] = field(default_factory=list)
@@ -48,7 +49,8 @@ class NodeRecord:
     exited_at: int | None = None
     # Containments (ADR 0012 §3.2), by authority -> {"roles", "open_work", "from", "until", "incident_id",
     # "reason_code", "reason_hash"}: the operator's until it lifts it, the validators' last one, kept after its
-    # end, with "stopped": role -> [from, until], when the open work in it was last stopped.
+    # end, with "stopped": role -> [from, until], when the open work in it was last stopped, and "earlier": role ->
+    # the times before that which an open turn may still need, if there are any.
     containments: dict[str, dict[str, Any]] = field(default_factory=dict, metadata={SPARSE: True})
 
     @property

@@ -24,6 +24,7 @@ from .nodes import (
     _error,
     _int,
     _signed,
+    held_between,
     in_force,
 )
 from .rules import _IDENTIFIER
@@ -112,9 +113,11 @@ def open_work_stopped(rec: NodeRecord, role: str | None, height: int) -> bool:
 
 
 def work_stopped_between(rec: NodeRecord, role: str | None, first: int, last: int) -> bool:
-    """Did they at a height from ``first`` to ``last``? Of each role, only the latest time is kept."""
-    span = rec.containments.get(BY_VALIDATORS, {}).get("stopped", {}).get(role)
-    return span is not None and span[0] <= last and span[1] > first
+    """Did they at a height from ``first`` to ``last``, of a turn that is still open?"""
+    c = rec.containments.get(BY_VALIDATORS)
+    if c is None or role not in c["stopped"]:
+        return False
+    return held_between([*c.get("earlier", {}).get(role, ()), c["stopped"][role]], first, last)
 
 
 class IncidentRules:
@@ -310,17 +313,20 @@ class IncidentRules:
             rec.validators_version += 1
             self._change_node(rec)  # type: ignore[attr-defined]
 
-    @staticmethod
-    def _contain(rec: NodeRecord, prop: dict[str, Any], height: int) -> None:
-        """A newer containment replaces the last. When each role's open work was last stopped is kept after it:
-        no silence in that time counts against the node (ADR 0012 §3.1 item 3)."""
+    def _contain(self, rec: NodeRecord, prop: dict[str, Any], height: int) -> None:
+        """A newer containment replaces the last. When each role's open work was last stopped is kept after it,
+        and so are the times before that a turn still open may need: no silence in them counts against the node
+        (ADR 0012 §3.1 item 3, §13)."""
         last = rec.containments.get(BY_VALIDATORS, {"stopped": {}})
-        stopped = _ended(last, height)
+        stopped, earlier = _ended(last, height), {r: list(spans) for r, spans in last.get("earlier", {}).items()}
         for role in prop["roles"] if prop["open_work"] else ():
             held = last["stopped"].get(role)
+            if held is not None and held[1] <= height:
+                earlier.setdefault(role, []).append(held)
             stopped[role] = [held[0] if held is not None and held[1] > height else height, prop["until"]]
+        earlier = {r: kept for r, spans in earlier.items() if (kept := self._still_needed(rec.node_id, spans))}  # type: ignore[attr-defined]
         rec.containments[BY_VALIDATORS] = {
-            "from": height, "stopped": stopped,
+            "from": height, "stopped": stopped, **({"earlier": earlier} if earlier else {}),
             **{k: prop[k] for k in ("roles", "open_work", "until", "incident_id", "reason_code", "reason_hash")}}
 
     def _stop(self, wf: WorkflowState, prop: dict[str, Any], height: int) -> None:
