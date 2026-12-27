@@ -318,5 +318,5 @@ Built on 2026-12-27, as §3.3 says but for the four points in §12.1. The rules 
 | 16. The same results | Eight tasks of `math-120` and eight of `nocheck-explore` with a third solver give the same roles, records, answers and withdrawals as on the in-process bus. Only the heights at which checks are revealed and settled differ, since blocks pass while a requester waits |
 | 17. CometBFT | Four validators, two gateways, a requester, and six nodes, each a process with no port open. One workflow completed. In the second, the validators barred the reviewer halfway, and another reviewed. The third was stopped while its review was awaited. The gateways' logs reconcile with the chain |
 | Mutants | 72 single faults put into the new rules, one at a time, are each caught. Eight were caught only after a test was added or tightened for them. Two show as a run that never ends, which the time limit catches |
-| Full suite | Pending: still running at this commit |
-| Two mock experiments, against the version before | Pending: not run yet at this commit |
+| Full suite | 1,767 passed, 1 skipped. The 107 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
+| Two mock experiments, against the version before | The reports are identical |
