@@ -617,7 +617,7 @@ class Workflow:
         while wf.stopped is None and any(r not in wf.checks["answers"] and r not in wf.checks["missed"] for r in unread):
             self.registry.wait_past(self.registry.height, self.selection.beacon_seed or self.registry.network_id)
             wf = self.registry.workflow(wid)
-        carried = {r: text for r, text in carried.items() if r not in wf.checks["missed"]}
+        carried = {r: text for r, text in carried.items() if r not in wf.checks["missed"] and r not in wf.checks["answers"]}
         self.registry.reveal_checks(build_reveal(self.registry.network_id, workflow_id=wid, checks=checks_of(task),
                                                  salt=self._salt(wid), answers=carried))
         self._attest(task, wid)

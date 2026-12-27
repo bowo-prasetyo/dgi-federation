@@ -254,10 +254,10 @@ def test_an_author_writes_to_its_gateways_at_once(make, monkeypatch):
 
 def test_one_more_gateway_is_written_to_when_one_can_not_decide(make, monkeypatch):
     monkeypatch.setattr(client, "SPARE", 0.2)
-    w = make()
-    access = w.access("hypothesis", patience=30.0, sleep=lambda s: time.sleep(min(s, 0.05)))
+    w, done = make(), threading.Event()
+    access = w.access("hypothesis", patience=30.0, sleep=lambda s: done.wait(s))
     slow = next(iter(access._each(WRITE_ARTIFACT)))[0].gateway_id
-    real, done = Gateway.use, threading.Event()
+    real = Gateway.use
 
     def use(self, request, data=None):
         return (Decision(PENDING, "view_too_old"), None) if self.gateway_id == slow and not done.is_set() \
@@ -277,10 +277,16 @@ def test_two_gateways_of_one_operator_are_never_written_to_together(make):
     listed = [{**g, "address": w.listed[i]["address"]} for i, g in enumerate(gateways)]
     access = w.access("hypothesis")
     each = access._each
-    access._each = lambda action: [(setattr(g, "listed", listed[w.ids.index(g.gateway_id)]) or g, a) for g, a in each(action)]
+    access._each = lambda action: sorted(
+        ((setattr(g, "listed", listed[w.ids.index(g.gateway_id)]) or g, a) for g, a in each(action)),
+        key=lambda x: x[0].gateway_id)  # the two of one operator come first
     for _ in range(2):
         got = set(access.storage(access.put(b"x"))["receipts"])
-        assert len(got) == 2 and "gw-2" in got
+        assert got == {"gw-0", "gw-2"}
+    w.down(2)
+    with pytest.raises(GatewayRefused) as e:  # not two receipts from the one operator that is left
+        access.put(b"x")
+    assert e.value.unavailable
 
 
 # -- item 8: who a reader asks -----------------------------------------------------------------------------------------
@@ -296,6 +302,33 @@ def test_a_reader_starts_with_the_gateways_that_signed_for_the_artifact(make, mo
     asked = [i for i in range(5) for x in w.gateways[i].log.lines if x["event"]["kind"] == "decision"
              and x["event"]["body"]["request"]["body"]["action"] == READ_ARTIFACT]
     assert sorted(asked) == sorted(signers)  # the first no longer had it, the second did, and nobody else was asked
+
+
+def test_a_gateway_that_answered_is_not_asked_again_while_a_silent_one_is(make):
+    w = make()
+    digest = w.contribute_through("hypothesis")
+    a, b = w.signers()
+    w.down(a)
+    w.stores[b].delete(digest)
+    with pytest.raises(GatewayRefused, match="not_held"):
+        w.access("review").get(digest)
+    asked = Counter(g.gateway_id for g in w.gateways for x in g.log.lines if x["event"]["kind"] == "decision"
+                    and x["event"]["body"]["reason"] == "not_held")
+    assert asked == {w.ids[i]: 1 for i in range(3) if i != a}
+
+
+def test_an_author_asks_no_stopped_gateway_to_store(make, monkeypatch):
+    w = make()
+    w.stop("gw-1")
+    real, asked = client.call, set()
+
+    def recorded(address, key, path, body, *, timeout):
+        asked.add(address)
+        return real(address, key, path, body, timeout=timeout)
+    monkeypatch.setattr(client, "call", recorded)
+    access = w.access("hypothesis")
+    assert set(access.storage(access.put(b"x"))["receipts"]) == {"gw-0", "gw-2"}
+    assert asked == {w.listed[0]["address"], w.listed[2]["address"]}
 
 
 # -- item 9: who gets a copy or a proof (check 10) ----------------------------------------------------------------------------
@@ -361,6 +394,30 @@ def test_nobody_gets_a_copy_from_a_gateway_that_can_not_tell_or_once_the_workflo
     assert [w.refusal(i, w.copy_request(i, j)) for i, j in ((a, b), (b, a))] == ["workflow_stopped"] * 2
     w.look()
     assert not w.asked and w.gateways[b].store.has(w.checkpoint("hypothesis")["artifact"]["content_hash"])
+
+
+def test_a_gateway_that_can_not_tell_looks_at_nothing(make):
+    w = make()
+    digest = w.contribute_through("hypothesis")
+    a, _ = w.signers()
+    g = w.gateways[a]
+    w.stores[a].delete(digest)
+    look, g._sync, g.caught_up = g._sync, lambda now: True, False
+    assert w.look(a) == [0] and g.settled_height() is None
+    g._sync, g.caught_up, w.now = look, True, w.now - 10_000  # its clock was set back
+    assert w.look(a) == [0] and g.settled_height() is None and not w.events(a)
+    w.now += 10_000
+    assert w.look(a) == [1] and w.stores[a].has(digest)
+
+
+def test_nobody_gets_a_copy_once_the_workflow_has_its_synthesis(make):
+    w = make()
+    connect(w.fed, w.network())
+    w.wid = w.fed.workflow.run(w.tasks[2]).workflow_id
+    a, b = w.signers()
+    assert w.registry.workflow(w.wid).ended_at is not None and w.refusal(a, w.copy_request(a, b)) == "workflow_over"
+    w.look()
+    assert not any(r["workflow_id"] == w.wid for i in range(3) for r in w.rows(i))
 
 
 def test_a_stopped_gateway_gets_no_copy_and_is_asked_for_none(make):
@@ -442,6 +499,16 @@ def test_a_copy_that_nobody_gives_is_asked_for_again_soon_and_then_less_often(ma
     w.stores[b].put(content)
     w.pass_blocks(50)
     assert w.stores[a].get(digest) == content and w.rows(a)[-1]["repaired_from"] == w.ids[b]
+    # Once all was well, the next loss is looked at soon again.
+    w.pass_blocks(50)
+    for i in (a, b):
+        w.stores[i].delete(digest)
+    heights = []
+    while len(heights) < 3:
+        w.blocks()
+        if w.look(a)[0]:
+            heights.append(w.registry.height)
+    assert [y - x for x, y in pairwise(heights)] == [2, 4]
 
 
 def test_what_another_gives_is_checked_and_the_next_is_asked(make, monkeypatch):
@@ -553,7 +620,11 @@ def test_many_copies_are_looked_at_in_parts(make, monkeypatch):
     w = make(copies=3)
     for role in ("hypothesis", "derivation", "review"):
         w.contribute_through(role)
-    assert [w.look(0)[0] for _ in range(4)] == [2, 1, 0, 0] and [len(b["copies"]) for b in w.events(0)] == [2, 1]
+    asked = []
+    waiting = w.keepers[0]._waiting
+    monkeypatch.setattr(w.keepers[0], "_waiting", lambda *x: (asked.append(1), waiting(*x))[1])
+    assert [w.look(0)[0] for _ in range(4)] == [2, 1, 0, 0] and len(asked) == 2  # once a height, when no more is due
+    assert [len(b["copies"]) for b in w.events(0)] == [2, 1]
 
 
 # -- item 11: deletion (check 12) ------------------------------------------------------------------------------------------
@@ -598,6 +669,9 @@ def test_an_artifact_goes_its_retention_after_its_workflow_ended_and_no_sooner(m
     assert w.stores[a].has(digest) and _until_gone(w, digest, a) == ended + 10
     assert w.stores[b].has(digest)  # each gateway deletes its own
     gone = [x for body in w.events(a, "deleted") for x in body["artifacts"]]
+    contributed = {c["artifact"]["content_hash"] for c in w.registry.state.checkpoints.values()}
+    # Everything a gateway means to delete was an artifact, and a model call's task was none.
+    assert {x["content_hash"] for x in gone} <= contributed and {d for g in w.gateways for d in g._written} <= contributed
     assert {"content_hash": digest, "workflow_ids": [w.wid]} in gone and digest not in w.gateways[a]._written
     w.pass_blocks(3)
     assert w.available()["artifacts"] == [] and w.report()["broken_promises"] == []
@@ -690,7 +764,6 @@ def test_what_is_deleted_while_it_is_asked_for_is_not_held(make, monkeypatch):
     w = make()
     digest = w.contribute_through("hypothesis")
     a, _ = w.signers()
-    node, grant = w.role("review")
     real = Gateway.decide
 
     def decide(self, request):
@@ -698,8 +771,8 @@ def test_what_is_deleted_while_it_is_asked_for_is_not_held(make, monkeypatch):
         w.stores[a].delete(digest)
         return out
     monkeypatch.setattr(Gateway, "decide", decide)
-    d, _ = w.remote(a).use(w.request("review", READ_ARTIFACT, digest, gw=a))
-    assert (d.outcome, d.reason) == (REFUSED, "not_held") and node and grant
+    d, _ = w.remote(a, attempts=1).use(w.request("review", READ_ARTIFACT, digest, gw=a))
+    assert (d.outcome, d.reason, d.receipt) == (REFUSED, "not_held", None)
 
 
 # -- item 12: the reports (check 13) -------------------------------------------------------------------------------------------
@@ -771,6 +844,25 @@ def test_what_another_found_comes_before_what_a_gateway_says_of_itself(make, mon
     assert w.stores[a].has(digest)
 
 
+def test_the_latest_finding_about_a_gateway_counts(make):
+    w = make(copies=3)
+    digest = w.contribute_through("hypothesis")
+    row = {"workflow_id": w.wid, "grant_id": w.checkpoint("hypothesis")["authorization"]["capability_grant_id"],
+           "content_hash": digest, "own": "held", "repaired_from": None, "others": {}}
+
+    def found(i: int, **what) -> bool:
+        """Whether gw-0 counts as holding it, after gateway i has said this."""
+        w.blocks()
+        w.gateways[i].record_copies([{**row, **what}])
+        return w.available()["artifacts"][0]["gateways"]["gw-0"]["held"]
+    assert not found(0, own="lost") and found(0, own="lost", repaired_from="gw-1")  # its own word, while nobody asked it
+    assert found(1, others={"gw-0": "proved"})
+    assert not found(2, others={"gw-0": "wrong"})  # a later one that found otherwise
+    assert found(1, others={"gw-0": "proved"})
+    assert not found(0, own="damaged")  # what it admits itself, since then
+    assert found(0) and found(0, own="damaged", repaired_from="gw-2")
+
+
 def test_a_promise_is_broken_by_a_gateways_own_signed_refusal(make):
     w = make(retention=10)
     connect(w.fed, w.network())
@@ -778,6 +870,8 @@ def test_a_promise_is_broken_by_a_gateways_own_signed_refusal(make):
     digest = w.contribute_through("hypothesis")
     a, b = w.signers()
     c = 3 - a - b
+    d, _ = w.remote(b).use(w.request("derivation", READ_ARTIFACT, digest, gw=b))
+    assert d.outcome == REFUSED and d.reason != "not_held"  # that it gives it to nobody else breaks no promise
     for i in (a, b, c):
         if i != b:
             w.stores[i].delete(digest)
@@ -825,6 +919,9 @@ def test_an_artifact_deleted_too_early_is_a_broken_promise(make):
     assert w.registry.height < ended + 10 and says() == 2
     w.blocks(10)
     assert says() == 2
+    g.log.append("deleted", {"artifacts": [{"content_hash": digest, "workflow_ids": [w.wid]}], "at": w.now, "view": {
+        **g.log.lines[-1]["event"]["body"]["view"], "height": ended, "app_hash": "00"}})
+    assert len(w.report()["broken_promises"]) == 2  # said of another chain: judged as a use is, not here
 
 
 def test_no_event_about_copies_stops_a_report(make):
@@ -974,6 +1071,28 @@ def test_the_answers_that_can_be_read_are_published_and_the_checks_revealed(make
     assert _blamed(w) == NOBODY
 
 
+def test_an_answer_that_was_to_be_carried_in_the_reveal_can_be_missed_meanwhile(make, monkeypatch):
+    w = make()
+    connect(w.fed, w.network())
+    record, publish = w.registry.record_checkpoint, w.registry.publish_answer
+
+    def hooked(cp):
+        record(cp)
+        if cp["participants"][0]["role"] == "review":
+            for s in w.stores:
+                s.delete(w.checkpoint("derivation", cp["workflow"]["workflow_id"])["artifact"]["content_hash"])
+
+    def refusing(p):  # as one too large to be published
+        if p["role"] == "hypothesis":
+            raise mail_module.RegistryError("too large")
+        return publish(p)
+    monkeypatch.setattr(w.registry, "record_checkpoint", hooked)
+    monkeypatch.setattr(w.registry, "publish_answer", refusing)
+    result = w.fed.workflow.run(w.tasks[2])
+    cr = w.registry.workflow(result.workflow_id).checks
+    assert result.status == "unavailable" and sorted(cr["missed"]) == ["derivation", "hypothesis"] and cr["revealed"]
+
+
 def test_an_author_that_is_still_there_saves_a_run_whose_every_copy_is_lost(make, monkeypatch):
     w = make(world=KeptByMail)
     record = w.registry.record_checkpoint
@@ -996,18 +1115,21 @@ def test_an_author_that_is_still_there_saves_a_run_whose_every_copy_is_lost(make
     assert _blamed(w) == NOBODY
 
 
-def test_a_refusal_that_is_the_requesters_own_still_ends_its_run(make, monkeypatch):
+@pytest.mark.parametrize("since", ["the start", "the reveal"])
+def test_a_refusal_that_is_the_requesters_own_still_ends_its_run(make, monkeypatch, since):
     w = make()
     connect(w.fed, w.network())
     real = Gateway.use
 
     def use(self, request, data=None):
-        if request["body"]["action"] == COLLECT_ARTIFACT:
+        if request["body"]["action"] == COLLECT_ARTIFACT and (
+                since == "the start" or w.registry.workflow(request["body"]["workflow_id"]).checks["revealed"]):
             return Decision(REFUSED, "unauthenticated"), None
         return real(self, request, data)
     monkeypatch.setattr(Gateway, "use", use)
     with pytest.raises(GatewayRefused, match="unauthenticated"):
         w.fed.workflow.run(w.tasks[2])
+    assert w.registry.workflow(next(reversed(w.registry.state.workflows))).checks["missed"] == []  # at once
 
 
 def test_a_workflow_stopped_while_its_requester_waits_for_an_answer(make, monkeypatch):
