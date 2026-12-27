@@ -1,6 +1,6 @@
 # ADR 0014: What operators depend on, and how diverse the validators are
 
-- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is **Proposed**. Step 2 (§3.2) isn't built yet.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted. Step 2 (§3.2) isn't built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, declared affiliations, the cap), [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways), [ADR 0013](0013-artifact-availability.md) (copies at gateways of different operators; its §7 item 3 announced this part)
 - **Date:** 2026-12-27
 - **Spec sections:** §9.6 (dependency registry), §6.5 (declared, attested, challenged), §4.3 and §4.7 (independence and statuses), §16.4 tests 1 and 2, and the last two deliverables of Phase 4
@@ -192,7 +192,7 @@ All five were decided as recommended (2026-12-27).
 
 ## 10. Build record: step 1, one owner counts as one
 
-- **Status:** **Proposed**, 2026-12-27, with its build. The owner accepts or rejects it.
+- **Status:** **Accepted** (2026-12-27), by the owner. Proposed on 2026-12-27, with its build.
 
 ### 10.1 What was built
 
