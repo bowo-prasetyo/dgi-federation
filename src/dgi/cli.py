@@ -736,7 +736,7 @@ def _cmd_validators(args: argparse.Namespace) -> int:
           f"cap {cap} per thousand (default {ConsensusParams().max_operator_power_permille})")
     for v in report["validators"]:
         print(f"  {v['address'][:12]} {v['operator_id']:<24} {v['status']:<9} power {v['power']:>6} "
-              f"missed {v['missed']:>5} group {v['group'] or '-':<12} provider {v['provider'] or '-':<12} "
+              f"missed {v['missed']:>5} group {v['group'] or '-':<12} {v['evidence']:<10} provider {v['provider'] or '-':<12} "
               f"prefix {v['network_prefix'] or '-'}")
     for kind, table in report["shares"].items():
         print(f"by {kind}: " + ", ".join(f"{n} {s['permille']}" for n, s in table.items()))

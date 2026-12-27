@@ -49,7 +49,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import acceptance, diversity, schemas, selection
+from . import acceptance, schemas, selection
+from .affiliations import UNDECLARED
 from .artifacts import ArtifactStore, SignedArtifact
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
 from .canonical import hash_value, parse_json
@@ -141,12 +142,18 @@ def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str 
     return out
 
 
+# How a record says what its independence rests on, by evidence level (ADR 0014 §3.1 item 5).
+_EVIDENCE = {"declared": "declared, not attested", "undeclared": "not even declared",
+             "attested": "attested by the validators, not proved", "challenged": "challenged"}
+
+
 def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, Any], review: dict[str, Any],
                hyp_check: CheckResult, der_check: CheckResult, diversity_info: dict[str, Any],
                derivation_independence: dict[str, Any], expected_models: dict[str, str],
                role_assignment: dict[str, Any] | None = None,
                acceptance_policy: dict[str, str] | None = None,
                corroboration: dict[str, Any] | None = None, corroboration_asked: bool = False,
+               third_reasons: list[str] | None = None,
                outcomes: dict[str, dict[str, Any]] | None = None, validate: bool = True) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
@@ -154,6 +161,9 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     hypothesis node and the derivation node. ``reproduced`` claims an
     *independent* reproduction, so it requires that independence to be
     established; otherwise the claim is only ``supported``.
+
+    ``third_reasons`` says why the third solver isn't independent of a solver, if it isn't: its agreement
+    then counts for nothing (ADR 0014 §3.1 item 4).
 
     ``role_assignment`` describes how the contributors were chosen (ADR 0001).
     If the assignment was weakened, the status is capped below ``reproduced``,
@@ -256,15 +266,15 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
     limitations.extend(diversity_info.get("warnings", []))
     independence = dict(derivation_independence)
     if role_assignment is not None:
-        independence["evidence_level"] = selection.INDEPENDENCE_EVIDENCE
+        level = independence.setdefault("evidence_level", UNDECLARED)
         if weakened:
             limitations.append("role assignment was weakened because the pool could not meet: "
                                + ", ".join(role_assignment["weakened"]) + "; the outcome cannot be 'reproduced'")
             if status == "reproduced":
                 status = "supported"
         if status in ("reproduced", "agreed"):
-            limitations.append(f"'{status}' relies on operator independence that is declared, not attested "
-                               "(ADR 0001 §7)")
+            limitations.append(f"'{status}' relies on operator independence that is {_EVIDENCE[level]} "
+                               "(ADR 0014 §3.1 item 5)")
 
     checks = [
         {"subject": "hypothesis", **hyp_check.to_dict(), "complete": hyp_check.complete},
@@ -278,10 +288,12 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         third_entry = {"answer": third_answer,
                        "agrees": bool(accepted is not None and third_answer is not None
                                       and answers_equivalent(task, accepted, third_answer) is True)}
+        if third_reasons:  # one owner with a solver, since it was drawn: its agreement counts for nothing
+            third_entry["not_independent"] = third_reasons
     decision = acceptance.entry(acceptance.DEFAULT if acceptance_policy is None else acceptance_policy,
                                 status=status, candidate=accepted, candidate_from=accepted_from,
                                 checks={c["subject"]: c for c in checks}, verdict=verdict,
-                                third=None if third_entry is None else third_entry["agrees"],
+                                third=None if third_entry is None else acceptance.third_counts(third_entry),
                                 differing=bool(accepted_from and (outcomes or {}).get(accepted_from, {})
                                                .get("differing", 0)))
     if accepted is not None and not decision["accepted"]:
@@ -357,19 +369,17 @@ def synthesis_from_contents(registry: LocalRegistry, wf: Any, task: Task, conten
     Answers are compared as the workflow registered (``comparison``), never with the reference.
     """
     compare = comparison_task(task.task_id, wf.requirements["task_kind"], wf.body["comparison"])
-    holders = {role: registry.node(wf.holder(role)["node_id"]) for role in selection.ROLES}
-    hyp_vs_der = diversity.independence(diversity.pair_relationships(holders["hypothesis"], holders["derivation"]))
+    known = registry.independence_of(wf)
     return synthesize(
         compare, hypothesis=content["hypothesis"], derivation=content["derivation"], review=content["review"],
-        hyp_check=hyp_check, der_check=der_check, diversity_info=diversity.describe(holders.values()),
-        derivation_independence=hyp_vs_der,
-        expected_models={role: holders[role].model["model_id"] for role in selection.ROLES},
+        hyp_check=hyp_check, der_check=der_check, diversity_info=known["diversity"],
+        derivation_independence=known["solvers"], expected_models=known["models"],
         role_assignment={"mode": wf.requirements["mode"], "outcome": wf.outcome, "weakened": list(wf.weakened),
                          "selection_protocol": selection.SELECTION_PROTOCOL,
                          "randomness_source": wf.assignment["seed"]["source"], "withdrawals": len(wf.withdrawals)},
         acceptance_policy=acceptance.policy_of(wf.requirements),
         corroboration=content.get(selection.CORROBORATION),
-        corroboration_asked=wf.corroboration is not None,
+        corroboration_asked=wf.corroboration is not None, third_reasons=known.get("third"),
         outcomes=registry.settlement_of(wf), validate=validate,
     )
 

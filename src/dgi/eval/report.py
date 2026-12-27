@@ -23,8 +23,9 @@ def _selection_section(sel: dict[str, Any] | None) -> list[str]:
     lines = ["", "## Role assignment (ADR 0001)", "",
              f"Mode **{sel['mode']}**, independence `{sel['independence']}`, insufficient-participants policy "
              f"`{sel['insufficient_policy']}`. Seed source: `{sel['randomness_source']}` (a Phase 1 stand-in: anyone "
-             "who knows its beacon seed can compute future rounds, so it is not manipulation-resistant). Operator independence is "
-             f"**{sel['independence_evidence']}** only: one person may run every operator in a local pool.", "",
+             "who knows its beacon seed can compute future rounds, so it is not manipulation-resistant). What is "
+             f"known of who controls the operators (ADR 0014): **{sel['independence_evidence']}**. One person may run every "
+             "operator in a local pool.", "",
              "Assignment outcomes: " + ", ".join(f"{k} {v}" for k, v in sel["assignment_outcomes"].items())
              + f"; roles moved on without an answer (ADR 0004): {sel['withdrawals']}"
              + (" (" + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in sel.get("roles_moved_on", {}).items()) + ")"

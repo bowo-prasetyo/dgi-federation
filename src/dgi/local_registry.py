@@ -194,6 +194,9 @@ class LocalRegistry:
     def record_missed_synthesis(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._append("missedSynthesis", payload)
 
+    def independence_of(self, wf: WorkflowState) -> dict[str, Any]:
+        return self.machine.independence_of(wf)
+
     def settled_checks(self, wf: WorkflowState) -> dict[str, CheckResult]:
         return self.machine.settled_checks(wf)
 

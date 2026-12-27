@@ -16,6 +16,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .affiliations import owner_of
 from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_artifact
 from .canonical import canonical_bytes, hash_value, parse_json
 from .gateway import Gateway, GatewayRefused, NodeAccess
@@ -211,11 +212,13 @@ class FederationNode:
 
     def store_again(self, checkpoint: dict[str, Any], content: bytes) -> dict[str, Any] | None:
         """The same contribution with receipts the ledger takes, if it refuses those of ``checkpoint`` because a
-        gateway was stopped since it signed; else None. Raises :class:`GatewayRefused` if too few others store it."""
+        gateway was stopped, or two were found to have one owner, since they signed; else None. Raises :class:`GatewayRefused` if too few others store it."""
         wid, grant_id = checkpoint["workflow"]["workflow_id"], checkpoint["authorization"]["capability_grant_id"]
         receipts = checkpoint.get("storage", {}).get("receipts", {})
         good = {g: s for g, s in receipts.items()
                 if (gateway_of(self.registry.state, g) or {"stopped_at": 0})["stopped_at"] is None}
+        first = {self._owner_of_gateway(g): g for g in sorted(good, reverse=True)}
+        good = {g: s for g, s in good.items() if g in first.values()}  # one for each owner (ADR 0014 §3.1 item 3)
         access = self._access(wid, grant_id)
         if len(good) == len(receipts) or access is None:
             return None
@@ -225,6 +228,10 @@ class FederationNode:
                  "artifact": {**checkpoint["artifact"], "content_location": access.location(digest)}}
         self._sign(again)
         return again
+
+    def _owner_of_gateway(self, gateway_id: str) -> str:
+        state = self.registry.state
+        return owner_of(state, gateway_of(state, gateway_id)["operator_id"])  # type: ignore[index]
 
     # -- role actions ------------------------------------------------------------
     def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str, *, role: str,

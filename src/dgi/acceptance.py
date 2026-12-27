@@ -164,7 +164,12 @@ def differing_of(record: dict[str, Any], candidate_from: str | None) -> bool:
 def third_of(record: dict[str, Any]) -> bool | None:
     """Whether the record's third independent solver agreed (ADR 0005), None if none was asked."""
     cor = record.get("corroboration")
-    return None if cor is None else bool(cor["agrees"])
+    return None if cor is None else third_counts(cor)
+
+
+def third_counts(corroboration: dict[str, Any]) -> bool:
+    """It agreed, and nothing links it to either solver since it was drawn (ADR 0014 §3.1 item 4)."""
+    return bool(corroboration["agrees"]) and "not_independent" not in corroboration
 
 
 def recheck(record: dict[str, Any], policy: dict[str, str]) -> str | None:

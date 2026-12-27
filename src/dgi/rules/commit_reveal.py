@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from .. import records
+from ..affiliations import owner_of, owners
 from ..beacon import POINTS
 from ..canonical import content_hash
 from ..keys import verify
@@ -280,7 +281,8 @@ class CommitRevealRules:
 
     def _validate_attestation(self, payload: dict[str, Any]):
         """``attestChecks`` (§7.4): a registered checker's outcomes for the roles a revealed workflow
-        left to attestation. Its operator holds no solving role in the workflow (§7.4 item 3)."""
+        left to attestation. Neither its operator nor another of its group holds a solving role in the workflow
+        (§7.4 item 3, ADR 0014 §3.1 item 3)."""
         body = payload.get("body") if isinstance(payload, dict) else None
         if not isinstance(body, dict) or set(payload) != {"body", "signature"} \
                 or set(body) != {"checker_id", "network_id", "outcomes", "workflow_id"}:
@@ -304,8 +306,8 @@ class CommitRevealRules:
             raise RegistryError("invalid checker signature")
         if any(a["checker_id"] == body["checker_id"] for a in cr["attestations"]):
             raise RegistryError(f"checker {body['checker_id']} already attested workflow {wf.workflow_id}")
-        if checker["operator_id"] in self.solving_operators(wf):
-            raise RegistryError(f"operator {checker['operator_id']} holds a solving role in workflow "
+        if owner_of(self.state, checker["operator_id"]) in owners(self.state, self.solving_operators(wf)):
+            raise RegistryError(f"operator {checker['operator_id']}, or one of its group, holds a solving role in workflow "
                                 f"{wf.workflow_id}: its checkers may not attest it (ADR 0007 §7.4 item 3)")
         outcomes = body["outcomes"]
         if not isinstance(outcomes, dict) or sorted(outcomes) != sorted(cr["attest_roles"]):

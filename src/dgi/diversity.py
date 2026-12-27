@@ -9,7 +9,7 @@ unknown, never as independent.
 from __future__ import annotations
 
 from itertools import combinations
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from .registry import NodeRecord
@@ -23,7 +23,10 @@ def _teacher_links(a: NodeRecord, b: NodeRecord) -> list[str]:
     return sorted(teachers & b_side)
 
 
-def pair_relationships(a: "NodeRecord", b: "NodeRecord") -> dict[str, Any]:
+def pair_relationships(a: "NodeRecord", b: "NodeRecord", *, same_group: bool = False,
+                       undeclared: Iterable[str] = ()) -> dict[str, Any]:
+    """``same_group``: one owner has both, as the ledger knows it. ``undeclared``: which of their operators have
+    said nothing about their owner, where the genesis asks them to (ADR 0014 §3.1 items 3 and 5)."""
     ancestors_a = set(a.model.get("known_ancestors", [])) | {a.model["model_id"]}
     ancestors_b = set(b.model.get("known_ancestors", [])) | {b.model["model_id"]}
     extra: dict[str, Any] = {}
@@ -34,6 +37,11 @@ def pair_relationships(a: "NodeRecord", b: "NodeRecord") -> dict[str, Any]:
     unnamed = [r.node_id for r in (a, b) if r.model.get("synthetic_data") == "teachers_unnamed"]
     if unnamed:
         extra["synthetic_teachers_unnamed"] = unnamed
+    # Recorded only when it is so: records of networks where nobody declares a group are unchanged.
+    if same_group and a.operator_id != b.operator_id:
+        extra["same_group"] = True
+    if undeclared:
+        extra["undeclared_operators"] = sorted(set(undeclared))
     return {
         "a": a.node_id,
         "b": b.node_id,
@@ -56,7 +64,8 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
     established only when the record rules out the relationships most likely
     to produce shared errors (spec §4.3):
 
-    * the same operator (one party controls both answers),
+    * the same operator, or two of one group (one party controls both answers, ADR 0014),
+    * an operator that has said nothing about its owner, where the genesis asks it to,
     * the same model family,
     * shared known ancestry (base model, fine-tune or distillation),
     * undeclared lineage on either side: unknown is never assumed independent (spec §4.4),
@@ -74,6 +83,10 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
     reasons = []
     if pair["same_operator"]:
         reasons.append("same operator")
+    if pair.get("same_group"):
+        reasons.append("operators of one group")
+    if pair.get("undeclared_operators"):
+        reasons.append("nothing declared about the owner of: " + ", ".join(pair["undeclared_operators"]))
     if pair["same_model_family"]:
         reasons.append("same model family")
     if pair["shared_known_ancestors"]:
@@ -85,12 +98,13 @@ def independence(pair: dict[str, Any]) -> dict[str, Any]:
     return {"a": pair["a"], "b": pair["b"], "established": not reasons, "reasons": reasons}
 
 
-def describe(records: Iterable["NodeRecord"]) -> dict[str, Any]:
+def describe(records: Iterable["NodeRecord"],
+             related: Callable[[NodeRecord, NodeRecord], dict[str, Any]] = pair_relationships) -> dict[str, Any]:
     recs = sorted(records, key=lambda r: r.node_id)
-    pairs = [pair_relationships(a, b) for a, b in combinations(recs, 2)]
+    pairs = [related(a, b) for a, b in combinations(recs, 2)]
     warnings = []
     for p in pairs:
-        shared = [k for k in ("same_operator", "same_model_family", "same_provider") if p[k]]
+        shared = [k for k in ("same_operator", "same_group", "same_model_family", "same_provider") if p.get(k)]
         if shared or p["shared_known_ancestors"] or p["shared_infrastructure"]:
             warnings.append(f"{p['a']}/{p['b']} are not independent along: "
                             + ", ".join(shared + (["ancestry"] if p["shared_known_ancestors"] else [])

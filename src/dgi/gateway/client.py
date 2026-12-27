@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable
 from http.client import HTTPException
 from typing import Any, TypeVar
 
+from ..affiliations import owner_of
 from ..canonical import content_hash, hash_value
 from ..gateways import STORE_PURPOSE, copies_needed, gateway_of, storage_receipt
 from ..keys import KeyPair, verify
@@ -303,7 +304,7 @@ class NetworkAccess:
         waiting = [(g, a) for g, a in self._each(WRITE_ARTIFACT)
                    if gateway_of(state, g.gateway_id)["stopped_at"] is None]  # type: ignore[index]
         order = {g.gateway_id: i for i, (g, _) in enumerate(waiting)}
-        operator = {g.gateway_id: g.listed["operator_id"] for g, _ in waiting}
+        operator = {g.gateway_id: owner_of(state, g.listed["operator_id"]) for g, _ in waiting}  # a group is one
         done: queue.Queue[tuple[RemoteGateway, NodeAccess, BaseException | None]] = queue.Queue()
         running: set[str] = set()  # the operators whose gateways are being written to
         silent: list[tuple[RemoteGateway, NodeAccess]] = []
@@ -322,10 +323,10 @@ class NetworkAccess:
 
         while len(receipts) < needed:
             taken = running | {operator[g] for g in receipts if g in operator}
-            pick = next((x for x in waiting if x[0].listed["operator_id"] not in taken), None)
+            pick = next((x for x in waiting if operator[x[0].gateway_id] not in taken), None)
             if pick is not None and len(receipts) + len(running) < needed + spare:
                 waiting.remove(pick)
-                running.add(pick[0].listed["operator_id"])
+                running.add(operator[pick[0].gateway_id])
                 threading.Thread(target=write, args=pick, daemon=True, name="dgi-write").start()
                 continue
             if not running:
@@ -339,7 +340,7 @@ class NetworkAccess:
             except queue.Empty:
                 spare += 1
                 continue
-            running.discard(gateway.listed["operator_id"])
+            running.discard(operator[gateway.gateway_id])
             if e is None:
                 receipts.update(access.storage(digest)["receipts"])
             elif isinstance(e, GatewayRefused):
