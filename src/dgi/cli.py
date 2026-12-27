@@ -562,6 +562,33 @@ def _cmd_gateway_serve(args: argparse.Namespace) -> int:
     return 0 if why is None else 1
 
 
+def _cmd_node_serve(args: argparse.Namespace) -> int:
+    """Run one registered node (ADR 0012 §3.3 item 17), until it is told to stop or can't go on."""
+    import signal
+
+    from .gateway.mail import open_node
+    from .keys import KeyPair
+
+    try:
+        service = open_node(args.node_id, load_config(Path(args.config)), genesis=Path(args.genesis), rpc=args.rpc,
+                            key=KeyPair.load(Path(args.key)), tasks=load_tasks(Path(args.tasks)) if args.tasks else ())
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: service.stopping.set())
+    print(f"node {args.node_id} follows {service.registry.network_id} at height {service.registry.height}", flush=True)
+    try:
+        service.run(args.every)
+    except Exception as e:  # noqa: BLE001  (it ends the node, with the reason)
+        print(f"node {args.node_id} stopped: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     """Relay the drand rounds a CometBFT network waits on (ADR 0009 §3 item 5): ask a node which
     rounds its network waits on (``/beacon``, the lowest 2C), fetch them from drand's relays, verify
@@ -859,6 +886,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--listen", required=True, help="host:port to listen on")
     p.add_argument("--witness", help="a file on another medium that holds the log's head (ADR 0010 §9)")
     p.set_defaults(func=_cmd_gateway_serve)
+
+    p = sub.add_parser("node", help="a registered node, as a process of its own (ADR 0012)")
+    p = p.add_subparsers(dest="node_command", required=True).add_parser(
+        "serve", help="collect the node's work from the ledger's gateways, do it and record it: no port is opened")
+    p.add_argument("--node-id", required=True, help="its id on the ledger, and in the config")
+    p.add_argument("--config", required=True, help="the federation's TOML file: its entry for the node names the model")
+    p.add_argument("--genesis", required=True, help="the chain's genesis.json")
+    p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the RPC address of the node's own full CometBFT "
+                                                                   "node, which it trusts")
+    p.add_argument("--key", required=True, help="the file with the node's key")
+    p.add_argument("--every", type=float, default=1.0, help="seconds between two looks for work")
+    p.add_argument("--tasks", help="for the mock provider only: the task file with its canned answers")
+    p.set_defaults(func=_cmd_node_serve)
 
     p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
                                           "(ADR 0007 §34.3 item 9)")

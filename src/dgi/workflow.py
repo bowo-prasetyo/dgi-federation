@@ -556,15 +556,26 @@ class Workflow:
                 rep = self.requester.request(node_id, kind, {**payload, "workflow_id": wid, "role": role,
                                                              "grant_id": grant_id})
             except TransportError:
+                if self._moved_on(wf, role, node_id) or self._stopped(wf, role, node_id, grant_id) is not None:
+                    continue
                 self._wait_out(wf, role, node_id)
+                if self._moved_on(wf, role, node_id):  # a node on the network records its own work, late as it may be
+                    continue
                 request = build_missed_deadline(self.registry.network_id, workflow_id=wid, role=role, node_id=node_id)
                 self.registry.record_withdrawal(self.registry.prepare_withdrawal(request))
                 continue
             if "no_answer" in rep:
                 self.registry.record_withdrawal(self.registry.prepare_withdrawal(rep["no_answer"]))
                 continue
-            self.registry.record_checkpoint(rep["checkpoint"])
+            if role not in wf.contributed:  # a node on the network has recorded it (ADR 0012 §3.3 item 16)
+                self.registry.record_checkpoint(rep["checkpoint"])
             return SignedArtifact(**rep["artifact"]), rep["checkpoint"]["checkpoint_id"]
+
+    @staticmethod
+    def _moved_on(wf: Any, role: str, node_id: str) -> bool:
+        """Does the ledger have the role's contribution, or no more use for one from this node?"""
+        holder = wf.holder(role)
+        return holder is None or holder["node_id"] != node_id or role in wf.contributed or wf.stopped is not None
 
     def _stopped(self, wf: Any, role: str, node_id: str, grant_id: str | None) -> str | None:
         """Why the ledger says the holder of a role can't contribute, as a withdrawal's reason, or None. A draw
@@ -662,13 +673,16 @@ class Workflow:
         if self.registry.workflow(wid).outcome in ("insufficient", STOPPED):
             return self._not_run(task, wid, 0)
 
+        # What the task's nodes see of it, without its checks (ADR 0012 §3.3 item 15).
+        shown = {"task_id": task.task_id, "task": task.public_view()}
+
         # 1. Hypothesis and 2. independent derivation: neither sees the other.
-        hyp = self._contribute(wid, "hypothesis", "solve", {"task_id": task.task_id, "sequence": 1,
+        hyp = self._contribute(wid, "hypothesis", "solve", {**shown, "sequence": 1,
                                                            "artifact_type": "hypothesis"})
-        der = self._contribute(wid, "derivation", "solve", {"task_id": task.task_id, "sequence": 2,
+        der = self._contribute(wid, "derivation", "solve", {**shown, "sequence": 2,
                                                            "artifact_type": "independent_derivation"}) if hyp else None
         # 3. Adversarial review of the hypothesis.
-        rev = self._contribute(wid, "review", "review", {"task_id": task.task_id, "sequence": 3,
+        rev = self._contribute(wid, "review", "review", {**shown, "sequence": 3,
                                                         "artifact": hyp[0].to_dict(), "parent": hyp[1]}) if der else None
         if rev is None:
             return self._not_run(task, wid, sum(1 for x in (hyp, der) if x))
@@ -690,7 +704,7 @@ class Workflow:
             claim = build_agreement_claim(self.registry.network_id, workflow_id=wid, requester_key=self.requester.key)
             self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, claim["signature"]))
             third = self._contribute(wid, selection.CORROBORATION, "solve",
-                                     {"task_id": task.task_id, "sequence": 4, "artifact_type": "corroboration"})
+                                     {**shown, "sequence": 4, "artifact_type": "corroboration"})
             if third is not None:
                 calls += 1
                 arts[selection.CORROBORATION] = third

@@ -1,6 +1,6 @@
 # ADR 0012: Incident containment, and finding each other
 
-- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is not built.
+- **Status:** **Accepted** (2026-12-26), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed the same day. Step 0 is built; its build record (§10) is accepted. Step 1 is built; its build record (§11) is accepted. Step 2 is built; its build record (§12) is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) Amendments 17 and 19 (the validators' approvals, suspension and revocation); [ADR 0010](0010-authorization-gateways.md) and [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways and notices), which left this part to a later decision
 - **Date:** 2026-12-26
 - **Spec sections:** §11 (incidents), §6.1 (node communication), and Phase 3 of the roadmap
@@ -272,4 +272,51 @@ Built on 2026-12-26, as §3.2 says. The ledger's rules are in `src/dgi/incidents
 | 12. The same root | After replay and from a snapshot. On CometBFT, four validators and a fifth node that joined by state sync agree after a containment and a stop. On two sets of 12 mock tasks that contain nothing, the state root is the one step 0 gives, with the hash of the source code, which each node registers, held fixed |
 | Mutants | 64 single faults put into the new rules, one at a time, are each caught. Three were caught only after a test was added or tightened for them. A 65th changed nothing that can be seen, because the condition it removed was redundant; that condition was taken out |
 | Full suite | 1,722 passed, 1 skipped. The 106 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
+| Two mock experiments, against the version before | The reports are identical |
+
+## 12. Build record (step 2: messages through the gateways)
+
+- **Status:** **Accepted** (2026-12-27), by the owner, as built. Proposed on 2026-12-27.
+
+Built on 2026-12-27, as §3.3 says but for the four points in §12.1. The rules for a message are in `src/dgi/gateway/messages.py`. The requester's bus and the node's loop are in `src/dgi/gateway/mail.py`. Nothing on the ledger changes: there is no new operation, and no state is added. A gateway answers two more paths, `/v1/leave` and `/v1/collect`.
+
+### 12.1 Where the build differs from §3.3
+
+1. **A reply stays until the workflow ends, not until the role's turn ends** (item 14). The node now records its work itself, and that ends its turn at once. A reply dropped then would often be gone before its requester asked for it. A request still goes when the turn ends.
+2. **A small part of the workflow code changed** (item 17 said none would). A request now carries the task. A run records a contribution only if the ledger doesn't have it yet. And when a node gives no reply, the run first looks at the ledger, since the node may have recorded its work, or its role may have moved.
+3. **A requester may still record a node's work.** If the node's signed reply has arrived and the ledger doesn't have the work after ten looks, the requester submits it. This helps a node whose own full node is cut off. It can't change what the node signed.
+4. **A reviewer accepts the ledger's record of a hypothesis in place of the artifact's own signature.** The author has signed the checkpoint that names its content. Otherwise an author that records its work and withholds its reply, or sends one with a worthless signature, would make the reviewer look silent.
+
+### 12.2 Choices made in the build
+
+1. **To collect is a signed request**, with the gateway's name in it and a height after which it is void. So nobody else learns what was asked of a node, and one gateway can't use the request at another.
+2. **The first message for a grant stays.** The same one again is acknowledged, and a different one is refused. So whoever has an older signed message can't put it in place of a newer one.
+3. **A message is at most 256 KiB.** A gateway holds at most 8 MiB from one sender and 256 MiB in all, in memory.
+4. **An old view is enough to pass a message**, as for a model call, so work goes on in an outage. A gateway that isn't caught up, or whose clock was set back, passes none.
+5. **What a node left before it was stopped is still its requester's to collect**, unless the workflow was stopped (§11.2).
+6. **A silent gateway holds nobody up.** All are asked at once, the first good answer is used, and one that still owes an answer isn't asked again. Every tenth look, the messages are left again, since a gateway that was restarted has lost them.
+7. **The recipient checks every message on its own ledger**, by the same rules as the gateway. A gateway that gives out something else is passed over.
+8. **A node that fails at a request gives its role up at once.** It records `no_answer` and goes on with its other work. It does not wait for its deadline.
+9. **`dgi node serve` runs only a node the ledger has**, under the same key, model and runtime. It opens no port.
+
+### 12.3 Limits
+
+- **A node must be registered before it can be served.** `dgi node serve` doesn't register it.
+- **A node does one piece of work at a time**, the one with the nearest deadline first. A slow model can still miss a later one.
+- **A node that is restarted in the middle of its work does it again.** What it had not recorded is lost, and it calls its model a second time.
+- **A requester waits about ten looks longer for a node that keeps its reply back.** The run then goes on from the ledger's record.
+- **Networks without gateways keep the in-process bus.** So does any workflow assigned before the first gateway policy.
+- **A gateway's operator can read the messages left there** (§5). It can also withhold them, which matters only if every gateway of the policy does.
+
+### 12.4 Checks (§6, step 2)
+
+| Check | Result |
+|---|---|
+| 13. Who may leave and collect | A stranger and a node without the grant are refused, for both messages. So is a message with any one field that disagrees with the ledger. A stopped node is refused for all four kinds of stop, on the ledger and as a notice. Malformed, too large and repeated messages are answered, and the next good one is taken |
+| 14. One gateway is enough | With three gateways, one down and one giving everyone somebody else's message, a workflow completes with no role lost. Each of the three was the honest one in turn |
+| 15. A requester that records nothing | The node's contribution, and its `no_answer`, are recorded all the same, also after validators that could not be reached at first |
+| 16. The same results | Eight tasks of `math-120` and eight of `nocheck-explore` with a third solver give the same roles, records, answers and withdrawals as on the in-process bus. Only the heights at which checks are revealed and settled differ, since blocks pass while a requester waits |
+| 17. CometBFT | Four validators, two gateways, a requester, and six nodes, each a process with no port open. One workflow completed. In the second, the validators barred the reviewer halfway, and another reviewed. The third was stopped while its review was awaited. The gateways' logs reconcile with the chain |
+| Mutants | 72 single faults put into the new rules, one at a time, are each caught. Eight were caught only after a test was added or tightened for them. Two show as a run that never ends, which the time limit catches |
+| Full suite | 1,767 passed, 1 skipped. The 107 tests on CometBFT also pass. The tests of attacks on its rounds need a special build and run only in CI |
 | Two mock experiments, against the version before | The reports are identical |

@@ -41,6 +41,13 @@ class Task:
         return view
 
     @classmethod
+    def from_public_view(cls, view: dict[str, Any]) -> Task:
+        """The task as a node sees it, from :meth:`public_view`. It has no way to check an answer but the tests
+        shown to it."""
+        verifier = {"type": "pytest", "tests": view["visible_tests"]} if "visible_tests" in view else {"type": "none"}
+        return cls(view["task_id"], view["kind"], view["prompt"], view["answer_format"], verifier)
+
+    @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Task":
         from .verification import answers
 

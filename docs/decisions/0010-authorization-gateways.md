@@ -109,7 +109,7 @@ Phase 2 put authorization on a ledger: who is a node, which key it holds, which 
 1. **Part 2: gateways on the ledger, and on the network.** The policy is now a document its users must agree on off the ledger. Part 2 would register gateways, their keys and the policy in the state, with changes approved as validators' are, and put the gateway behind a network interface. Until then a changed policy needs a new log, and grants issued before the change must have ended.
 2. **Part 2: anchoring the log.** Recording each log's head on the ledger at intervals would make a rollback provable without a receipt or witness.
 3. **Part 2: passing notices between gateways.** Whoever sends a notice now sends it to each one.
-4. **Part 3: incident containment** (spec §11.4): instructions narrower than a whole node or grant, with evidence references, and node discovery.
+4. **Part 3: incident containment** (spec §11.4): instructions narrower than a whole node or grant, with evidence references, and node discovery. *(Built under [ADR 0012](0012-incident-containment-and-discovery.md).)*
 5. **The requester's own access.** The requester relays artifacts and computes the synthesis from the store directly.
 6. **General capabilities** (spec §8.7: subject, resource, action, scope, delegation). A role grant is still the only capability. The actions above are derived from it.
 7. **Size.** A log grows with use, is read whole on start, and is never rotated.

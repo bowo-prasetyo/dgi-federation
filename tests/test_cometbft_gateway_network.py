@@ -61,14 +61,14 @@ class Deployment:
     """Four validators, a full node and a gateway process for each gateway, and a federation that reaches
     its models and artifacts through them alone."""
 
-    def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int) -> None:  # noqa: F811
+    def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int, *, extra: int | None = None) -> None:  # noqa: F811
         self.cfg, self.tasks, self.dir, self.n = cfg, tasks, tmp_path, n
         self.procs: dict[int, subprocess.Popen] = {}
-        self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=n, checker_operators=tuple(
+        self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=extra or n, checker_operators=tuple(
             (op, _key(cfg, None, f"operator-{op}").public) for op in sorted({op for _, op in cfg.checkers})),
                                   params=ConsensusParams(vote_extensions=True, block_interval_ms=200)).init()
         try:
-            net.start(*range(4 + n))
+            net.start(*range(4 + (extra or n)))
             net.wait_ready()
             self.genesis_file = net.nodes[0].home / "config" / "genesis.json"
             self.genesis = load_genesis(self.genesis_file)

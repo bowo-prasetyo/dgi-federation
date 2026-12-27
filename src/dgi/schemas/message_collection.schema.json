@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/message_collection.schema.json",
+  "title": "DGI request for a message left at a gateway (ADR 0012 §3.3 item 12)",
+  "description": "Signed by the message's recipient: for a grant's request, the node that holds the grant; for its reply, the workflow's requester. Never on the ledger, and not logged.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["body", "signature"],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["network_id", "gateway_id", "caller_id", "message", "workflow_id", "grant_id", "valid_until"],
+      "properties": {
+        "network_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "gateway_id": {"$ref": "#/$defs/identifier"},
+        "caller_id": {"$ref": "#/$defs/identifier"},
+        "message": {"enum": ["request", "reply"]},
+        "workflow_id": {"$ref": "#/$defs/identifier"},
+        "grant_id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "valid_until": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "signature": {"type": "string", "maxLength": 128}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}
+  }
+}
