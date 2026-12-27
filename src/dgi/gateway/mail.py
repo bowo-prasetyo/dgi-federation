@@ -21,10 +21,11 @@ from typing import Any
 from ..artifacts import SignedArtifact, verify_artifact
 from ..keys import KeyPair
 from ..orderer import SingleValidatorOrderer
-from ..registry import RegistryError
-from ..transport import TransportError
+from ..registry import RegistryError, build_publish_answer
+from ..transport import LocalBus, TransportError
 from .authority import MAY_BE_STALE
 from .client import GatewayNetwork, NoAnswer, call
+from .core import GatewayRefused
 from .messages import (
     REPLY,
     REQUEST,
@@ -241,6 +242,7 @@ class NodeService:
     def __init__(self, node: Any, network: GatewayNetwork, registry: Any, *,
                  say: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True)) -> None:
         self.node, self.registry, self.say = node, registry, say
+        node.keep = {}
         self.mail = Mail(network, registry, node.node_id, node.key, REQUEST)
         self.done: dict[str, _Work] = {}  # grant -> what was done, until its workflow ends
         self.stopping = threading.Event()
@@ -294,7 +296,9 @@ class NodeService:
         wf = self.registry.state.workflows.get(work.workflow_id)
         if wf is None or wf.ended_at is not None or wf.grant_status.get(gid) not in ("active", "used"):
             del self.done[gid]
+            self.node.keep.pop(gid, None)
             return
+        self._publish(wf, gid)
         # The reply first: a requester that has it can go on at the block that records the work.
         if work.looks % LEAVE_AGAIN == 0:
             work.left = set()
@@ -312,13 +316,57 @@ class NodeService:
                 self.registry.record_checkpoint(reply["checkpoint"])
             work.recorded = True
         except RegistryError as e:
-            # Its requester may have recorded it first. Anything else is final: the ledger would refuse it again.
+            # Its requester may have recorded it first. Anything else is final: the ledger would refuse it again. But
+            # if a gateway was stopped since it signed for the work, others can.
             follow(self.registry)
             work.recorded = True
             if self.registry.workflow(work.workflow_id).grant_status.get(gid) == "active":
+                if self._store_again(work, gid):
+                    work.recorded, work.left = False, set()  # recorded at the next look
                 self._tell(gid, f"the ledger refused its work for {gid}: {e}")
         except OUTAGE as e:
             self._tell(gid, f"no validator took its work for {gid} yet: {type(e).__name__}: {e}")
+
+    def _store_again(self, work: _Work, gid: str) -> bool:
+        """Write the work to other gateways, if it was refused because one that had signed for it was stopped (ADR 0013
+        §3.2 item 6). Whether there is something new to record."""
+        body, content = work.reply["body"], self.node.keep.get(gid)
+        payload = body["payload"]
+        if "checkpoint" not in payload or content is None:
+            return False
+        try:
+            checkpoint = self.node.store_again(payload["checkpoint"], content)
+            if checkpoint is None:
+                return False
+            payload = {**payload, "checkpoint": checkpoint}
+        except GatewayRefused as e:
+            if not e.unavailable:
+                return False
+            role = payload["checkpoint"]["participants"][0]["role"]
+            payload = {"no_answer": self.node._withdrawal(work.workflow_id, role, "unavailable"), "error": f"gateway: {e}",
+                       "workflow_id": work.workflow_id, "grant_id": gid}
+        work.reply = LocalBus.envelope(self.registry.network_id, self.node.key, self.node.node_id, body["recipient"],
+                                       body["kind"], payload, self.node.clock())
+        return True
+
+    def _publish(self, wf: Any, gid: str) -> None:
+        """Publish the node's own answer, if nobody has by the middle of the window for it (ADR 0013 §3.2 item 10)."""
+        cr, content = wf.checks, self.node.keep.get(gid)
+        if cr is None or cr["closed_at"] is None or content is None:
+            return
+        role = next((r for r, a in cr["answer_roles"].items() if a["grant_id"] == gid), None)
+        middle = (cr["closed_at"] + cr["answer_deadline"]) // 2
+        if role is None or role in cr["answers"] or role in cr["missed"] or self.registry.height < middle:
+            return
+        try:
+            self.registry.publish_answer(build_publish_answer(self.registry.network_id, workflow_id=wf.workflow_id, role=role,
+                                                              text=content.decode()))
+        except RegistryError as e:
+            follow(self.registry)
+            if role not in self.registry.workflow(wf.workflow_id).checks["answers"]:
+                self._tell(gid, f"the ledger refused its answer for {gid}: {e}")
+        except OUTAGE as e:
+            self._tell(gid, f"no validator took its answer for {gid} yet: {type(e).__name__}: {e}")
 
     def _tell(self, gid: str, line: str) -> None:
         if (gid, line) not in self._said:

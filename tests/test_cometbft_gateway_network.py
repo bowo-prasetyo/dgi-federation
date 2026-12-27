@@ -62,8 +62,8 @@ class Deployment:
     its models and artifacts through them alone."""
 
     def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int, *, extra: int | None = None,  # noqa: F811
-                 copies: int | None = None) -> None:
-        self.copies = copies
+                 copies: int | None = None, retention: int | None = None) -> None:
+        self.copies, self.retention = copies, retention
         self.cfg, self.tasks, self.dir, self.n = cfg, tasks, tmp_path, n
         self.procs: dict[int, subprocess.Popen] = {}
         self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=extra or n, checker_operators=tuple(
@@ -99,7 +99,8 @@ class Deployment:
         p = build_gateway_policy(
             self.cfg.network_id, operator_id=net.validator_operator(0), operator_key=net.operator_key(0), version=version,
             gateways=listed, limits=dict.fromkeys(LIMITED_ACTIONS, 12), valid_until=net.committed(0) + 5000,
-            new={g: keys_of(g) for g in new}, anchor_interval=5, copies=self.copies)
+            new={g: keys_of(g) for g in new}, anchor_interval=5, copies=self.copies,
+            retention=self.retention)
         self.commit("proposeGatewayPolicy", p)
         for i in range(3):
             self.commit("approveValidatorChange", build_approval(

@@ -86,7 +86,8 @@ from .verification import (
 )
 
 SYNTHESIS_METHOD = "dgi.workflow.synthesize@" + METHOD_REFERENCE
-NOT_RUN = ("insufficient_participants", "pending", STOPPED)
+UNREADABLE = "unavailable"  # a contribution could not be read from any gateway (ADR 0013 §3.2 item 10)
+NOT_RUN = ("insufficient_participants", "pending", STOPPED, UNREADABLE)
 
 
 @dataclass
@@ -105,7 +106,8 @@ class WorkflowResult:
 
     @property
     def ran(self) -> bool:
-        """False when the workflow gave no result: too few participants, or stopped by the validators."""
+        """False when the workflow gave no result: too few participants, stopped by the validators, or a contribution
+        that nobody could give."""
         return self.status not in NOT_RUN
 
     @property
@@ -592,16 +594,30 @@ class Workflow:
     def _reveal(self, task: Task, wid: str) -> None:
         """Once no role of the workflow is open: publish each contributed answer, then reveal the
         checks (ADR 0007 §7.1 item 2, §11.5.2 item 1). An answer too large for a deadline-sensitive
-        operation is carried in the reveal instead, which has the same deadline."""
+        operation is carried in the reveal instead, which has the same deadline.
+
+        An answer no gateway gives holds nothing up: its author publishes it (ADR 0013 §3.2 item 10), or it is
+        recorded missed at the deadline, and the checks are revealed then."""
         wf = self.registry.workflow(wid)
-        carried = {}
+        carried: dict[str, str] = {}
+        unread: list[str] = []
         for role, answer in sorted(wf.checks["answer_roles"].items()):
-            text = self._contents(wid).get(answer["content_hash"]).decode("utf-8")
+            try:
+                text = self._contents(wid).get(answer["content_hash"]).decode("utf-8")
+            except GatewayRefused as e:
+                if not e.unavailable:
+                    raise
+                unread.append(role)
+                continue
             try:
                 self.registry.publish_answer(build_publish_answer(self.registry.network_id, workflow_id=wid,
                                                                   role=role, text=text))
             except RegistryError:
                 carried[role] = text
+        while wf.stopped is None and any(r not in wf.checks["answers"] and r not in wf.checks["missed"] for r in unread):
+            self.registry.wait_past(self.registry.height, self.selection.beacon_seed or self.registry.network_id)
+            wf = self.registry.workflow(wid)
+        carried = {r: text for r, text in carried.items() if r not in wf.checks["missed"] and r not in wf.checks["answers"]}
         self.registry.reveal_checks(build_reveal(self.registry.network_id, workflow_id=wid, checks=checks_of(task),
                                                  salt=self._salt(wid), answers=carried))
         self._attest(task, wid)
@@ -658,6 +674,31 @@ class Workflow:
                               hypothesis_answer=None, derivation_answer=None, model_calls=calls,
                               assignment_outcome="insufficient", withdrawals=len(wf.withdrawals))
 
+    @staticmethod
+    def _unread(contents: Any, arts: dict[str, tuple[SignedArtifact, str]]) -> GatewayRefused | None:
+        """Read every contribution, once; why one can't be read from any gateway, or None."""
+        try:
+            for artifact, _ in arts.values():
+                contents.get(artifact.content_hash)
+        except GatewayRefused as e:
+            if not e.unavailable:
+                raise
+            return e
+        return None
+
+    def _unreadable(self, task: Task, wid: str, arts: dict[str, Any], why: GatewayRefused) -> WorkflowResult:
+        """Every role did its part, and no gateway gives what one of them wrote: there is no synthesis to submit."""
+        wf = self.registry.workflow(wid)
+        record = {"task_id": task.task_id, "status": UNREADABLE, "accepted_answer": None, "accepted_from": None,
+                  "review": {"verdict": "none", "concerns": []},
+                  "limitations": [(f"a contribution could not be read from any gateway ({why.reason}): the workflow has no "
+                                  "synthesis, and its task can be registered again (ADR 0013 §4)")]}
+        return WorkflowResult(workflow_id=wid, task_id=task.task_id, record=record,
+                              checkpoint_ids=[cp for _, cp in arts.values()], hypothesis_answer=None, derivation_answer=None,
+                              model_calls=len(arts), artifacts={role: art for role, (art, _) in arts.items()},
+                              roles={a["role"]: a["node_id"] for a in wf.current}, assignment_outcome=wf.outcome,
+                              withdrawals=len(wf.withdrawals))
+
     def run(self, task: Task) -> WorkflowResult:
         wid = self._workflow_id(task)
         try:
@@ -693,6 +734,9 @@ class Workflow:
         arts = {"hypothesis": hyp, "derivation": der, "review": rev}
         contents = self._contents(wid)
         inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in arts.items()}
+        why = self._unread(contents, arts)
+        if why is not None:
+            return self._unreadable(task, wid, arts, why)
         record = compute_synthesis(self.registry, contents, task, wid, inputs,
                                    allow_code_execution=self.allow_code_execution)
         calls = 3
@@ -709,6 +753,9 @@ class Workflow:
                 calls += 1
                 arts[selection.CORROBORATION] = third
                 inputs[selection.CORROBORATION] = {"checkpoint_id": third[1], "content_hash": third[0].content_hash}
+                why = self._unread(contents, arts)
+                if why is not None:
+                    return self._unreadable(task, wid, arts, why)
             record = compute_synthesis(self.registry, contents, task, wid, inputs,
                                        allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,

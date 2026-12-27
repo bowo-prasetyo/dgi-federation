@@ -20,7 +20,7 @@ from .artifacts import ArtifactStore, SignedArtifact, sign_artifact, verify_arti
 from .canonical import canonical_bytes, hash_value, parse_json
 from .gateway import Gateway, GatewayRefused, NodeAccess
 from .gateway.authority import contribution
-from .gateways import copies_needed
+from .gateways import copies_needed, gateway_of
 from .keys import KeyPair
 from .local_registry import LocalRegistry
 from .provenance import NodeSpec
@@ -99,6 +99,8 @@ class FederationNode:
         self.clock = clock
         self.network_id = registry.network_id
         self._seq = 0
+        # Grant -> the content written under it, for who runs the node and may have to publish it (ADR 0013 §3.2 item 10).
+        self.keep: dict[str, bytes] | None = None
         if bus is not None:  # else its messages reach it through gateways (dgi.gateway.mail)
             bus.attach(spec.node_id, self.handle)
 
@@ -168,6 +170,8 @@ class FederationNode:
             workflow_id=workflow_id, artifact_type=artifact_type, content=canonical_bytes(content),
             created_at=self.clock(), store=store,
         )
+        if self.keep is not None and grant_id is not None:
+            self.keep[grant_id] = canonical_bytes(content)
         signer_seq = self._next_sequence()
         authorization: dict[str, Any] = {
             "authorization_epoch": self.registry.authorization_epoch,
@@ -198,9 +202,29 @@ class FederationNode:
             if store is self.store:
                 raise GatewayRefused("refused", "the grant's policy asks for copies at gateways, and the node has none")
             checkpoint["storage"] = store.storage(artifact.content_hash)
+        self._sign(checkpoint)
+        return Produced(artifact, checkpoint, content)
+
+    def _sign(self, checkpoint: dict[str, Any]) -> None:
         signature = self.key.sign(self.network_id, "recordCheckpoint", checkpoint_signing_body(checkpoint))
         checkpoint["signatures"] = [{"signer": self.node_id, "signature": signature}]
-        return Produced(artifact, checkpoint, content)
+
+    def store_again(self, checkpoint: dict[str, Any], content: bytes) -> dict[str, Any] | None:
+        """The same contribution with receipts the ledger takes, if it refuses those of ``checkpoint`` because a
+        gateway was stopped since it signed; else None. Raises :class:`GatewayRefused` if too few others store it."""
+        wid, grant_id = checkpoint["workflow"]["workflow_id"], checkpoint["authorization"]["capability_grant_id"]
+        receipts = checkpoint.get("storage", {}).get("receipts", {})
+        good = {g: s for g, s in receipts.items()
+                if (gateway_of(self.registry.state, g) or {"stopped_at": 0})["stopped_at"] is None}
+        access = self._access(wid, grant_id)
+        if len(good) == len(receipts) or access is None:
+            return None
+        digest = access.put(content, good)  # type: ignore[call-arg]
+        unsigned = {k: v for k, v in checkpoint.items() if k != "signatures"}
+        again = {**unsigned, "storage": access.storage(digest),
+                 "artifact": {**checkpoint["artifact"], "content_location": access.location(digest)}}
+        self._sign(again)
+        return again
 
     # -- role actions ------------------------------------------------------------
     def solve(self, task: Task, workflow_id: str, sequence: int, artifact_type: str, *, role: str,

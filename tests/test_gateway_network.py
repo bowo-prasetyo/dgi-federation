@@ -666,7 +666,7 @@ def test_a_notice_against_a_grant_does_not_keep_its_recorded_work_from_the_reque
 # -- check 10: notices ---------------------------------------------------------------------------------------
 
 def _services(w: Net) -> list[Service]:
-    from dgi.gateway.client import send_notice
+    from dgi.gateway.client import ask_for_copy, send_notice
 
     sent = w.sent = []
 
@@ -678,7 +678,7 @@ def _services(w: Net) -> list[Service]:
 
     for g in w.gateways:
         g.source.look = lambda: True
-    return [Service(s, w.gateways[i].source, send(i)) for i, s in enumerate(w.servers)]
+    return [Service(s, w.gateways[i].source, send(i), ask_for_copy) for i, s in enumerate(w.servers)]
 
 
 def test_a_notice_given_to_one_gateway_is_enforced_by_all_while_the_chain_is_stopped(make):

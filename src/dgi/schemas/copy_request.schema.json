@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/copy_request.schema.json",
+  "title": "DGI request between gateways about a copy of an artifact (ADR 0013 §3.2 item 9)",
+  "description": "Signed with the log key of the gateway that asks, whose own storage receipt for the artifact is on the ledger. prove: show that you still hold it. copy: give it to me. Never on the ledger.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["body", "signature"],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["network_id", "gateway_id", "asked_by", "action", "workflow_id", "grant_id", "content_hash", "nonce", "valid_until"],
+      "properties": {
+        "network_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "gateway_id": {"$ref": "#/$defs/identifier"},
+        "asked_by": {"$ref": "#/$defs/identifier"},
+        "action": {"enum": ["prove", "copy"]},
+        "workflow_id": {"$ref": "#/$defs/identifier"},
+        "grant_id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "nonce": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "valid_until": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "signature": {"type": "string", "maxLength": 128}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}
+  }
+}

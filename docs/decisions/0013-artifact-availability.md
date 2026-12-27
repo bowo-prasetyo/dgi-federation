@@ -1,6 +1,6 @@
 # ADR 0013: Keeping artifacts available, and not blaming those who did their part
 
-- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted (2026-12-27).
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Step 1 (§3.1) is built, and its build record (§10) is accepted (2026-12-27). Step 2 (§3.2) is built, and its build record (§11) is accepted (2026-12-27).
 - **Depends on:** [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways on the ledger and on the network), which left copies of artifacts to Phase 4 (its §3.2 item 13 and §7 item 4); [ADR 0012](0012-incident-containment-and-discovery.md) §3.3 (nodes as processes of their own)
 - **Date:** 2026-12-27
 - **Spec sections:** §12 (artifact availability), §8.11 (usage limits), and Phase 4 of the roadmap
@@ -210,7 +210,71 @@ Beyond step 1's checks:
 
 ### 10.4 Limits that remain until step 2
 
+Step 2 deals with all four (§11), and §11.4 says what is left of them.
+
 - **An author writes to its gateways one after the other**, and a silent one still costs 46 seconds (§2 item 4).
 - **A lost copy is not replaced.** After one loss, an artifact rests on what is left.
 - **The requester's run still stops with an error if every copy is lost after the last role**, and then a missed reveal can be recorded against its operator.
 - **A gateway stopped between its receipt and the block that records the contribution** makes that contribution refused. The node isn't asked again, so its role passes at its deadline, and that counts. Stopping a gateway is rare, and the moment is short. Step 2 lets the author write again.
+
+## 11. Build record (step 2: at the gateways and their callers)
+
+- **Status:** **Accepted** (2026-12-27), by the owner. Proposed on 2026-12-27.
+
+### 11.1 What was built
+
+| §3.2 item | Where |
+|---|---|
+| 6. Writing to several gateways at once | `gateway/client.py` `_put_copies`: as many as the ledger asks for, each of a different operator. One more is asked when one fails, or hasn't answered after 2 seconds |
+| 7. Silent gateways | `gateway/client.py` `_over`: 5 seconds for the standing, then the others, and only then the silent one again |
+| 8. Readers start with the signers | `gateway/client.py` `_held_by` |
+| 9. Checks and repairs | new `gateway/copies.py`, and `/v1/copy` in `gateway/server.py`. Each copy is looked at every half anchor interval. After a failure it is looked at again after 2 blocks, then 4, 8 and so on, up to that |
+| 10. An author publishes | `gateway/mail.py` `_publish`. `workflow.py`: a run whose artifacts can't be read ends as `unavailable` |
+| 11. Deletion | `retention` in the policy (`gateways.py`), and `delete_ended` in `gateway/core.py`. Each deletion is logged |
+| 12. The reports | new `gateway/availability.py` and `dgi availability`. `broken_promises` in reconciliation |
+| §10.4, the last limit | `node.py` `store_again`: when a gateway that signed was stopped before the block, the author gets another's receipt and signs its contribution again. If it can't, it says `unavailable` |
+
+**One fault was found by the test with real processes and fixed.** The thread that looks after the copies held the gateway's view of the ledger while it waited for the gateway's lock, and a request took the two in the other order. Both then waited for ever, and all three gateways stopped answering during the first workflow. No in-process test had shown it. There is now one that fails if the two are ever taken in that order.
+
+### 11.2 Choices made while building
+
+1. **A proof names the gateway that gives it.** Otherwise a gateway that lost its copy could ask a holder for a proof and pass it on as its own.
+2. **What another gateway found counts for more than what a gateway says of itself.** Its own signed check counts while no other has looked, and what it admits to have lost always does. Only gateways that signed for the same artifact are heard. One that is stopped never counts as holding a copy.
+3. **`retention` can't be longer than the ledger keeps an ended workflow** (`workflow_retention` in the genesis). So a workflow the ledger no longer has is always past its retention.
+4. **The policy in force now decides about deletion**, also for older artifacts. So the validators can keep things longer while they look into an incident.
+5. **A gateway deletes nothing, gives no copy and asks for none while it can't tell where the chain is.**
+6. **Early deletion is a broken promise too**, by the gateway's own log.
+7. **The author publishes from the middle of the window on**, as decided. Nodes that share the requester's process don't, since they stop when it does.
+
+### 11.3 The checks of §6
+
+The tests are in `tests/test_copies.py` unless another file is named.
+
+| Check | Tests |
+|---|---|
+| 7. The cases of §2 | `test_a_loss_leaves_the_workflow_complete…`, all six, with nodes and requester that reach each other only through the gateways |
+| 8. Every copy lost | `test_with_every_copy_lost_after_the_last_role…` for each role, `test_the_answers_that_can_be_read…`, `test_a_third_solvers_lost_answer…`, `test_an_author_that_is_still_there_saves…` |
+| 9. A silent gateway | `test_a_gateway_that_says_nothing_costs…`, for a model call, a read and a write, with the silent one asked first |
+| 10. Who gets a copy | `test_only_a_gateway_that_signed…`, `test_nobody_gets_a_copy…`, `test_a_stopped_gateway_gets_no_copy…`, `test_a_gateway_that_no_longer_has_the_content…`, `test_a_lost_or_damaged_copy…` |
+| 11. An empty store | `test_a_gateway_restarted_with_an_empty_store…` |
+| 12. Deletion | `test_an_artifact_goes_its_retention_after…`, `test_nothing_is_deleted_without_a_retention…`, `test_what_the_ledger_has_let_go_of…`, `test_an_artifact_two_workflows_share…` |
+| 13. The report | `test_the_report_agrees_with…`, `test_what_another_found_comes_before…`, `test_a_promise_is_broken…` |
+| 14. The author publishes | `test_an_answer_its_requester_does_not_publish…`, `test_an_author_publishes_nothing_that_is_there…` |
+| 15. The mock evaluation | see the results |
+| 16. CometBFT | `tests/test_cometbft_copies.py` |
+
+**Results:**
+- The full suite passes: 1,913 tests, 1 skipped.
+- On CometBFT, 108 tests pass, the new one among them. In it, three gateways and all nodes are processes of their own. One gateway is killed before a review, and another loses its disk before the next. Both workflows complete with nobody blamed. A third workflow is then left open, and its lost copies come back from another gateway, while what the finished ones left is deleted.
+- 98 faults were put into the new rules one at a time. 78 were caught at once, and the other 20 after tests were added or made stricter.
+- The two mock experiments give the same results as on the code before this step.
+
+### 11.4 Limits that remain
+
+- **A gateway that gives its standing and then keeps silent on the use** still costs three tries of 15 seconds. Asking another instead could count the use twice.
+- **A spare write can leave a copy at one more gateway**, whose operator can then read it, without its receipt on the ledger. No other gateway checks that copy. It is deleted like the rest.
+- **A node that restarts no longer has the content it wrote.** It can't publish its answer or store it again. The copies at the gateways are then all there is.
+- **An answer too large for the ledger's `publishAnswer`** can't be published by its author either.
+- **A workflow whose every copy was lost doesn't end on the ledger by itself.** The validators can stop it. If someone records the missing synthesis, that counts in the requester's operator's `missed_syntheses`, which bars it from nothing. A third solver's unproved claim counts against its operator, as before.
+- **Deleting removes the file, and doesn't overwrite the disk.**
+- **When requester and nodes share one process**, a contribution isn't stored again after a gateway was stopped. That setup is for experiments.

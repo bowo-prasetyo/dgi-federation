@@ -8,6 +8,7 @@ import dataclasses
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from .config import ProvenanceChanged, build_federation, load_config
 from .local_registry import LocalRegistry
@@ -385,13 +386,12 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
-def _cmd_incidents(args: argparse.Namespace) -> int:
-    """What was done for each incident, from the blocks and the gateways' logs (ADR 0012 §3.2 item 10)."""
+def _report(args: argparse.Namespace, make: Any) -> int:
+    """Print what ``make(genesis, blocks, policy, logs)`` returns, for a ledger and its gateways' logs."""
     from .config import GATEWAY_ID, gateway_log
     from .consensus import Genesis
     from .gateway import GatewayPolicy
     from .gateway.log import parse_lines
-    from .incident_report import incidents
     from .orderer import BlockStore
 
     if bool(args.state_dir) == bool(args.genesis) or bool(args.genesis) != bool(args.blocks) \
@@ -415,7 +415,7 @@ def _cmd_incidents(args: argparse.Namespace) -> int:
         logs = {gid: parse_lines(path.read_bytes(), path.name)[0] for gid, path in paths.items()}
         document = next((lines[0]["event"]["body"]["policy"] for lines in logs.values() if lines), None)
         policy = None if document is None else GatewayPolicy.from_dict(document)
-        report = incidents(genesis, BlockStore(blocks, genesis.chain_id, "application").records(), policy, logs)
+        report = make(genesis, BlockStore(blocks, genesis.chain_id, "application").records(), policy, logs)
     except ModuleNotFoundError as e:
         print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
         return 1
@@ -424,6 +424,25 @@ def _cmd_incidents(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
+
+
+def _cmd_incidents(args: argparse.Namespace) -> int:
+    """What was done for each incident, from the blocks and the gateways' logs (ADR 0012 §3.2 item 10)."""
+    from .incident_report import incidents
+
+    return _report(args, incidents)
+
+
+def _cmd_availability(args: argparse.Namespace) -> int:
+    """How many copies the logs show of each artifact of an open workflow (ADR 0013 §3.2 item 12)."""
+    from .gateway.availability import availability
+
+    def make(genesis: Any, blocks: Any, policy: Any, logs: Any) -> dict[str, Any]:
+        if policy is not None:
+            raise ValueError("copies are asked for by a policy on the ledger, and these gateways had a document")
+        return availability(genesis, blocks, logs)
+
+    return _report(args, make)
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
@@ -864,14 +883,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--network-id", required=True)
     p.set_defaults(func=_cmd_reconcile)
 
-    p = sub.add_parser("incidents", help="what was done for each incident, from the blocks and the gateways' logs "
-                                         "(ADR 0012)")
-    p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
-    p.add_argument("--network-id", help="with --state-dir")
-    p.add_argument("--genesis", help="or a CometBFT network's genesis.json")
-    p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
-    p.add_argument("--log", action="append", metavar="GATEWAY=FILE", help="with --genesis: a gateway's log; repeat it")
-    p.set_defaults(func=_cmd_incidents)
+    for name, about, func in (
+            ("incidents", "what was done for each incident, from the blocks and the gateways' logs (ADR 0012)", _cmd_incidents),
+            ("availability", ("how many copies there are of each artifact of an open workflow, from the blocks and the "
+                              "gateways' logs (ADR 0013)"), _cmd_availability)):
+        p = sub.add_parser(name, help=about)
+        p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
+        p.add_argument("--network-id", help="with --state-dir")
+        p.add_argument("--genesis", help="or a CometBFT network's genesis.json")
+        p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
+        p.add_argument("--log", action="append", metavar="GATEWAY=FILE",
+                       help="with --genesis: a gateway's log; repeat it")
+        p.set_defaults(func=func)
 
     p = sub.add_parser("gateway", help="an authorization gateway of the ledger, as a process of its own (ADR 0011)")
     p = p.add_subparsers(dest="gateway_command", required=True).add_parser(
