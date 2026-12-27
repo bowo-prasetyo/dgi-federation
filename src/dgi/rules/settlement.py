@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import acceptance, records, selection
+from ..affiliations import owner_of, owners
 from ..beacon import DRAW, POINTS
 from ..canonical import hash_value, parse_json
 from ..operations import _result, check_result_dict
@@ -310,13 +311,17 @@ class SettlementRules:
     def _settle_attested(self, wf: WorkflowState, height: int) -> None:
         """§7.4 item 2, §11.6 item 8: the outcomes that at least ``attestations_needed`` operators
         attested, and that outnumber, in operators, every other set of outcomes. A differing
-        attestation is kept."""
+        attestation is kept. Operators of one group count as one, and those now of a solver's group not at all
+        (ADR 0014 §3.1 item 3)."""
         cr = wf.checks
         if cr["outcomes_settled_at"] is not None:
             return
         support: dict[str, set[str]] = {}
+        solving = owners(self.state, self.solving_operators(wf))  # type: ignore[attr-defined]
         for a in cr["attestations"]:
-            support.setdefault(hash_value(a["outcomes"]), set()).add(a["operator_id"])
+            who = owner_of(self.state, a["operator_id"])
+            if who not in solving:
+                support.setdefault(hash_value(a["outcomes"]), set()).add(who)
         ranked = sorted(support.items(), key=lambda kv: (-len(kv[1]), kv[0]))
         if not ranked or len(ranked[0][1]) < self.attestations_needed(wf) \
                 or (len(ranked) > 1 and len(ranked[1][1]) >= len(ranked[0][1])):

@@ -42,10 +42,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from . import diversity
+from .affiliations import owner
 
 SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
-INDEPENDENCE_EVIDENCE = "declared"
 ROLES = ("hypothesis", "derivation", "review")
 # Drawn only when a workflow's acceptance policy needs a third independent solver for an agreed
 # answer (ADR 0005), after the other three roles have contributed. Not part of the draw of ROLES.
@@ -248,6 +248,31 @@ def rank_key(seed: str, workflow_id: str, role: str, key: str) -> str:
 # Pool entries
 # ---------------------------------------------------------------------------
 
+def _ticket(entry: dict[str, Any]) -> str:
+    """What the entry is drawn as: its operator, or its operator's group when the pool was frozen."""
+    return owner(entry["operator_id"], entry.get("group"))
+
+
+def _owner(entry: dict[str, Any]) -> str:
+    """What the entry counts as now (:func:`dgi.affiliations.pool_now`), wherever a rule asks for different
+    operators (ADR 0014 §3.1 items 3 and 4)."""
+    return entry.get("owner", _ticket(entry))
+
+
+def _all_of(pool: list[dict[str, Any]], operators: Iterable[str]) -> set[str]:
+    """These operators, and every other of the pool with an owner of theirs."""
+    ops = set(operators)
+    theirs = {_owner(e) for e in pool if e["operator_id"] in ops}
+    return ops | {e["operator_id"] for e in pool if _owner(e) in theirs}
+
+
+def _regrouped(pool: list[dict[str, Any]], result: dict[str, Any]) -> None:
+    """Name in the result who counts as something else than when the pool was frozen, if anyone does, so that the
+    draw can be computed again from its record and the pool."""
+    if changed := {e["operator_id"]: e["owner"] for e in pool if "owner" in e}:
+        result["regrouped"] = changed
+
+
 def _as_record(entry: dict[str, Any]) -> SimpleNamespace:
     """The attributes :func:`dgi.diversity.pair_relationships` reads."""
     return SimpleNamespace(node_id=entry["node_id"], operator_id=entry["operator_id"], model=entry["model"],
@@ -257,7 +282,9 @@ def _as_record(entry: dict[str, Any]) -> SimpleNamespace:
 
 def independent(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """``diversity.independence`` stays the single definition (ADR 0001 §4.4)."""
-    return diversity.independence(diversity.pair_relationships(_as_record(a), _as_record(b)))
+    return diversity.independence(diversity.pair_relationships(
+        _as_record(a), _as_record(b), same_group=_owner(a) == _owner(b),
+        undeclared=[e["operator_id"] for e in (a, b) if e.get("undeclared")]))
 
 
 def reviewer_eligible(entry: dict[str, Any], requirements: dict[str, Any]) -> bool:
@@ -316,12 +343,12 @@ def contributor_eligible(entry: dict[str, Any], requirements: dict[str, Any]) ->
 
 
 def contributor_pool_met(pool: list[dict[str, Any]], requirements: dict[str, Any]) -> bool:
-    """Do enough distinct operators have a node eligible to solve this kind of task?
+    """Do enough distinct operators (or groups of them) have a node eligible to solve this kind of task?
 
     A draw over fewer is a fixed assignment that anyone can predict (ADR 0001 §14.2, item 3).
     """
     kind = requirements["task_kind"]
-    operators = {e["operator_id"] for e in pool
+    operators = {_owner(e) for e in pool
                  if kind in e["capabilities"] and contributor_eligible(e, requirements)}
     return len(operators) >= requirements["contributor_eligibility"]["min_operators"]
 
@@ -382,7 +409,7 @@ def paired_eligible(pool: list[dict[str, Any]], requirements: dict[str, Any]) ->
     readmitted: list[str] = []
 
     def operators() -> int:
-        return len({e["operator_id"] for e in capable if e["node_id"] in eligible})
+        return len({_owner(e) for e in capable if e["node_id"] in eligible})
 
     if operators() < rules["min_operators"] and requirements["independence"] == "default":
         waiting = sorted((e for e in capable if e["node_id"] not in eligible),
@@ -390,7 +417,7 @@ def paired_eligible(pool: list[dict[str, Any]], requirements: dict[str, Any]) ->
         for e in waiting:
             if operators() >= rules["min_operators"]:
                 break
-            if e["operator_id"] in {x["operator_id"] for x in capable if x["node_id"] in eligible}:
+            if _owner(e) in {_owner(x) for x in capable if x["node_id"] in eligible}:
                 continue  # its operator already counts: re-admitting it would not widen the draw
             eligible.add(e["node_id"])
             readmitted.append(e["node_id"])
@@ -490,11 +517,11 @@ def violations(assignment: dict[str, dict[str, Any]], constraints: Iterable[str]
             ids = [e["node_id"] for e in (h, d, r) if e is not None]
             bad = len(ids) != len(set(ids))
         elif c == C_DER_OPERATOR:
-            bad = h is not None and d is not None and h["operator_id"] == d["operator_id"]
+            bad = h is not None and d is not None and _owner(h) == _owner(d)
         elif c == C_REV_OPERATOR:
-            bad = h is not None and r is not None and h["operator_id"] == r["operator_id"]
+            bad = h is not None and r is not None and _owner(h) == _owner(r)
         elif c == C_ALL_OPERATORS:
-            ops = [e["operator_id"] for e in (h, d, r) if e is not None]
+            ops = [_owner(e) for e in (h, d, r) if e is not None]
             bad = len(ops) != len(set(ops))
         elif c == C_DER_INDEPENDENT:
             bad = h is not None and d is not None and not independent(h, d)["established"]
@@ -551,14 +578,14 @@ def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any],
     out -= on_trial
     if out:
         def operators() -> set[str]:
-            return {e["operator_id"] for e in pool if e["node_id"] not in out}
+            return {_owner(e) for e in pool if e["node_id"] not in out}
 
         waiting = sorted((e for e in pool if e["node_id"] in out),
                          key=lambda e: (Fraction(*liveness_rate(e)), e["node_id"]))
         for e in waiting:
             if len(operators()) >= MIN_LIVE_OPERATORS:
                 break
-            if e["operator_id"] in operators():
+            if _owner(e) in operators():
                 continue
             out.discard(e["node_id"])
             readmitted.append(e["node_id"])
@@ -566,19 +593,19 @@ def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any],
 
 
 def rankings(pool: list[dict[str, Any]], seed: str, workflow_id: str) -> dict[str, list[str]]:
-    """Per role: operators in rank order (lowest hash first). Also the replacement order."""
-    operators = sorted({e["operator_id"] for e in pool})
+    """Per role: operators, or groups of them, in rank order (lowest hash first), each with one ticket however many
+    operators it holds. Also the replacement order."""
+    operators = sorted({_ticket(e) for e in pool})
     return {role: sorted(operators, key=lambda o: rank_key(seed, workflow_id, role, o)) for role in ROLES}
 
 
 def _candidates(pool: list[dict[str, Any]], seed: str, workflow_id: str, role: str,
                 ranking: list[str], excluded: set[str]) -> list[dict[str, Any]]:
-    """Nodes for a role, ordered by operator rank, then by node rank within the operator."""
+    """Nodes for a role, ordered by the rank of their operator or group, then by node rank within it."""
     out = []
-    for op in ranking:
-        if op in excluded:
-            continue
-        nodes = [e for e in pool if e["operator_id"] == op and role not in e.get("barred", ())]
+    for ticket in ranking:
+        nodes = [e for e in pool if _ticket(e) == ticket and e["operator_id"] not in excluded
+                 and role not in e.get("barred", ())]
         out += sorted(nodes, key=lambda e: rank_key(seed, workflow_id, role, e["node_id"]))
     return out
 
@@ -664,6 +691,7 @@ def draw(pool: list[dict[str, Any]], seed: str, workflow_id: str, requirements: 
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "rankings": ranks, "weakened": [], "unmet": []}
+    _regrouped(pool, result)
     pool = _skip(pool, excluded_nodes, barred or {}, ROLES, result)
     # The liveness gate first, so that F's minimum pool and re-admission count only nodes
     # that can be drawn (ADR 0004).
@@ -741,7 +769,7 @@ def _pool_rules(pool: list[dict[str, Any]], constraints: list[str],
         return constraints, []
     if requirements["mode"] in PAIRED_MODES:
         kind = requirements["task_kind"]
-        ops = {e["operator_id"] for e in pool if kind in e["capabilities"] and e["solver_eligible"]}
+        ops = {_owner(e) for e in pool if kind in e["capabilities"] and e["solver_eligible"]}
         met = len(ops) >= requirements["paired_contributor_eligibility"]["min_operators"]
     else:
         met = contributor_pool_met(_can_solve(pool), requirements)
@@ -772,12 +800,14 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
 
     The next operator in the role's ranking that satisfies the constraints given
     the other roles. The operator of a node whose role moved on (a withdrawal, no answer or a
-    missed deadline, ADR 0004) is excluded from the whole workflow.
+    missed deadline, ADR 0004) is excluded from the whole workflow, with the rest of its group.
     """
     constraints = constraints_for(requirements)
     ranks = rankings(pool, seed, workflow_id)
     result: dict[str, Any] = {"constraints_applied": constraints, "preferences": preferences_for(requirements),
                               "weakened": [], "unmet": []}
+    _regrouped(pool, result)
+    excluded_operators = _all_of(pool, excluded_operators)
     # The current holders keep their roles even if the gate would leave them out now.
     by_id = {e["node_id"]: e for e in _annotate(pool, requirements)[0]}
     fixed = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] != role}
@@ -788,6 +818,12 @@ def replacement(pool: list[dict[str, Any]], seed: str, workflow_id: str, require
         return {**result, "outcome": "insufficient", "assignments": [],
                 "unmet": [f"{role}: fixed assignment has no replacement"], "notes": []}
     searched, pool_broken = _pool_rules(pool, constraints, requirements)
+    # What a group formed since the draw has broken between the other roles, no choice for this one repairs. The
+    # draw is weaker for it, and every other constraint still holds.
+    before = {r: {k: v for k, v in e.items() if k != "owner"} for r, e in fixed.items()}
+    lost = set(violations(fixed, searched, requirements)) - set(violations(before, searched, requirements))
+    pool_broken += [c for c in searched if c in lost]
+    searched = [c for c in searched if c not in lost]
     chosen = _preferred_search(pool, seed, workflow_id, ranks, searched, requirements, fixed, excluded_operators)
     broken: list[str] = []
     if chosen is None:
@@ -807,7 +843,7 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
     """The third independent solver for an agreed answer (ADR 0005). Pure and deterministic.
 
     The draw's own ranking for the role ``corroboration``, over operators that hold no role in
-    the workflow and are not excluded, and over nodes that can solve this kind of task and are
+    the workflow and are not excluded, nor share a group with one that does or is, and over nodes that can solve this kind of task and are
     established as independent of both the hypothesis and the derivation contributors. The
     liveness gate applies, and under F a node F keeps out of solving is taken only if no other is
     left. The same function gives the replacement when the third solver's role moves on (ADR 0004).
@@ -815,13 +851,14 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
     result: dict[str, Any] = {"constraints_applied": [C_CAPABILITY, "operator_holds_no_role",
                                                       "independent_of_hypothesis_and_derivation"],
                               "weakened": [], "unmet": []}
+    _regrouped(pool, result)
     by_id = {e["node_id"]: e for e in pool}
+    taken = _all_of(pool, {a["operator_id"] for a in current} | set(excluded_operators))
     holders = {a["role"]: by_id[a["node_id"]] for a in current if a["role"] in ROLES}
     pool = _skip(pool, excluded_nodes, barred or {}, (CORROBORATION,), result)
     pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
-    taken = {a["operator_id"] for a in current} | set(excluded_operators)
     kind = requirements["task_kind"]
-    rank = sorted({e["operator_id"] for e in by_id.values()},
+    rank = sorted({_ticket(e) for e in by_id.values()},
                   key=lambda o: rank_key(seed, workflow_id, CORROBORATION, o))
     options = [e for e in _candidates(pool, seed, workflow_id, CORROBORATION, rank, taken)
                if kind in e["capabilities"]

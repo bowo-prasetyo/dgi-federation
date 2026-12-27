@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from .affiliations import owner_of, owners
 from .canonical import hash_value
 from .keys import KeyPair, decode_public_key, verify
 from .rules import _IDENTIFIER
@@ -135,12 +136,14 @@ def policy_at(state: RegistryState, height: int) -> dict[str, Any] | None:
 
 def copies_needed(state: RegistryState, grant: dict[str, Any]) -> int:
     """From how many gateways, each of another operator, a contribution under ``grant`` carries receipts: as many as
-    its policy asks for, or as its operators whose gateways haven't all been stopped, and never none. 0: its
-    policy asks for no copies, or it has none (ADR 0013 §3.1 item 3)."""
+    its policy asks for, or as its operators whose gateways haven't all been stopped, and never none. Operators of
+    one group are one (ADR 0014 §3.1 item 3). 0: its policy asks for no copies, or it has none (ADR 0013 §3.1
+    item 3)."""
     policy = policy_at(state, grant["constraints"]["valid_from"])
     if policy is None or COPIES not in policy:
         return 0
-    left = {g["operator_id"] for g in policy["gateways"] if gateway_of(state, g["gateway_id"])["stopped_at"] is None}
+    left = {owner_of(state, g["operator_id"]) for g in policy["gateways"]
+            if gateway_of(state, g["gateway_id"])["stopped_at"] is None}
     return max(1, min(policy[COPIES], len(left)))
 
 
@@ -206,8 +209,9 @@ class GatewayRules:
         for name in WINDOWS:
             if not _int(body[name]):
                 raise _error(f"{name} must be a positive integer, at most {MAX_NUMBER}")
-        if COPIES in body and not _int(body[COPIES], 1, len(of_operator)):
-            raise _error("copies is from 1 to the number of operators among the gateways (ADR 0013 §3.1 item 1)")
+        if COPIES in body and not _int(body[COPIES], 1, len(owners(self.state, of_operator))):
+            raise _error("copies is from 1 to the number of operators among the gateways, those of one group counting "
+                         "as one (ADR 0013 §3.1 item 1, ADR 0014 §3.1 item 3)")
         # No longer than the ledger keeps the workflow: once it is gone from the state, the retention has passed.
         kept = self.params.workflow_retention  # type: ignore[attr-defined]
         if RETENTION in body and not _int(body[RETENTION], 1, kept):
@@ -249,11 +253,12 @@ class GatewayRules:
                     self._not_a_validator_key(key)  # type: ignore[attr-defined]
                 self._not_a_validator_key(g["operator_public_key"])  # type: ignore[attr-defined]
                 self.not_a_node_key(g["operator_public_key"])  # type: ignore[attr-defined]
-            operators = {g["operator_id"] for g in new}
-            for rec in state.nodes.values():
-                if rec.operator_id in operators and rec.status != "Exited":
-                    raise _error(f"operator {rec.operator_id} runs node {rec.node_id}: a gateway's operator runs no "
-                                 "nodes (ADR 0011 §3.1 item 7)")
+        # A gateway can read a hypothesis before the review: neither its operator nor its operator's group runs nodes.
+        theirs = owners(state, (g["operator_id"] for g in body["gateways"]))
+        for rec in state.nodes.values():
+            if rec.status != "Exited" and owner_of(state, rec.operator_id) in theirs:
+                raise _error(f"operator {rec.operator_id} runs node {rec.node_id}: a gateway's operator runs no "
+                             "nodes, nor does another of its group (ADR 0011 §3.1 item 7, ADR 0014 §3.1 item 3)")
         for gid in body["stop"]:
             if gateway_of(state, gid) is None:
                 raise _error(f"no gateway {gid} to stop")
@@ -389,14 +394,14 @@ class GatewayRules:
                 raise _error(f"gateway {gid} is not in the grant's policy")
             if gateway_of(state, gid)["stopped_at"] is not None:  # type: ignore[index]
                 raise _error(f"gateway {gid} has been stopped: its receipts are taken no more")
-            operators.add(listed[gid]["operator_id"])
+            operators.add(owner_of(state, listed[gid]["operator_id"]))
             body = storage_receipt(self.network_id, gateway_id=gid, workflow_id=cp["workflow"]["workflow_id"],
                                    grant_id=grant["grant_id"], content_hash=cp["artifact"]["content_hash"],
                                    size=storage["size"])  # type: ignore[index]
             if not verify(listed[gid]["public_key"], self.network_id, STORE_PURPOSE, body, signature):
                 raise _error(f"invalid storage receipt from gateway {gid}")
         if len(operators) != len(receipts):
-            raise _error("two storage receipts are from gateways of one operator")
+            raise _error("two storage receipts are from gateways of one operator, or of one group")
 
     # -- how long a policy stays (§3.1 item 2) ---------------------------------------------------------------
     def _policy_used(self, grants: list[dict[str, Any]]) -> None:

@@ -257,10 +257,8 @@ def test_only_the_requester_can_ask_and_once(nocheck):
 
 def test_a_draw_where_the_solvers_are_not_independent_is_refused(nocheck, monkeypatch):
     """What the registry can see, it checks at the draw (§7): the claim is then only about the contents."""
-    from dgi import diversity
-
     f = Flow(federation(nocheck[:1], right), nocheck[0])
-    monkeypatch.setattr(diversity, "independence", lambda pair: {"established": False, "reasons": ["x"]})
+    monkeypatch.setitem(f.wf.independence["solvers"], "established", False)  # as it was when the last role closed
     with pytest.raises(RegistryError, match="not established as independent"):
         f.reg.assign_corroboration(f.claim())
     monkeypatch.undo()
@@ -269,21 +267,29 @@ def test_a_draw_where_the_solvers_are_not_independent_is_refused(nocheck, monkey
         f.reg.assign_corroboration(f.claim())
 
 
-def test_a_true_claim_stays_true_when_a_solver_changes_its_lineage(nocheck, monkeypatch):
-    """A solver's operator cannot make the requester's claim false by updating its node after the draw."""
+@pytest.mark.parametrize("before", [True, False])
+def test_a_true_claim_stays_true_when_a_solver_changes_its_lineage(nocheck, monkeypatch, before):
+    """A solver's operator cannot make the requester's claim false by updating its node after the draw. Once the
+    third solver has answered, the update changes the status no more either (ADR 0014 §3.1 item 4)."""
     from dgi import diversity
 
     f = Flow(federation(nocheck[:1], right), nocheck[0])
     f.draw()
     third = f.third(right(0, nocheck[0]))
+
+    def update():
+        monkeypatch.setattr(diversity, "independence",
+                            lambda pair: {"established": False, "a": "a", "b": "b", "reasons": ["same model family"]})
+    if before:
+        update()
     f.reg.record_checkpoint(third.checkpoint)
-    monkeypatch.setattr(diversity, "independence",
-                        lambda pair: {"established": False, "a": "a", "b": "b", "reasons": ["same model family"]})
+    if not before:
+        update()
     payload = f.synthesis(third)
-    assert payload["record"]["status"] == "inconclusive"
+    assert payload["record"]["status"] == ("inconclusive" if before else "agreed")
     f.reg.submit_synthesis(payload)
     assert f.wf.claim["outcome"] == "proved" and f.tally == {"made": 1, "bad": 0}
-    assert f.wf.syntheses[0]["record"]["accepted_answer"] is None
+    assert (f.wf.syntheses[0]["record"]["accepted_answer"] is None) == before
 
 
 # -- 4: a forced draw charges no node ---------------------------------------------------------

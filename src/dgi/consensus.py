@@ -133,6 +133,9 @@ class ConsensusParams:
     # On a drand network, a block records at most this many beacon rounds; one past it is refused before
     # its signature is verified, and forcing takes at most this many (ADR 0009 §11.4 items 1 and 2):
     max_beacon_rounds_per_block: int = 64
+    # Two answers are established as independent only if both solvers' operators have said something about their
+    # owner, or the validators have found it (ADR 0014 §8 item 3):
+    declared_operators: bool = False
 
     @property
     def max_extension_bytes(self) -> int:
@@ -194,6 +197,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
         raise GenesisError("max_beacon_rounds_per_block must not be above G_max (ADR 0009 §11.4 item 1)")
     if type(params.local_mock_finality) is not bool:
         raise GenesisError("local_mock_finality must be true or false (ADR 0007 §36.3 item 8)")
+    if type(params.declared_operators) is not bool:
+        raise GenesisError("declared_operators must be true or false (ADR 0014 §8 item 3)")
     if type(params.checkpoints_without_grant) is not bool:
         raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:

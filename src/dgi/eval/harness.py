@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import acceptance, selection
+from ..affiliations import UNDECLARED
 from ..config import Federation
 from ..providers import ModelProvider, ProviderError
 from ..replay import uses_replay
@@ -314,7 +315,8 @@ def selection_summary(fed: Federation, rows: list[dict[str, Any]]) -> dict[str, 
         "independence": sel.independence,
         "insufficient_policy": sel.insufficient_policy,
         "randomness_source": selection.RANDOMNESS_SOURCE,
-        "independence_evidence": selection.INDEPENDENCE_EVIDENCE,
+        "independence_evidence": ", ".join(sorted({wf.assignment["independence_evidence"] for wf in workflows.values()
+                                                   if wf.assignment})) or UNDECLARED,
         "assignment_outcomes": dict(sorted(Counter(r.get("assignment_outcome") or "not recorded"
                                                    for r in rows).items())),
         "withdrawals": sum(r.get("withdrawals", 0) for r in rows),

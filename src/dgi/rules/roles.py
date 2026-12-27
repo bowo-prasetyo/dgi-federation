@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .. import acceptance, diversity, records, schemas, selection
+from .. import acceptance, records, schemas, selection
+from ..affiliations import evidence_level, independence_now, pool_now
 from ..beacon import DRAW
 from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
 from ..gateways import copies_needed
@@ -168,7 +169,7 @@ class RoleRules:
         if seed is None:
             raise RegistryError(f"seed for {workflow_id} is not available yet (needs a beacon at height >= "
                                 f"{wf.height + wf.body['seed_delay']})")
-        result = selection.draw(wf.pool, seed["value"], workflow_id, wf.requirements,
+        result = selection.draw(self._pool_now(wf), seed["value"], workflow_id, wf.requirements,
                                 self.stopped_nodes(wf.pool), self._on_trial(wf),
                                 self.barred_by_validators(wf.pool))
         body = {
@@ -180,7 +181,7 @@ class RoleRules:
             "seed": seed if self.beacon is not None else {
                 "source": selection.RANDOMNESS_SOURCE, "round": seed["round"], "height": seed["height"],
                 "value": seed["value"]},
-            "independence_evidence": selection.INDEPENDENCE_EVIDENCE,
+            "independence_evidence": evidence_level(self.state, [a["operator_id"] for a in result["assignments"]]),
             "mode": wf.requirements["mode"],
             "insufficient_policy": wf.requirements["insufficient_policy"],
             **result,
@@ -189,17 +190,20 @@ class RoleRules:
         grants, _ = self._issue(wf, body["assignments"], proof, suffix="")
         return {**body, "grants": grants}
 
+    def _pool_now(self, wf: WorkflowState) -> list[dict[str, Any]]:
+        return pool_now(self.state, self.params, wf.pool)
+
     def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
         """Complete a signed withdrawal request with its deterministic replacement and grant."""
         body = request["body"]
         wf = self.workflow(body["workflow_id"])
         excluded = wf.withdrawn_operators | {self._operator_of(wf, body)}
         if body["role"] == selection.CORROBORATION:
-            result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+            result = selection.corroborator(self._pool_now(wf), wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                             wf.current, excluded, self.stopped_nodes(wf.pool), self._on_trial(wf),
                                             self.barred_by_validators(wf.pool))
         else:
-            result = selection.replacement(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+            result = selection.replacement(self._pool_now(wf), wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                            wf.current, body["role"], excluded,
                                            self.stopped_nodes(wf.pool), self._on_trial(wf),
                                            self.barred_by_validators(wf.pool))
@@ -215,7 +219,7 @@ class RoleRules:
         wf = self.workflow(workflow_id)
         if wf.assignment is None:
             raise RegistryError(f"workflow {workflow_id} has no role assignment")
-        result = selection.corroborator(wf.pool, wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
+        result = selection.corroborator(self._pool_now(wf), wf.assignment["seed"]["value"], wf.workflow_id, wf.requirements,
                                         wf.current, wf.withdrawn_operators,
                                         self.stopped_nodes(wf.pool), self._on_trial(wf),
                                         self.barred_by_validators(wf.pool))
@@ -309,6 +313,8 @@ class RoleRules:
                 self.state.open_grants.pop(grant_id, None)
                 wf_state.contributed[first["role"]] = self._exec_height()
                 self._was_possible(wf_state, first["role"])
+                if set(selection.ROLES) <= set(wf_state.contributed):  # the last role closes, or the third solver's
+                    wf_state.independence = self._independence_now(wf_state)
                 if first["role"] == selection.CORROBORATION:
                     self._claim_due(wf_state)
             else:
@@ -455,6 +461,9 @@ class RoleRules:
             "review_records": json.loads(json.dumps(reviews.get(rec.node_id, {}))),
             "contribution_records": json.loads(json.dumps(contributions.get(rec.node_id, {}))),
         } for rec in sorted(self.state.nodes.values(), key=lambda r: r.node_id) if self.is_active(rec.node_id)]
+        for entry in pool:  # a group is drawn as one (ADR 0014 §3.1 item 3); pools without any are unchanged
+            if group := self.state.validator_affiliations.get(entry["operator_id"], {}).get("group"):
+                entry["group"] = group
         if requirements["mode"] in selection.PAIRED_MODES:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
@@ -618,6 +627,15 @@ class RoleRules:
         self.state.issuer_sequence += len(grants)
         self._policy_used(grants)  # type: ignore[attr-defined]  (ADR 0011 §3.1 item 2)
 
+    def _independence_now(self, wf: WorkflowState) -> dict[str, Any]:
+        done = [r for r in (*selection.ROLES, selection.CORROBORATION) if r in selection.ROLES or r in wf.contributed]
+        return independence_now(self.state, self.params, {r: self.node(wf.holder(r)["node_id"]) for r in done})
+
+    def independence_of(self, wf: WorkflowState) -> dict[str, Any]:
+        """How its contributors are related, for its status: as it was when its last role closed, or as it is
+        while one is open (ADR 0014 §3.1 item 4)."""
+        return wf.independence or self._independence_now(wf)
+
     def _operator_of(self, wf: WorkflowState, body: dict[str, Any]) -> str:
         holder = wf.holder(body.get("role", ""))
         if holder is None or holder["node_id"] != body.get("node_id"):
@@ -654,8 +672,7 @@ class RoleRules:
                                 "solver is drawn")
         # What the registry can see of 'agreed' it checks now, so that the claim is only about the contents,
         # and nothing another party does later makes it false (ADR 0005 §7).
-        pair = diversity.pair_relationships(*(self.node(wf.holder(r)["node_id"]) for r in ("hypothesis", "derivation")))
-        if wf.weakened or not diversity.independence(pair)["established"]:
+        if wf.weakened or not self.independence_of(wf)["solvers"]["established"]:
             raise RegistryError("the hypothesis and derivation are not established as independent, or the assignment "
                                 "was weakened: their answers cannot be 'agreed', so no third solver is drawn")
         # The requester claims that the answers agree, without showing them to the node drawn; its first

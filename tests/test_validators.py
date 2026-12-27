@@ -11,6 +11,7 @@ from dataclasses import replace
 
 import pytest
 
+from dgi.canonical import hash_value
 from dgi.consensus import (
     ConsensusParams,
     Genesis,
@@ -228,7 +229,8 @@ def test_an_admission_approved_by_more_than_two_thirds_takes_effect_two_heights_
 
 def test_an_affiliation_proposed_and_approved_by_more_than_two_thirds_puts_an_operator_in_a_group():
     c = Chain()
-    body = {"operator_id": "op-0", "operator_key": c.okeys[0], "subject": "op-1", "group": "g", "version": 1}
+    body = {"operator_id": "op-0", "operator_key": c.okeys[0], "subject": "op-1", "group": "g", "version": 1,
+            "evidence_hash": hash_value("report")}
     c.refused("proposeAffiliation", build_affiliation_proposal(NET, **{**body, "subject": "op-9"}, valid_until=c.until()),
               "not registered")
     payload = build_affiliation_proposal(NET, **body, valid_until=c.until())
@@ -270,10 +272,11 @@ def test_an_admission_putting_a_declared_group_above_the_cap_is_refused():
     c.ok(("declareAffiliation", build_affiliation(NET, operator_id="op-0", operator_key=c.okeys[0], group="g",
                                                   version=1)),
          ("declareAffiliation", build_affiliation(NET, operator_id="op-1", operator_key=c.okeys[1], group="g",
-                                                  version=1)))
+                                                  version=1, member=("op-0", c.okeys[0]))))
     # A declaration is a claim: it is accepted though it puts group g at 20 of 40 (§34.3 item 5). Then
     # a change that raises g's share is refused: here, admitting a validator of a third operator of g.
-    c.ok(("declareAffiliation", build_affiliation(NET, operator_id="op-4", operator_key=op4, group="g", version=1)))
+    c.ok(("declareAffiliation", build_affiliation(NET, operator_id="op-4", operator_key=op4, group="g", version=1,
+                                                  member=("op-1", c.okeys[1]))))
     admit = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
                                      power=10, valid_until=c.until())
     c.refused("proposeValidator", admit, "group g would hold 30 of 50")

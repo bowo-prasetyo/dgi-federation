@@ -151,7 +151,7 @@ The deadline is set when the third solver is drawn, from the last height at whic
 ### 7.2 Two refinements
 
 1. **The draw is refused when the registry can already see that the answers cannot be `agreed`:** the two solvers are not established as independent, or the assignment was weakened. The claim is then only about what is hidden.
-2. **The claim is true when the contents make it true:** the two answers are equivalent and the effective verdict is not `reject`. §6.2 item 4 says the status without the third solver is `agreed`. The two differ in one case. The status reads the nodes' current records, so a solver's operator could update its node's lineage after the draw and make an honest requester's claim false. The answer is still not accepted in that case; the requester is just not charged.
+2. **The claim is true when the contents make it true:** the two answers are equivalent and the effective verdict is not `reject`. §6.2 item 4 says the status without the third solver is `agreed`. The two differ in one case. The status reads the nodes' current records, so a solver's operator could update its node's lineage after the draw and make an honest requester's claim false. The answer is still not accepted in that case; the requester is just not charged. *(Since [ADR 0014](0014-operator-dependencies.md) §3.1 item 4, the status reads them as they were when the last role closed, so only an update before the third solver answers can do this.)*
 
 ### 7.3 An older fault: kept validations
 

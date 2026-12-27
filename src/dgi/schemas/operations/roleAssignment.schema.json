@@ -282,6 +282,13 @@
             }
           }
         },
+        "regrouped": {
+          "type": "object",
+          "description": "Operators that count as another owner than when the pool was frozen (ADR 0014 \u00a73.1 item 4).",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "inactive_nodes": {
           "type": "array",
           "items": {

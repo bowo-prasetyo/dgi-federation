@@ -57,7 +57,8 @@ def _pairs(c: Nodes, kind: str) -> tuple[tuple[str, dict], tuple[str, dict]]:
         return (("suspendNode", build_suspend(NET, until=h + 40, **common, **who[0])),
                 ("reinstateNode", build_reinstate(NET, **common, **who[1])))
     if kind == "affiliation":
-        return tuple(("proposeAffiliation", build_affiliation_proposal(NET, subject="op-4", group=g, version=1, **w))
+        return tuple(("proposeAffiliation", build_affiliation_proposal(NET, subject="op-4", group=g, version=1,
+                                                                         evidence_hash=REASON, **w))
                      for w, g in zip(who, ("a", "b")))
     target, last = c.vkeys[4].public, c.m.state.validators[c.vkeys[4].public]["last_change"]
     power = [("proposeValidatorPower", build_power_proposal(NET, validator_key=target, power=p, last_change=last, **w))

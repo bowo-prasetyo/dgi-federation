@@ -121,6 +121,9 @@ class WorkflowState:
     stopped: dict[str, Any] | None = field(default=None, metadata={SPARSE: True})
     # Who gave a role up as ``unavailable``, as [role, node_id], while no other node has done it (ADR 0013 §3.1 item 5).
     unavailable: list[list[str]] = field(default_factory=list, metadata={SPARSE: True})
+    # What the status takes from who the contributors are, as it was when the last role closed (ADR 0014 §3.1 item 4,
+    # :func:`dgi.affiliations.independence_now`): nothing anyone declares later changes it.
+    independence: dict[str, Any] | None = field(default=None, metadata={SPARSE: True})
 
     @property
     def requirements(self) -> dict[str, Any]:
@@ -224,7 +227,9 @@ class RegistryState:
     validators: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # operator_id -> its declared affiliation {"group", "version", "region", "provider", "p2p_id"} (§34.3 item 6).
+    # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
+    # 0 if there is none, "region", "provider", "p2p_id", "findings": how many the validators have made about it,
+    # "evidence_hash": of the last one's evidence while it stands, else None}.
     validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Gateways (ADR 0011 §3.1): gateway_id -> {"operator_id", "public_key", "tls_public_key", "stopped_at",
     # "anchor": None or {"seq", "head", "height"}}, never removed; every key one has held -> its gateway.

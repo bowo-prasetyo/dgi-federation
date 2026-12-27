@@ -189,7 +189,7 @@ ONE_TIME_KEYS: dict[str, str] = {
     "proposeValidator": "the validator key, never used again once proposed or admitted; and valid_until",
     "proposeValidatorPower": "the validator's last change, and valid_until",
     "proposeValidatorRemoval": "the validator's last change, and valid_until",
-    "proposeAffiliation": "the operator's affiliation version, which must be the next; and valid_until",
+    "proposeAffiliation": "the number of findings about the operator, of which it must be the next; and valid_until",
     "approveValidatorChange": "the (proposal, validator) pair, approved once",
     "rotateValidatorKey": "the validator's last change; the new key, never used again",
     "exitValidator": "the validator's status, active or suspended to exited, one way",

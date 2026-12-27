@@ -24,7 +24,7 @@ Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident rec
 - **Recovery and state sync.** Recovery when validators lose their CometBFT store, and state sync from snapshots checked against the app hash.
 - **Randomness.** Role draws from drand `quicknet` on a network whose genesis names it. Each round is verified in the state machine and forced like any operation.
 
-All of this runs as local processes on one machine, in the tests and CI. It has not been run across machines, and no live `quicknet` round has been verified yet (ADR 0009 item 14). Operator independence is still declared, not attested.
+All of this runs as local processes on one machine, in the tests and CI. It has not been run across machines, and no live `quicknet` round has been verified yet (ADR 0009 item 14). Who controls an operator is known only from what it declares and what the validators find ([ADR 0014](docs/decisions/0014-operator-dependencies.md)), and each result says which.
 
 Phase 3 (operational and constitutional integration) has its first part built, under [ADR 0010](docs/decisions/0010-authorization-gateways.md): an **authorization gateway**, off by default. It decides each model call, artifact read and artifact write from its own replica of the ledger. When the chain is down, work within fixed limits continues, reading another node's work waits, and an operator's signed suspension takes effect before the chain records it. Its signed log is reconciled with the ledger afterwards. See [An authorization gateway](#an-authorization-gateway).
 
