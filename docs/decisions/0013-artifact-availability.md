@@ -1,6 +1,6 @@
 # ADR 0013: Keeping artifacts available, and not blaming those who did their part
 
-- **Status:** **Proposed** (2026-12-27). Only the owner accepts it. Nothing is built.
+- **Status:** **Accepted** (2026-12-27), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-27. Nothing is built.
 - **Depends on:** [ADR 0011](0011-gateways-on-the-ledger-and-the-network.md) (gateways on the ledger and on the network), which left copies of artifacts to Phase 4 (its §3.2 item 13 and §7 item 4); [ADR 0012](0012-incident-containment-and-discovery.md) §3.3 (nodes as processes of their own)
 - **Date:** 2026-12-27
 - **Spec sections:** §12 (artifact availability), §8.11 (usage limits), and Phase 4 of the roadmap
@@ -143,6 +143,8 @@ Each case was run on the present code, with three gateways on the network and on
 7. **Penalties already counted** in the ways of §2 stay.
 
 ## 8. The owner's decisions
+
+All five were decided as recommended (2026-12-27).
 
 1. **Must the ledger require the copies?** Recommended: **yes** (§3.1 item 3). The alternative is that authors simply write to several gateways. That is much smaller and needs no change to consensus. But a lazy author could then write one copy, and it is the reviewers who would suffer.
 2. **How many copies.** Recommended: **the policy says, and we advise 2 with at least three gateways**. The alternative is a copy at every gateway. That survives the most losses, but every operator can then read every hypothesis, and one gateway that is down stops all new work.
