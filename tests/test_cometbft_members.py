@@ -28,7 +28,7 @@ from dgi.membership import (
 )
 from dgi.validators import build_affiliation
 
-ASKED, NOTICE = hash_value("what is asked of a member"), 4
+ASKED, TEXT, NOTICE = hash_value("what is asked of a member"), hash_value("the constitution"), 4
 KEYS = {f"m-{i}": KeyPair.from_seed(bytes([i + 1]) * 32) for i in range(7)}
 
 
@@ -44,7 +44,7 @@ def _asks(chain: Chain, op: str) -> tuple[str, int]:
 def test_a_member_is_admitted_and_the_validators_help_when_too_few_are_left(cfg, tasks, tmp_path, capsys):  # noqa: F811
     named = tuple((f"m-{i}", KEYS[f"m-{i}"].public) for i in range(5))
     params = ConsensusParams(vote_extensions=True, block_interval_ms=200, application_notice=NOTICE)
-    chain = Chain(cfg, tasks, tmp_path / "net", params=params, governance=Governance(named, ASKED))
+    chain = Chain(cfg, tasks, tmp_path / "net", params=params, governance=Governance(named, ASKED, TEXT))
     net = chain.net
     try:
         aid, h = _asks(chain, "m-5")

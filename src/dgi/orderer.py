@@ -671,7 +671,7 @@ class Application:
             size = sum(len(tx.encode("utf-8")) for tx in chosen)
             # At most the cap's number of rounds, the forced ones counted, so an honest proposer never
             # has a round refused at the cap (ADR 0009 §11.4 item 4).
-            rounds_left = self.params.max_beacon_rounds_per_block - sum(1 for tx in chosen if self._is_round(tx))
+            rounds_left = self.machine.params_next(height).max_beacon_rounds_per_block - sum(1 for tx in chosen if self._is_round(tx))
             if self.beacon_relay is not None and self.machine.beacon is not None:
                 for tx in self.beacon_relay.operations(self.network_id, self.machine.state, max(rounds_left, 0)):
                     n = len(tx.encode("utf-8"))
@@ -709,13 +709,14 @@ class Application:
         if self.machine.beacon is None:
             return None
 
-        cap = self.params.max_beacon_rounds_per_block
+        relay = RoundRelay(self.machine.beacon, source)
 
         def pending() -> list[int]:  # the lowest 2C, without sorting the backlog (§11.11 item 4)
-            with self.lock:
-                return lowest_relayable(self.machine, 2 * cap)
+            with self.lock:  # C as it is now: a vote can change it (ADR 0016)
+                relay.max_fetch = relay.max_held = 2 * self.machine.params.max_beacon_rounds_per_block
+                return lowest_relayable(self.machine, relay.max_fetch)
 
-        self.beacon_relay = RoundRelay(self.machine.beacon, source, max_fetch=2 * cap, max_held=2 * cap)
+        self.beacon_relay = relay
         self.beacon_relay.start(pending, interval)
         return self.beacon_relay
 
@@ -918,7 +919,10 @@ class Application:
         machine = StateMachine(self.network_id, self.params, self.genesis.checker_operators,
                                genesis_validators(self.genesis), self.genesis.beacon, self.genesis.validator_criteria,
                                self.genesis.governance)
-        machine.restore(state)
+        try:
+            machine.restore(state)
+        except (KeyError, ValueError, TypeError, StopIteration, IndexError) as e:
+            raise SnapshotError(f"the restored state holds no rules to work with: {e!r}") from None
         hasher = StateHasher()
         app_hash = hasher.app_hash(machine, meta["block_hash"])
         want = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])

@@ -200,7 +200,7 @@ class RoleRules:
         return result["outcome"] == "assigned"
 
     def _pool_now(self, wf: WorkflowState) -> list[dict[str, Any]]:
-        return pool_now(self.state, self.params, wf.pool)
+        return pool_now(self.state, self.params_at(wf.height), wf.pool)
 
     def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
         """Complete a signed withdrawal request with its deterministic replacement and grant."""
@@ -638,7 +638,7 @@ class RoleRules:
 
     def _independence_now(self, wf: WorkflowState) -> dict[str, Any]:
         done = [r for r in (*selection.ROLES, selection.CORROBORATION) if r in selection.ROLES or r in wf.contributed]
-        return independence_now(self.state, self.params, {r: self.node(wf.holder(r)["node_id"]) for r in done})
+        return independence_now(self.state, self.params_at(wf.height), {r: self.node(wf.holder(r)["node_id"]) for r in done})
 
     def independence_of(self, wf: WorkflowState) -> dict[str, Any]:
         """How its contributors are related, for its status: as it was when its last role closed, or as it is

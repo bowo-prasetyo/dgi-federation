@@ -37,7 +37,7 @@ HAS_VALIDATOR, SAME_OWNER = "validator", "owner"
 def build_member_application(network_id: str, *, operator_id: str, operator_key: KeyPair, number: int, criteria_hash: str,
                              disclosure_hash: str, valid_until: int, affiliation: dict[str, Any] | None = None) -> dict[str, Any]:
     """``applyMember``. ``number``: the next of the operator's applications to become a member. ``criteria_hash``: the
-    genesis's ``member_criteria``. ``disclosure_hash`` and ``affiliation``: as in ``applyValidator``."""
+    ``member_criteria`` in force. ``disclosure_hash`` and ``affiliation``: as in ``applyValidator``."""
     body = {"network_id": network_id, "operator_id": operator_id, "operator_public_key": operator_key.public,
             "number": number, "criteria_hash": criteria_hash, "disclosure_hash": disclosure_hash, "valid_until": valid_until,
             **({} if affiliation is None else {"affiliation": affiliation})}
@@ -160,7 +160,7 @@ class MemberRules:
         counted = self.counted_members(h)
         if self.too_few(counted):
             raise _error(f"{len(counted)} members count, fewer than min_members ({self.params.min_members}): until there "
-                         "are enough, the validators decide on applications, and nobody is removed (ADR 0016 §3.1 item 6)")
+                         "are enough, the validators decide on applications, nobody is removed and no rule changes (ADR 0016 §3.1 item 6)")
         return counted
 
     def _membership(self, op: Any) -> dict[str, Any]:
@@ -172,8 +172,8 @@ class MemberRules:
     def _validate_member_application(self, payload: Any):
         body = self._member_body(payload, {"operator_public_key", "number", "criteria_hash", "disclosure_hash", "valid_until"}
                                  | self._brings_affiliation(payload), "member application")  # type: ignore[attr-defined]
-        if body["criteria_hash"] != self.governance.member_criteria:
-            raise _error(f"criteria_hash is not the genesis's member_criteria, {self.governance.member_criteria}")
+        if body["criteria_hash"] != self.member_criteria:  # type: ignore[attr-defined]
+            raise _error(f"criteria_hash is not that of the member_criteria in force, {self.member_criteria}")  # type: ignore[attr-defined]
         op, okey, h = body["operator_id"], body["operator_public_key"], self._exec_height()  # type: ignore[attr-defined]
         self._applicant(op, okey, body, payload["operator_signature"], APPLY)  # type: ignore[attr-defined]
         said, group = self._says_who(body, op, okey)  # type: ignore[attr-defined]
@@ -230,7 +230,7 @@ class MemberRules:
         if not _int(body["until"]) or body["until"] != rec["until"]:
             raise _error(f"operator {op}'s membership lasts until height {rec['until']}: a renewal names it")
         if until <= rec["until"]:
-            raise _error(f"operator {op} has renewed its membership at this height already")
+            raise _error(f"operator {op}'s membership lasts longer than a renewal would give it now")
 
         def commit() -> None:
             self._set_term(op, until)

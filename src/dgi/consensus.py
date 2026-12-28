@@ -139,6 +139,14 @@ class ConsensusParams:
     # and a membership ends this many heights after it began or was last renewed:
     min_members: int = 5
     member_term: int = 15000000
+    # A change of a setting, and of a rule, is open to view this many heights, then voted on, and once accepted it waits
+    # (ADR 0016 §3.2 item 7):
+    setting_notice: int = 86400
+    setting_voting: int = 604800
+    setting_wait: int = 259200
+    rule_notice: int = 604800
+    rule_voting: int = 1209600
+    rule_wait: int = 2592000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -245,6 +253,8 @@ def check_governance(genesis: Genesis) -> None:
         raise GenesisError("a member is (operator_id, public key), an identifier and a key written canonically")
     if not is_hash(genesis.governance.member_criteria):
         raise GenesisError("member_criteria is the hash of a document (ADR 0016 §3.1 item 3)")
+    if not is_hash(genesis.governance.constitution):
+        raise GenesisError("constitution is the hash of its text (ADR 0016 §3.4)")
     if not genesis.validator_operators:
         raise GenesisError("a genesis with members names its validators' operators (ADR 0016 §3.1 item 2)")
     if len(named) < genesis.params.min_members:
@@ -262,19 +272,23 @@ def check_governance(genesis: Genesis) -> None:
 
 def check_params(params: ConsensusParams, validators: int) -> None:
     """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
-    parameters, that breaks one is refused (no operation changes them yet)."""
+    parameters (ADR 0016 §3.2), that breaks one is refused."""
     for name in ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "max_comparisons_per_block",
                  "registration_window", "workflow_retention", "max_retirements_per_block",
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
                  "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
                  "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
-                 "validator_terms_in_a_row", "min_members", "member_term"):
+                 "validator_terms_in_a_row", "min_members", "member_term", "setting_notice", "setting_voting",
+                 "setting_wait", "rule_notice", "rule_voting", "rule_wait"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
     if params.application_notice >= params.application_life:
         raise GenesisError("application_notice must be below application_life: nobody could vote (ADR 0015 §3.3)")
+    for period in ("notice", "voting", "wait"):
+        if getattr(params, f"rule_{period}") < getattr(params, f"setting_{period}"):
+            raise GenesisError(f"rule_{period} must not be below setting_{period} (ADR 0016 §3.4)")
     validators = max(validators, check_terms(params))
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
@@ -409,21 +423,26 @@ def is_hash(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class Governance:
-    """The first members, each (operator_id, public key), and the hash of what is asked of one (ADR 0016 §3.1)."""
+    """The first members, each (operator_id, public key), the hash of what is asked of one (ADR 0016 §3.1), and that of
+    the constitution's text (§3.4)."""
 
     members: tuple[tuple[str, str], ...]
     member_criteria: str
+    constitution: str
 
     def to_dict(self) -> dict[str, Any]:
         return {"members": [{"operator_id": o, "public_key": k} for o, k in self.members],
-                "member_criteria": self.member_criteria}
+                "member_criteria": self.member_criteria, "constitution": self.constitution}
 
     @staticmethod
     def from_dict(said: Any) -> Governance:
-        if not isinstance(said, dict) or set(said) != {"members", "member_criteria"} or not isinstance(said["members"], list) \
+        if not isinstance(said, dict) or set(said) != {"members", "member_criteria", "constitution"} \
+                or not isinstance(said["members"], list) \
                 or any(not isinstance(m, dict) or set(m) != {"operator_id", "public_key"} for m in said["members"]):
-            raise GenesisError("governance is {members: a list of {operator_id, public_key}, member_criteria} (ADR 0016)")
-        return Governance(tuple((m["operator_id"], m["public_key"]) for m in said["members"]), said["member_criteria"])
+            raise GenesisError("governance is {members: a list of {operator_id, public_key}, member_criteria, constitution} "
+                               "(ADR 0016)")
+        return Governance(tuple((m["operator_id"], m["public_key"]) for m in said["members"]), said["member_criteria"],
+                          said["constitution"])
 
 
 @dataclass(frozen=True)

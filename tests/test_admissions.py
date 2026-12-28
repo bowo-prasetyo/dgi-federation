@@ -138,7 +138,7 @@ def test_nobody_applies_where_no_criteria_are_published():
     c = Chain(5)
     c.m = StateMachine(NET, c.params, (), genesis_validators(c.genesis))
     for named in (CRITERIA, None, ""):
-        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=named), "the genesis names no validator_criteria")
+        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=named), "the network has no validator_criteria")
     c.ok(("exitValidator", build_exit(NET, operator_id="op-1", operator_key=c.okeys[1], validator_key=c.vkeys[1].public,
                                       last_change=0)))  # the validators it has may still leave
 
@@ -146,7 +146,7 @@ def test_nobody_applies_where_no_criteria_are_published():
 def test_an_application_names_the_published_criteria_and_the_record_keeps_them():
     c = Chain()
     for wrong in (PROOF, None, "", 7, [CRITERIA], CRITERIA + "\n"):
-        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=wrong), "criteria_hash is not the genesis's")
+        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=wrong), "criteria_hash is not that of the")
     without = c.application("new", NEW, V4)
     del without["body"]["criteria_hash"]
     assert not c.m.check(APPLY, signed(without, NEW, V4), keep=False).applied

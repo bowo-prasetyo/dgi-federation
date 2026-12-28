@@ -474,7 +474,7 @@ class NodeRules:
         if known_operator_key is not None and known_operator_key != body["operator_public_key"]:
             raise RegistryError(f"operator {operator_id} is bound to a different key")
         if operator_id in self.checker_operators:
-            raise RegistryError(f"operator {operator_id} is a checker operator of the genesis: it runs no nodes "
+            raise RegistryError(f"operator {operator_id} is a checker operator: it runs no nodes "
                                 "(Amendment 10 item 4)")
         if not verify(body["operator_public_key"], self.network_id, "registerNode", body, payload["operator_signature"]):
             raise RegistryError("invalid operator signature")

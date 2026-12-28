@@ -216,15 +216,19 @@ class GatewayRules:
         if COPIES in body and not _int(body[COPIES], 1, len(owners(self.state, of_operator))):
             raise _error("copies is from 1 to the number of operators among the gateways, those of one group counting "
                          "as one (ADR 0013 §3.1 item 1, ADR 0014 §3.1 item 3)")
-        # No longer than the ledger keeps the workflow: once it is gone from the state, the retention has passed.
-        kept = self.params.workflow_retention  # type: ignore[attr-defined]
-        if RETENTION in body and not _int(body[RETENTION], 1, kept):
-            raise _error(f"retention is from 1 to {kept} heights, as long as the ledger keeps a finished workflow "
-                         "(ADR 0013 §3.2 item 11)")
+        self._retention_fits(body)
         stop = body["stop"]
         if not isinstance(stop, list) or not all(isinstance(s, str) for s in stop) or len(set(stop)) != len(stop) \
                 or set(stop) & set(ids):
             raise _error("stop lists gateways to stop, once each, and none that the policy keeps")
+
+    def _retention_fits(self, body: dict[str, Any]) -> None:
+        """No longer than the ledger keeps the workflow: once it is gone from the state, the retention has passed. Asked
+        again when the policy has passed: the ledger may keep them less long by then (ADR 0016)."""
+        kept = self.params.workflow_retention  # type: ignore[attr-defined]
+        if RETENTION in body and not _int(body[RETENTION], 1, kept):
+            raise _error(f"retention is from 1 to {kept} heights, as long as the ledger keeps a finished workflow "
+                         "(ADR 0013 §3.2 item 11)")
 
     def _new_gateways(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         """The listed gateways the ledger does not know. Raises if the list breaks a rule in the state as it is:
@@ -308,6 +312,7 @@ class GatewayRules:
         state, body = self.state, prop["policy"]
         try:
             self._next_version(body["version"])
+            self._retention_fits(body)
             new = self._new_gateways(body)
         except RegistryError:
             return

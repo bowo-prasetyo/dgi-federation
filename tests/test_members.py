@@ -66,6 +66,7 @@ from dgi.validators import (
 )
 
 ASKED = hash_value("what is asked of a member")
+TEXT = hash_value("the constitution")
 TERM = 40
 
 
@@ -77,7 +78,7 @@ class Members(Recorded):
         self.params = replace(self.params, member_term=term, min_members=minimum, max_operator_power_permille=330)
         self.keys = {f"m-{i}": key(f"member-{i}") for i in range(m)} | {f"op-{i}": k for i, k in enumerate(self.okeys)}
         self.genesis = replace(self.genesis, params=self.params, governance=Governance(
-            tuple((f"m-{i}", self.keys[f"m-{i}"].public) for i in range(m)), ASKED))
+            tuple((f"m-{i}", self.keys[f"m-{i}"].public) for i in range(m)), ASKED, TEXT))
         self.m = self.machine()
 
     def machine(self) -> StateMachine:
@@ -242,7 +243,7 @@ def test_what_an_application_needs():
         return {"body": body, "operator_signature": c.okey("new").sign(NET, APPLY, body)}
 
     for wrong in (CRITERIA, None, "", 7, [ASKED]):
-        c.refused(APPLY, signed(criteria_hash=wrong), "criteria_hash is not the genesis's member_criteria")
+        c.refused(APPLY, signed(criteria_hash=wrong), "criteria_hash is not that of the member_criteria")
     for field, bad, match in (
             ("number", 2, "number is 1"), ("number", True, "number is 1"), ("disclosure_hash", "x", "disclosure_hash"),
             ("operator_id", "a/b", "an identifier"), ("valid_until", c.height + 1 + NOTICE, "valid_until must be"),
@@ -498,7 +499,7 @@ def test_a_renewal_names_the_term_and_is_used_once():
     again = c.renewal("m-0")
     late = build_renewal(NET, operator_id="m-0", operator_key=c.okey("m-0"), until=c.height + 1 + TERM)
     results = c.block(again, (RENEW, late))
-    assert results[0].applied and "has renewed its membership at this height" in results[1].log
+    assert results[0].applied and "lasts longer than a renewal would give it" in results[1].log
     for _ in range(20):
         c.ok(c.renewal("m-0"))
     assert sum(name == "m-0" for due in c.m.state.schedule.values() for _, name, *_ in due) == 1  # however often it renews
@@ -606,7 +607,7 @@ def test_without_members_nothing_is_different():
     for x in (with_them, without):
         x.ok()
     left = {(p, k) for p, k, _ in with_them.m.state.leaves()} - {(p, k) for p, k, _ in without.m.state.leaves()}
-    assert {p for p, _ in left} == {"governance_members", "operators", "schedule"}
+    assert {p for p, _ in left} == {"governance_members", "operators", "rules_in_force", "schedule"}
 
 
 def test_which_genesis_is_refused():
@@ -616,9 +617,9 @@ def test_which_genesis_is_refused():
                                           replace(c.genesis, governance=replace(g, member_criteria=CRITERIA)))}) == 3
     assert Governance.from_dict(c.genesis.to_dict()["governance"]) == g
 
-    def refused(match: str, members=g.members, criteria=ASKED, **kw) -> None:
+    def refused(match: str, members=g.members, criteria=ASKED, text=TEXT, **kw) -> None:
         with pytest.raises(GenesisError, match=match):
-            replace(c.genesis, governance=Governance(tuple(members), criteria), **kw)
+            replace(c.genesis, governance=Governance(tuple(members), criteria, text), **kw)
 
     refused("at least min_members", g.members[:4])
     refused("named once", (*g.members, g.members[0]))
@@ -629,12 +630,16 @@ def test_which_genesis_is_refused():
     refused("identifier", (*g.members, ("a/b", key("else").public)))
     refused("identifier", (*g.members, ("a", "ed25519:x")))
     refused("member_criteria", criteria="sha256:x")
+    refused("constitution", text="sha256:x")
     refused("validators' operators", validator_operators=())
     refused("two keys", checker_operators=(("m-0", key("else").public), ("x", key("x").public)))
-    for bad in (None, [], {"members": []}, {"members": [1], "member_criteria": ASKED}, {"members": {}, "member_criteria": ASKED}):
+    for bad in (None, [], {"members": []}, {"members": [], "member_criteria": ASKED},
+                {"members": [1], "member_criteria": ASKED, "constitution": TEXT},
+                {"members": {}, "member_criteria": ASKED, "constitution": TEXT}):
         with pytest.raises(GenesisError):
             Governance.from_dict(bad)
-    for change in ({"min_members": 0}, {"member_term": 0}, {"min_members": True}):
+    for change in ({"min_members": 0}, {"member_term": 0}, {"min_members": True}, {"rule_wait": 1}, {"setting_voting": 0},
+                   {"rule_notice": 86399}, {"rule_voting": 604799}):
         with pytest.raises(GenesisError):
             check_params(replace(ConsensusParams(), **change), 4)
     assert isinstance(c.genesis, Genesis) and genesis_validators(c.genesis)
@@ -780,7 +785,7 @@ def test_the_report_lists_what_happened_and_nothing_else():
     c.one_owner("op-1", "m-4")
     c.ok(c.validator_ballot(c.open("last"), 0))
     r = c.report()
-    assert r["flags"] == ["3 members count, fewer than the 5 needed: the validators decide who becomes one, and nobody is removed"]
+    assert r["flags"] == ["3 members count, fewer than the 5 needed: the validators decide who becomes one, nobody is removed, and no rule can change"]
     assert next(m for m in r["members"] if m["operator_id"] == "m-4")["rests"] == "validator"
     last = r["applications"][-1]
     assert last["count"]["decided_by"] == "validators" and last["votes"][0]["operator_id"] == "op-0"
