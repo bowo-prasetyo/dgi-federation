@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and its record is proposed, with one change to §3.2 item 9. Step 3 is not built.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3 is not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -87,7 +87,7 @@ A genesis turns this on by naming members (§3.1). Without them, a network works
 
 8. **Who may propose:** any member, and any operator with an active validator. An owner has one open proposal at a time. Others can ask a member to propose for them. There is no deposit.
 
-9. **What a proposal says:** its kind, each value as it is and as it should become, the hash of a document with the full text, the reasons and any interest that the proposer has in it, and its number. It is refused if a value is no longer what it says, or if another open or waiting proposal changes the same thing. So two votes never contradict each other.
+9. **What a proposal says:** its kind, each value as it is and as it should become, the hash of a document with the full text, the reasons and any interest that the proposer has in it, and its number. It is refused if a value is no longer what it says, or if another open or waiting proposal changes the same thing. So two votes never contradict each other. *(Changed in §11.2: only an accepted change that waits blocks another.)*
 
 10. **First, time to look.** Nobody can vote yet. For a rule, **two reviews** have to be on the ledger before the voting starts: hashes of written reviews by two members or validators of different owners, neither of them the proposer's. A review can be against the change. Without two, the proposal ends.
 
@@ -281,7 +281,7 @@ Three random runs of 400 blocks each mix all of it. After every block, who count
 
 ## 11. Build record: step 2, proposals, votes and waits
 
-- **Status:** **Proposed** (2026-12-28), with its build.
+- **Status:** **Accepted** (2026-12-28), by the owner, with the change to the design in §11.2. Proposed on 2026-12-28, with its build.
 
 ### 11.1 What was built
 
