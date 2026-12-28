@@ -38,7 +38,7 @@ from typing import Any
 
 from .. import environment
 from ..beacon import DrandChain
-from ..consensus import ConsensusParams
+from ..consensus import ConsensusParams, Governance
 from ..keys import KeyPair
 
 BINARY_ENV = "DGI_COMETBFT_BIN"
@@ -212,6 +212,8 @@ class LocalNet(Rpc):
     beacon: DrandChain | None = None
     # The genesis's hash of what is asked of a validator (ADR 0015 §12); None: nobody can apply.
     validator_criteria: str | None = None
+    # The genesis's members (ADR 0016 §3.1); None: its rules are fixed.
+    governance: Governance | None = None
 
     def url(self, i: int) -> str:
         return f"http://127.0.0.1:{self.nodes[i].rpc}"
@@ -240,6 +242,8 @@ class LocalNet(Rpc):
             genesis["app_state"]["dgi"]["beacon"] = {"source": "drand", **self.beacon.to_dict()}
         if self.validator_criteria is not None:
             genesis["app_state"]["dgi"]["validator_criteria"] = self.validator_criteria
+        if self.governance is not None:
+            genesis["app_state"]["dgi"]["governance"] = self.governance.to_dict()
         if self.checker_operators:
             genesis["app_state"]["dgi"]["checker_operators"] = [
                 {"operator_id": o, "public_key": k} for o, k in self.checker_operators]

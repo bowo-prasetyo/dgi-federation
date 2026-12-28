@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10); steps 2 and 3 are not.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -227,3 +227,54 @@ All six were decided as recommended (2026-12-28).
 - **Letting members only veto settings.** It would be faster. But then silence would mean consent, which is the opposite of the rule for everything else.
 - **A list of articles that no vote can change.** The code can't enforce a text, and a new version could drop the list. Stating it in the constitution remains possible.
 - **Changing block sizes and the block interval by vote.** The interval is in each node's own file, so nodes would part ways until everyone had edited it.
+
+## 10. Build record: step 1, the members
+
+- **Status:** **Accepted** (2026-12-28), by the owner. Proposed on 2026-12-28, with its build.
+
+### 10.1 What was built
+
+| §3 | Where |
+|---|---|
+| §3.1 items 1 to 6 | new `membership.py`, with the operations `applyMember`, `voteAsMember`, `renewMembership`, `leaveMembership` and `proposeMemberRemoval` |
+| Challenges, answers, withdrawals, and the validators' votes when there are too few members | `admission.py`: the operations that applications to become a validator already had |
+| §3.4, the genesis | `governance` with the members and `member_criteria`; `min_members` and `member_term` in the parameters |
+| §3.5, the report | new `governance_report.py`, and `dgi governance` |
+
+The hash of the constitution's text and the periods for votes come with step 2, which is the first to use them. **No rule can be changed yet.** Without `governance` in the genesis, everything works as before.
+
+### 10.2 Choices made while building
+
+1. **The members' votes use the time to look and the lifetime of ADR 0015:** `application_notice` and `application_life`. A proposal to remove a member has no time to look, and lives as long as an application at most.
+2. **If two members turn out to have one owner, the older membership counts** and the other rests. So nobody can choose which of its votes counts.
+3. **An owner with a validator may apply.** Its membership rests until the validator has no power, so it can prepare to change sides.
+4. **An owner has no vote on its own newcomer**, as with validators.
+5. **While too few members count, members can't be removed either.** Otherwise the last two or three could throw each other out.
+6. **Votes stay with their group.** What the validators said while they decided doesn't count once the members decide again, nor the other way round.
+7. **All applications of one block are judged by the same voters.** Removals come first, one after the other, so whoever is out has no say in the next.
+8. **An operator with the key of another operator can't apply**, because both are clearly the same owner.
+9. **There is no "abstain" for members yet.** It would count the same as silence. It comes with the votes on rules, where the record of objections matters.
+
+### 10.3 What to know before using it
+
+- **Name more members than the minimum.** With exactly `min_members` in the genesis, a single one that leaves hands the applications to the validators.
+- **All memberships of the genesis end in the same block** unless they are renewed. `dgi governance` shows when.
+- **Validators with more than two thirds of the power can silence members.** They can record a finding that a member belongs to a validator's owner (ADR 0014). It then rests, and with too few left, the validators decide who comes in. §5 already says that such a majority is outside what the network assumes, since it could also keep the renewals out of the blocks. But this way is faster. Each finding is on record with its evidence, and the report shows who rests and why.
+
+### 10.4 The checks of §6
+
+The tests are in `tests/test_members.py`, and one on real CometBFT nodes in `tests/test_cometbft_members.py`.
+
+| Check | Tests |
+|---|---|
+| 1. Who can apply, vote, renew, leave and be removed | `test_an_operator_becomes_a_member…`, `test_what_an_application_needs`, `test_who_votes_and_how`, `test_a_member_leaves…`, `test_a_removal_needs…` and those around them |
+| 2. Counted in one group | `test_a_member_that_gets_a_validator_rests…`, `test_a_member_of_a_validators_owner_rests…` (declared and found), `test_two_members_of_one_owner…` |
+| 3. The last block of a term | `test_a_membership_lapses…`, `test_a_renewal_names_the_term…`, `test_a_lapse_during_a_vote…` |
+| 4. Too few members | `test_with_too_few_members…`, `test_a_group_that_died_out…`, and on CometBFT |
+| 5. A genesis without members | `test_without_members_nothing_is_different`; and two mock experiments give the same results as before |
+| 20. Schemas, malformed and repeated copies | The suite checks them for every operation, the new ones included |
+| 21. Each rule taken out alone | 39 faults were put in, one at a time, and each made a test fail. Two did so only after the tests were improved |
+
+Three random runs of 400 blocks each mix all of it. After every block, who counts is worked out again from nothing.
+
+**The whole suite passes:** 2,239 tests, with 1 skipped, and 113 in the files that run on real CometBFT nodes. `ruff check` finds nothing new.

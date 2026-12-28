@@ -247,6 +247,16 @@ class RegistryState:
     # The last draw: {"number", "seat", "listed_at", "candidates": owner -> application id, "drawn_at", "round", "winner"},
     # the last three None while it waits for its beacon round. Replaced, never changed in place.
     validator_draw: dict[str, Any] | None = None
+    # Members (ADR 0016 §3.1): operator_id -> {"since", "until": the last height at which it counts}. Open applications
+    # to become one, by id -> {"operator_id", "applied_at", "criteria_hash", "disclosure_hash", "valid_until", "answers",
+    # "votes": operator_id -> the member's last vote {"number", "vote"}, "validator_votes": validator key -> its last,
+    # from when there were too few members}; those that have had a yes; operator_id -> {"number", "open"}, as for validators;
+    # and open proposals to remove a member -> {"operator_id": whom, "proposer", "proposed_at", "valid_until", "votes"}.
+    governance_members: dict[str, dict[str, Any]] = field(default_factory=dict)
+    member_applications: dict[str, dict[str, Any]] = field(default_factory=dict)
+    member_supported: dict[str, None] = field(default_factory=dict)
+    member_applicants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    member_removals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -321,7 +331,8 @@ COLLECTIONS = (
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
     "beacon_relayable", "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants",
     "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
-    "validator_challenges", "validator_seats", "validator_served",
+    "validator_challenges", "validator_seats", "validator_served", "governance_members", "member_applications",
+    "member_supported", "member_applicants", "member_removals",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

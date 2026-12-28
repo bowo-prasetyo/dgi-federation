@@ -62,6 +62,7 @@ from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
 from .consensus import (
     ConsensusParams,
+    Governance,
     answer_role_key,
     beacon_round_key,
     is_certificate,
@@ -69,6 +70,7 @@ from .consensus import (
 )
 from .gateways import GatewayRules
 from .incidents import IncidentRules
+from .membership import MemberRules
 from .nodes import NodeRules
 from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _EXPIRY_SUFFIX,
@@ -199,6 +201,12 @@ ONE_TIME_KEYS: dict[str, str] = {
     "answerChallenge": "the number of the applicant's answers for the application, of which it must be the next",
     "voteOnApplication": "the number of the validator's votes on the application, of which it must be the next",
     "withdrawApplication": "the application, which ends",
+    "applyMember": "the number of the operator's applications to become a member, of which it must be the next; and "
+                   "valid_until",
+    "voteAsMember": "the number of the member's votes on the ballot, of which it must be the next",
+    "renewMembership": "the last height of the membership, which each renewal raises",
+    "leaveMembership": "the membership, by the height since which it lasts",
+    "proposeMemberRemoval": "the open proposal and valid_until, and the membership it names",
     "proposeValidatorPower": "the validator's last change, and valid_until",
     "proposeValidatorRemoval": "the validator's last change, and valid_until",
     "proposeAffiliation": "the number of findings about the operator, of which it must be the next; and valid_until",
@@ -295,7 +303,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
+class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
                    CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -311,13 +319,16 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
     def __init__(self, network_id: str, params: ConsensusParams | None = None,
                  checker_operators: tuple[tuple[str, str], ...] = (),
                  validators: tuple[tuple[bytes, int, str, str], ...] = (),
-                 beacon: DrandChain | None = None, validator_criteria: str | None = None) -> None:
+                 beacon: DrandChain | None = None, validator_criteria: str | None = None,
+                 governance: Governance | None = None) -> None:
         self.network_id = network_id
         self.params = params or ConsensusParams()
         # The genesis's drand beacon, or None for the stand-in (ADR 0009 §3 items 1 and 9).
         self.beacon = beacon
         # The genesis's hash of what is asked of a validator, or None: then nobody can apply (ADR 0015 §12).
         self.validator_criteria = validator_criteria
+        # The genesis's members and what is asked of one, or None: then the rules are fixed (ADR 0016 §3).
+        self.governance = governance
         # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
         # may attest. Empty: the open mode, in which any operator may (Amendment 8).
         self.checker_operators: dict[str, str] = dict(checker_operators)
@@ -355,6 +366,8 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
         self._declaring: dict[str, str | None] = {}
         self._block_power_changed: dict[str, int] = {}
         self._init_validators(validators)
+        self.member_events: list[tuple[Any, ...]] = []
+        self._init_members()
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
         # §11.10 item 1). Not state.
@@ -396,6 +409,7 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
         self._attested = set()
         self._block_ids = set()
         self.validator_updates = []
+        self.member_events = []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
         if str(block.height) in self.state.schedule:
             # What is due now changes the state before any operation, so a validation kept by check() was
@@ -407,6 +421,7 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
         if self._block is None:
             raise RuntimeError("no block is open")
         self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
+        self._run_members(self._block.height)  # ADR 0016 §3.1
         self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
@@ -714,6 +729,7 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
             "missedSynthesis": self._validate_missed_synthesis,
             **self._validator_handlers(),
             **self._admission_handlers(),
+            **self._member_handlers(),
             **self._node_handlers(),
             **self._gateway_handlers(),
             **self._incident_handlers(),
@@ -942,6 +958,7 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         self.check_validators()  # Amendment 17
         self.check_admissions()  # ADR 0015
+        self.check_members()  # ADR 0016
         self.check_seats()
         self.check_nodes()  # Amendment 19
         self.check_beacon()  # ADR 0009
