@@ -58,6 +58,8 @@ pip install -e .
 python -m pytest
 ```
 
+With the `test` extra installed, `python -m pytest -n 4 --dist loadfile` runs the tests on four cores, as CI does. A pull request that changes only documents (`README.md`, or Markdown files under `docs/`) runs no tests; a push to `main` always runs all of them.
+
 Run the offline mock evaluation:
 
 ```bash
@@ -176,7 +178,7 @@ go mod download github.com/cometbft/cometbft@v0.40.1 && (cd "$(go env GOMODCACHE
 DGI_COMETBFT_BIN=$HOME/cometbft-bin/cometbft python -m pytest tests/test_cometbft.py -v
 ```
 
-Without `DGI_COMETBFT_BIN` these tests skip themselves. The CometBFT job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists every such test file. It also runs the mock evaluation on four validators with `DGI_ORDERER=cometbft`, and checks that the results equal the single-validator orderer's.
+Without `DGI_COMETBFT_BIN` these tests skip themselves. The CometBFT job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists every such test file, in two parts that run at the same time. It also runs the mock evaluation on four validators with `DGI_ORDERER=cometbft`, and checks that the results equal the single-validator orderer's.
 
 ## Running with real models
 
