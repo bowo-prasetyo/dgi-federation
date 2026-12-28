@@ -52,19 +52,24 @@ HOST = "127.0.0.1"
 BLIND = ANY  # each signed content carries its node's blind (ADR 0005 §6)
 
 
-def free_ports(n: int) -> list[int]:
-    held = [socket.create_server((HOST, 0)) for _ in range(n)]
-    ports = [s.getsockname()[1] for s in held]
-    for s in held:
-        s.close()
-    return ports
+def hold_ports(n: int) -> list[socket.socket]:
+    """``n`` free ports, each kept bound by its socket until that is closed, so that nobody else is given it. It
+    doesn't listen, so a server that sets ``SO_REUSEADDR``, as ours do, can still open the port."""
+    held = []
+    for _ in range(n):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((HOST, 0))
+        held.append(s)
+    return held
 
 
 class Net(LedgerWorld):
     """``LedgerWorld``, with each gateway's server at the address the policy lists, and a store of its own."""
 
     def __init__(self, monkeypatch, n: int = 1, *, via: list[int] | None = None, server: dict | None = None, **over) -> None:
-        self.ports = free_ports(n)
+        self.held = hold_ports(n)
+        self.ports = [s.getsockname()[1] for s in self.held]
         self.stores = [ArtifactStore() for _ in range(n)]
         self.listed = [entry(f"gw-{i}", address=f"{HOST}:{(via or self.ports)[i]}") for i in range(n)]
         super().__init__(monkeypatch, n, gateways=self.listed, **over)
@@ -86,6 +91,8 @@ class Net(LedgerWorld):
         for s in getattr(self, "servers", ()):
             s.shutdown()
             s.server_close()
+        for s in self.held:
+            s.close()
 
     def remote(self, i: int = 0, **kw) -> RemoteGateway:
         return RemoteGateway(self.net, self.listed[i], **{"sleep": self.pauses.append, "timeout": 5.0, **kw})

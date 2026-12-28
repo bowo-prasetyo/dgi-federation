@@ -27,7 +27,7 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
 from test_cometbft import cfg, tasks  # noqa: F401  (fixtures)
-from test_gateway_network import HOST, free_ports
+from test_gateway_network import HOST, hold_ports
 from test_ledger_gateways import _clean, entry, keys_of
 
 import dgi.cometbft.orderer as orderer_module
@@ -66,6 +66,7 @@ class Deployment:
         self.copies, self.retention = copies, retention
         self.cfg, self.tasks, self.dir, self.n = cfg, tasks, tmp_path, n
         self.procs: dict[int, subprocess.Popen] = {}
+        self.held = hold_ports(n)
         self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=extra or n, checker_operators=tuple(
             (op, _key(cfg, None, f"operator-{op}").public) for op in sorted({op for _, op in cfg.checkers})),
                                   params=ConsensusParams(vote_extensions=True, block_interval_ms=200)).init()
@@ -79,7 +80,8 @@ class Deployment:
                                 lambda *a, **kw: NetworkOrderer(net, self.genesis, clock=kw.get("clock", False)))
             self.fed = build_federation(cfg, tasks)
             self.ids = [f"gw-{i}" for i in range(n)]
-            self.listed = [entry(g, address=f"{HOST}:{p}") for g, p in zip(self.ids, free_ports(n), strict=True)]
+            self.listed = [entry(g, address=f"{HOST}:{s.getsockname()[1]}")
+                           for g, s in zip(self.ids, self.held, strict=True)]
             self.set_policy(1, self.listed, new=self.ids)
             for i in range(n):
                 self.serve(i)
@@ -154,6 +156,8 @@ class Deployment:
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=20)
+        for s in self.held:
+            s.close()
         self.net.stop()
 
 
