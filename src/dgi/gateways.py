@@ -140,11 +140,15 @@ def copies_needed(state: RegistryState, grant: dict[str, Any]) -> int:
     one group are one (ADR 0014 §3.1 item 3). 0: its policy asks for no copies, or it has none (ADR 0013 §3.1
     item 3)."""
     policy = policy_at(state, grant["constraints"]["valid_from"])
-    if policy is None or COPIES not in policy:
-        return 0
+    return 0 if policy is None or COPIES not in policy else copies_asked(state, policy)
+
+
+def copies_asked(state: RegistryState, policy: dict[str, Any]) -> int:
+    """:func:`copies_needed` under ``policy``; one gateway must be there to write to even where it asks for no
+    copies."""
     left = {owner_of(state, g["operator_id"]) for g in policy["gateways"]
             if gateway_of(state, g["gateway_id"])["stopped_at"] is None}
-    return max(1, min(policy[COPIES], len(left)))
+    return max(1, min(policy.get(COPIES, 1), len(left)))
 
 
 class GatewayRules:

@@ -387,7 +387,8 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
 
 
 def _report(args: argparse.Namespace, make: Any) -> int:
-    """Print what ``make(genesis, blocks, policy, logs)`` returns, for a ledger and its gateways' logs."""
+    """Print what ``make(genesis, blocks, policy, logs)`` returns, for a ledger and its gateways' logs. 1 if it flags
+    anything."""
     from .config import GATEWAY_ID, gateway_log
     from .consensus import Genesis
     from .gateway import GatewayPolicy
@@ -423,7 +424,7 @@ def _report(args: argparse.Namespace, make: Any) -> int:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    return 1 if report.get("flags") else 0
 
 
 def _cmd_incidents(args: argparse.Namespace) -> int:
@@ -443,6 +444,13 @@ def _cmd_availability(args: argparse.Namespace) -> int:
         return availability(genesis, blocks, logs)
 
     return _report(args, make)
+
+
+def _cmd_dependencies(args: argparse.Namespace) -> int:
+    """What stops if everything that depends on one name fails (ADR 0014 §3.2 items 8 and 9)."""
+    from .dependency_report import dependencies
+
+    return _report(args, lambda genesis, blocks, policy, logs: dependencies(genesis, blocks, args.since))
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
@@ -736,10 +744,11 @@ def _cmd_validators(args: argparse.Namespace) -> int:
           f"cap {cap} per thousand (default {ConsensusParams().max_operator_power_permille})")
     for v in report["validators"]:
         print(f"  {v['address'][:12]} {v['operator_id']:<24} {v['status']:<9} power {v['power']:>6} "
-              f"missed {v['missed']:>5} group {v['group'] or '-':<12} {v['evidence']:<10} provider {v['provider'] or '-':<12} "
+              f"missed {v['missed']:>5} group {v['group'] or '-':<12} {v['evidence']:<10} hosting {','.join(v['dependencies'].get('hosting', ['?'])) or 'none':<12} "
               f"prefix {v['network_prefix'] or '-'}")
     for kind, table in report["shares"].items():
-        print(f"by {kind}: " + ", ".join(f"{n} {s['permille']}" for n, s in table.items()))
+        print(f"by {kind}: " + ", ".join([f"{n} {s['permille']}" for n, s in table.items()] + (
+            [f"undisclosed {report['undisclosed'][kind]['permille']}"] if kind in report["undisclosed"] else [])))
     for flag in report["flags"]:
         print(f"FLAG: {flag}")
     return 1 if report["flags"] else 0
@@ -886,14 +895,20 @@ def main(argv: list[str] | None = None) -> int:
     for name, about, func in (
             ("incidents", "what was done for each incident, from the blocks and the gateways' logs (ADR 0012)", _cmd_incidents),
             ("availability", ("how many copies there are of each artifact of an open workflow, from the blocks and the "
-                              "gateways' logs (ADR 0013)"), _cmd_availability)):
+                              "gateways' logs (ADR 0013)"), _cmd_availability),
+            ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
+                              "anything does (ADR 0014)"), _cmd_dependencies)):
         p = sub.add_parser(name, help=about)
         p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
         p.add_argument("--network-id", help="with --state-dir")
         p.add_argument("--genesis", help="or a CometBFT network's genesis.json")
         p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
-        p.add_argument("--log", action="append", metavar="GATEWAY=FILE",
-                       help="with --genesis: a gateway's log; repeat it")
+        if name == "dependencies":
+            p.add_argument("--since", type=int, metavar="HEIGHT", help="also list what changed after this height")
+            p.set_defaults(log=None)
+        else:
+            p.add_argument("--log", action="append", metavar="GATEWAY=FILE",
+                           help="with --genesis: a gateway's log; repeat it")
         p.set_defaults(func=func)
 
     p = sub.add_parser("gateway", help="an authorization gateway of the ledger, as a process of its own (ADR 0011)")

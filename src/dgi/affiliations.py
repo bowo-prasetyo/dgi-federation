@@ -1,4 +1,4 @@
-"""Which operators have one owner, and how good the evidence is (ADR 0014 §3.1).
+"""Which operators have one owner and how good the evidence is (ADR 0014 §3.1), and what they depend on (§3.2).
 
 A group means common control: whoever is in one counts as one, wherever a rule asks for different operators.
 An operator gets into a group by its own word, with a member's signature unless it starts one, or by a finding
@@ -7,6 +7,7 @@ of the validators (:mod:`dgi.validators`). These functions read the state, and c
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,12 @@ if TYPE_CHECKING:  # pragma: no cover
 # No identifier holds a "/", so no operator's id reads as a group.
 GROUP_PREFIX = "group/"
 CHALLENGED, ATTESTED, DECLARED, UNDECLARED = EVIDENCE_LEVELS = ("challenged", "attested", "declared", "undeclared")
+
+# What an operator can depend on (§3.2 item 7). ``keys``: key management or identity. ``software``: who builds what
+# it runs. A company is named by its domain.
+KINDS = ("hosting", "region", "network", "dns", "keys", "software", "model_api")
+MAX_NAMES = 16  # of one kind
+_NAME = re.compile(r"^(?=.{1,100}\Z)[a-z0-9]([a-z0-9.-]*[a-z0-9])?\Z")
 
 
 def owner(operator_id: str, group: str | None) -> str:
@@ -39,14 +46,35 @@ def members(state: RegistryState, group: str) -> list[str]:
 
 
 def challenged(state: RegistryState, operator_id: str) -> bool:
-    """Is a finding about it proposed, and still open?"""
-    return any(p["kind"] == "affiliation" and p["operator_id"] == operator_id
+    """Is a finding about its owner proposed, and still open?"""
+    return any(p["kind"] == "affiliation" and "group" in p and p["operator_id"] == operator_id
                for p in state.validator_proposals.values())
 
 
 def silent(state: RegistryState, operator_id: str) -> bool:
-    """It has said nothing about itself, and the validators have found nothing."""
-    return operator_id not in state.validator_affiliations
+    """It has said nothing about itself, and the validators have found nothing about its owner."""
+    aff = state.validator_affiliations.get(operator_id)
+    return aff is None or not aff["version"] and aff["evidence_hash"] is None
+
+
+def dependencies_error(said: Any) -> str | None:
+    """Why ``said`` doesn't say what an operator depends on: {kind: names, sorted}. No names: it says that there is
+    none. A kind left out is undisclosed."""
+    if not isinstance(said, dict) or not set(said) <= set(KINDS):
+        return f"dependencies are listed by kind, of {', '.join(KINDS)}"
+    for kind, names in said.items():
+        if not isinstance(names, list) or len(names) > MAX_NAMES \
+                or not all(isinstance(n, str) and _NAME.match(n) for n in names) or names != sorted(set(names)):
+            return (f"{kind} is a sorted list of at most {MAX_NAMES} different lower-case names, such as a company's "
+                    "domain")
+    return None
+
+
+def dependencies_of(state: RegistryState, operator_id: str) -> dict[str, list[str]]:
+    """What an operator depends on, by kind: what the validators found, before what it says itself. A kind that is
+    not here is undisclosed, which never means that there is none (§3.2 item 7)."""
+    aff = state.validator_affiliations.get(operator_id)
+    return {} if aff is None else {**aff["dependencies"], **(aff["found"] or {"dependencies": {}})["dependencies"]}
 
 
 def evidence_level(state: RegistryState, operators: Iterable[str]) -> str:

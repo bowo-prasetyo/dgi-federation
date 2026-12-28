@@ -43,7 +43,9 @@ STATUSES = ("active", "suspended", "exited")
 # \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
 _GROUP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
-_SHORT_TEXT = 200  # characters of a declared region, provider or p2p id
+_SHORT_TEXT = 200  # characters of a declared p2p id
+NOTHING_SAID: dict[str, Any] = {"group": None, "version": 0, "dependencies": {}, "p2p_id": "", "findings": 0,
+                                "found": None, "evidence_hash": None}
 
 MEMBER_PURPOSE = "declareAffiliation/member"  # what a member signs to let an operator into its group
 
@@ -116,12 +118,16 @@ def build_removal_proposal(network_id: str, *, operator_id: str, operator_key: K
 
 
 def build_affiliation_proposal(network_id: str, *, operator_id: str, operator_key: KeyPair, subject: str,
-                               group: str | None, version: int, evidence_hash: str,
-                               valid_until: int) -> dict[str, Any]:
+                               version: int, evidence_hash: str, valid_until: int, group: str | None = None,
+                               dependencies: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """``proposeAffiliation``: the validators' finding that operator ``subject`` belongs to ``group``, or stands alone
     (None), once approved (ADR 0014 §3.1 item 2). ``version``: the next of the findings about it. ``evidence_hash``:
-    of the evidence, which stays off the ledger."""
-    body = {"network_id": network_id, "operator_id": operator_id, "subject": subject, "group": group,
+    of the evidence, which stays off the ledger. With ``dependencies``, the finding is about those instead: they stand
+    before what the operator says of the same kinds, until the next finding about dependencies (§3.2 item 7)."""
+    if dependencies is not None and group is not None:
+        raise ValueError("a finding is about the owner or about dependencies")
+    found = {"group": group} if dependencies is None else {"dependencies": dependencies}
+    body = {"network_id": network_id, "operator_id": operator_id, "subject": subject, **found,
             "version": version, "evidence_hash": evidence_hash, "valid_until": valid_until}
     return _signed(network_id, "proposeAffiliation", body, operator_key)
 
@@ -149,13 +155,14 @@ def build_exit(network_id: str, *, operator_id: str, operator_key: KeyPair, vali
 
 
 def build_affiliation(network_id: str, *, operator_id: str, operator_key: KeyPair, group: str | None,
-                      version: int, region: str = "", provider: str = "", p2p_id: str = "",
+                      version: int, dependencies: dict[str, list[str]] | None = None, p2p_id: str = "",
                       member: tuple[str, KeyPair] | None = None) -> dict[str, Any]:
     """``declareAffiliation``: an operator declares who has common control of it, its group (None: it stands alone)
-    and, optionally, where it runs and its CometBFT node id, for the diversity report (§34.3 items 6 and 9).
+    and, optionally, what it depends on, by kind (ADR 0014 §3.2 item 7), and its CometBFT node id, for the reports
+    (§34.3 item 9).
     ``member``: an operator of the group and its key, which signs too when another joins (ADR 0014 §3.1 item 2)."""
     body = {"network_id": network_id, "operator_id": operator_id, "group": group, "version": version,
-            "region": region, "provider": provider, "p2p_id": p2p_id}
+            "dependencies": dependencies or {}, "p2p_id": p2p_id}
     if member is None:
         return _signed(network_id, "declareAffiliation", body, operator_key)
     body["member"] = member[0]
@@ -430,7 +437,9 @@ class ValidatorRules:
             "power": changes[body["validator_key"]], "last_change": body["last_change"]})
 
     def _validate_affiliation_proposal(self, payload: Any):
-        body = self._body(payload, {"network_id", "operator_id", "subject", "group", "version", "evidence_hash",
+        asked = payload.get("body") if isinstance(payload, dict) else None
+        about = "dependencies" if isinstance(asked, dict) and "dependencies" in asked else "group"
+        body = self._body(payload, {"network_id", "operator_id", "subject", about, "version", "evidence_hash",
                                     "valid_until"},
                           {"operator_signature"}, "affiliation proposal")
         op = self._operator_signed(body, payload, "proposeAffiliation")
@@ -439,7 +448,10 @@ class ValidatorRules:
         subject = body["subject"]
         if not isinstance(subject, str) or subject not in self.state.operators:
             raise _error(f"operator {subject} is not registered")
-        self._check_group(body["group"])
+        if about == "group":
+            self._check_group(body["group"])
+        else:
+            self._check_dependencies(body["dependencies"])
         if not isinstance(body["evidence_hash"], str) or not _HASH.match(body["evidence_hash"]):
             raise _error("evidence_hash is the hash of the finding's evidence (ADR 0014 §3.1 item 5)")
         # Counted apart from the operator's own versions: it could else outrun every finding by declaring again.
@@ -450,7 +462,7 @@ class ValidatorRules:
         self._valid_until(body["valid_until"])
         self._one_open(op)
         return self._open_proposal("proposeAffiliation", body, {
-            "kind": AFFILIATION, "subject": f"operator:{subject}", "operator_id": subject, "group": body["group"],
+            "kind": AFFILIATION, "subject": f"operator:{subject}", "operator_id": subject, about: body[about],
             "version": body["version"], "evidence_hash": body["evidence_hash"], "last_change": None})
 
     def _validate_approval(self, payload: Any):
@@ -523,19 +535,22 @@ class ValidatorRules:
         if group is not None and not (isinstance(group, str) and _GROUP.match(group)):
             raise _error("group is an identifier, or null for an operator's own group")
 
+    def _check_dependencies(self, said: Any) -> None:
+        if wrong := affiliations.dependencies_error(said):
+            raise _error(f"{wrong} (ADR 0014 §3.2 item 7)")
+
     def _validate_affiliation(self, payload: Any):
         joins = isinstance(payload, dict) and "member_signature" in payload
-        body = self._body(payload, {"network_id", "operator_id", "group", "version", "region", "provider", "p2p_id"}
+        body = self._body(payload, {"network_id", "operator_id", "group", "version", "dependencies", "p2p_id"}
                           | ({"member"} if joins else set()),
                           {"operator_signature"} | ({"member_signature"} if joins else set()), "affiliation",
                           needs_validators=False)  # any operator may say it, on any network (ADR 0014 §3.1 item 6)
         op = self._operator_signed(body, payload, "declareAffiliation")
         self._check_group(body["group"])
-        for name in ("region", "provider", "p2p_id"):
-            if not isinstance(body[name], str) or len(body[name]) > _SHORT_TEXT:
-                raise _error(f"{name} is text of at most {_SHORT_TEXT} characters")
-        now = self.state.validator_affiliations.get(op, {"group": None, "version": 0, "findings": 0,
-                                                         "evidence_hash": None})
+        self._check_dependencies(body["dependencies"])
+        if not isinstance(body["p2p_id"], str) or len(body["p2p_id"]) > _SHORT_TEXT:
+            raise _error(f"p2p_id is text of at most {_SHORT_TEXT} characters")
+        now = self.state.validator_affiliations.get(op, NOTHING_SAID)
         if not _int(body["version"]) or body["version"] != now["version"] + 1:
             raise _error(f"operator {op}'s affiliation is at version {now['version']}: a declaration is version "
                          f"{now['version'] + 1}")
@@ -547,8 +562,8 @@ class ValidatorRules:
 
         def commit() -> None:  # accepted even if it puts a group above the cap (§34.3 item 5)
             self.state.validator_affiliations[op] = {
-                **{k: body[k] for k in ("group", "version", "region", "provider", "p2p_id")},
-                "findings": now["findings"], "evidence_hash": None if moves else now["evidence_hash"]}
+                **{k: body[k] for k in ("group", "version", "dependencies", "p2p_id")},
+                "findings": now["findings"], "found": now["found"], "evidence_hash": None if moves else now["evidence_hash"]}
         return commit
 
     def _check_admission(self, op: str, held: str | None, body: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -560,7 +575,7 @@ class ValidatorRules:
         inside = members(self.state, group)
         if "member" not in body:
             # A name that an open finding gives is taken too, so that nobody gets in ahead of whom it is about.
-            if inside or any(p["kind"] == AFFILIATION and p["group"] == group
+            if inside or any(p["kind"] == AFFILIATION and p.get("group") == group
                              for p in self.state.validator_proposals.values()):
                 raise _error(f"group {group} is in use: an operator of it signs too when another joins "
                              "(ADR 0014 §3.1 item 2)")
@@ -625,12 +640,12 @@ class ValidatorRules:
             return
         if kind == AFFILIATION:
             op = prop["operator_id"]
-            aff = state.validator_affiliations.get(op) or {"version": 0, "region": "", "provider": "", "p2p_id": "",
-                                                           "findings": 0}
+            aff = state.validator_affiliations.get(op, NOTHING_SAID)
             if aff["findings"] + 1 != prop["version"]:
                 return
-            state.validator_affiliations[op] = {**aff, "group": prop["group"], "findings": prop["version"],
-                                                "evidence_hash": prop["evidence_hash"]}
+            found = {k: prop[k] for k in ("group", "evidence_hash")} if "group" in prop else \
+                {"found": {k: prop[k] for k in ("dependencies", "evidence_hash")}}
+            state.validator_affiliations[op] = {**aff, "findings": prop["version"], **found}
             return
         if kind == ADMIT:
             if key in state.validators or key in self._other_keys():
@@ -744,26 +759,28 @@ def validator_report(state: RegistryState, params: ConsensusParams, height: int,
         rows.append({"validator_key": key, "address": rec["address"], "operator_id": rec["operator_id"],
                      "status": rec["status"], "power": p, "missed": rec["missed"], "last_change": rec["last_change"],
                      "group": aff.get("group"), "evidence": affiliations.evidence_level(state, [rec["operator_id"]]),
-                     "evidence_hash": aff.get("evidence_hash"), "region": aff.get("region", ""), "provider": aff.get("provider", ""),
-                     "p2p_id": aff.get("p2p_id", "")})
+                     "evidence_hash": aff.get("evidence_hash"),
+                     "dependencies": affiliations.dependencies_of(state, rec["operator_id"]), "p2p_id": aff.get("p2p_id", "")})
     total = sum(r["power"] for r in rows)
 
-    def shares(label) -> dict[str, int]:
+    def shares(names) -> dict[str, int]:
         out: dict[str, int] = {}
         for r in rows:
-            name = label(r)
-            if r["power"] > 0 and name:
+            for name in names(r) if r["power"] > 0 else ():
                 out[name] = out.get(name, 0) + r["power"]
         return out
 
+    def share(p: int) -> dict[str, int]:
+        return {"power": p, "permille": 1000 * p // total if total else 0}
+
     tables = {
-        "operator": shares(lambda r: r["operator_id"]),
-        "group": shares(lambda r: r["group"] or f"(operator {r['operator_id']})"),
-        "provider": shares(lambda r: r["provider"]),
-        "region": shares(lambda r: r["region"]),
+        "operator": shares(lambda r: [r["operator_id"]]),
+        "group": shares(lambda r: [r["group"] or f"(operator {r['operator_id']})"]),
+        **{kind: shares(lambda r, kind=kind: r["dependencies"].get(kind, ())) for kind in affiliations.KINDS},
     }
+    undisclosed = {kind: sum(r["power"] for r in rows if kind not in r["dependencies"]) for kind in affiliations.KINDS}
     if peers is not None:
-        tables["network_prefix"] = shares(lambda r: network_prefix(peers[r["p2p_id"]]) if r["p2p_id"] in peers else "")
+        tables["network_prefix"] = shares(lambda r: [network_prefix(peers[r["p2p_id"]])] if r["p2p_id"] in peers else [])
     flags = []
     for kind, table in tables.items():
         if kind == "region":
@@ -775,7 +792,7 @@ def validator_report(state: RegistryState, params: ConsensusParams, height: int,
         flags.append(f"{len(tables['group'])} operators hold power, those of one group counting as one, fewer than "
                      f"{params.min_validator_operators}")
     return {"height": height, "total_power": total, "cap_permille": cap, "validators": rows,
-            "shares": {k: {n: {"power": p, "permille": 1000 * p // total if total else 0} for n, p in sorted(t.items())}
-                       for k, t in tables.items()},
+            "shares": {k: {n: share(p) for n, p in sorted(t.items())} for k, t in tables.items()},
+            "undisclosed": {k: share(p) for k, p in undisclosed.items()},
             "proposals": {pid: {k: v for k, v in p.items()} for pid, p in sorted(state.validator_proposals.items())},
             "flags": flags}

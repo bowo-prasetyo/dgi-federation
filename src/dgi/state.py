@@ -228,8 +228,9 @@ class RegistryState:
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
-    # 0 if there is none, "region", "provider", "p2p_id", "findings": how many the validators have made about it,
-    # "evidence_hash": of the last one's evidence while it stands, else None}.
+    # 0 if there is none, "dependencies": those it declared, by kind (§3.2 item 7), "p2p_id", "findings": how many the
+    # validators have made about it, "evidence_hash": of the last one about its group while it stands, else None,
+    # "found": None, or {"dependencies", "evidence_hash"} of the last one about those}.
     validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Gateways (ADR 0011 §3.1): gateway_id -> {"operator_id", "public_key", "tls_public_key", "stopped_at",
     # "anchor": None or {"seq", "head", "height"}}, never removed; every key one has held -> its gateway.

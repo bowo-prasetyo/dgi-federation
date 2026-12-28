@@ -76,7 +76,7 @@ def finding(c: Chain, subject: int, group: str | None, *, by: int = 0, version: 
     known = c.m.state.validator_affiliations.get(f"op-{subject}", {"findings": 0})
     return build_affiliation_proposal(NET, operator_id=f"op-{by}", operator_key=c.okeys[by], subject=f"op-{subject}",
                                       group=group, version=version or known["findings"] + 1,
-                                      evidence_hash=kw.pop("evidence_hash", PROOF), valid_until=c.until())
+                                      evidence_hash=kw.pop("evidence_hash", PROOF), valid_until=c.until(), **kw)
 
 
 def find(c: Chain, subject: int, group: str | None, *who: int, **kw) -> str:
@@ -160,7 +160,7 @@ def test_a_signature_of_a_stranger_or_for_something_else_lets_nobody_in():
     c.refused("declareAffiliation", said(c, 1, "acme", member=1), "op-1 is not in group acme")
     c.refused("declareAffiliation", said(c, 1, "nobody", member=0), "op-0 is not in group nobody")
     good, third, provider = said(c, 1, "acme", member=0), said(c, 2, "acme", member=0), \
-        said(c, 1, "acme", member=0, provider="x")
+        said(c, 1, "acme", member=0, dependencies={"dns": ["x"]})
     for other in (third, provider):  # for another operator, or another declaration of this one
         c.refused("declareAffiliation", {**good, "member_signature": other["member_signature"]}, "invalid member")
     c.refused("declareAffiliation", {**good, "member_signature": c.okeys[2].sign(NET, MEMBER_PURPOSE, good["body"])},
@@ -177,8 +177,8 @@ def test_nobody_leaves_or_changes_a_group_by_its_own_word():
     say(c, 2, "other")
     for payload in (said(c, 1, None), said(c, 1, "fresh"), said(c, 1, "other", member=2)):
         c.refused("declareAffiliation", payload, "only a finding of the validators takes it out")
-    say(c, 1, "acme", provider="hetzner")  # it may say more, with no other signature
-    assert c.m.state.validator_affiliations["op-1"]["provider"] == "hetzner"
+    say(c, 1, "acme", dependencies={"hosting": ["hetzner.com"]})  # it may say more, with no other signature
+    assert c.m.state.validator_affiliations["op-1"]["dependencies"] == {"hosting": ["hetzner.com"]}
     c.refused("declareAffiliation", said(c, 1, "acme", member=0), "only when an operator joins")
 
 
@@ -237,13 +237,13 @@ def test_a_finding_is_neither_undone_nor_outrun_by_its_subject():
     say(c, 1, None)
     payload = finding(c, 1, "acme")
     c.ok(("proposeAffiliation", payload))
-    say(c, 1, None, provider="x")  # its own versions move on, and the finding still passes
+    say(c, 1, None, dependencies={"dns": ["x"]})  # its own versions move on, and the finding still passes
     c.approve(proposal_id("proposeAffiliation", payload["body"]), 0, 1, 2)
     assert groups(c)["op-1"] == "acme"
     c.refused("declareAffiliation", said(c, 1, None), "only a finding")
-    say(c, 1, "acme", region="de")
+    say(c, 1, "acme", dependencies={"region": ["de"]})
     rec = c.m.state.validator_affiliations["op-1"]
-    assert (rec["region"], rec["evidence_hash"], rec["version"], rec["findings"]) == ("de", PROOF, 3, 1)
+    assert (rec["dependencies"]["region"], rec["evidence_hash"], rec["version"], rec["findings"]) == (["de"], PROOF, 3, 1)
 
 
 def test_of_two_findings_about_one_operator_the_first_to_pass_applies():

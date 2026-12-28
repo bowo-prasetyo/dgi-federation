@@ -20,6 +20,45 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$",
       "description": "An Ed25519 signature, base64url without padding, in its canonical spelling: the unused bits of the last character are zero (ADR 0007 §39)."
+    },
+    "names": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What an operator depends on, by kind (ADR 0014 §3.2 item 7). An empty list says that there is none; a kind left out is undisclosed.",
+      "properties": {
+        "dns": {
+          "$ref": "#/$defs/names"
+        },
+        "hosting": {
+          "$ref": "#/$defs/names"
+        },
+        "keys": {
+          "$ref": "#/$defs/names"
+        },
+        "model_api": {
+          "$ref": "#/$defs/names"
+        },
+        "network": {
+          "$ref": "#/$defs/names"
+        },
+        "region": {
+          "$ref": "#/$defs/names"
+        },
+        "software": {
+          "$ref": "#/$defs/names"
+        }
+      }
     }
   }
 }

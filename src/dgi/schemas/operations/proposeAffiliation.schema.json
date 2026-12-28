@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/proposeAffiliation.schema.json",
   "title": "proposeAffiliation",
-  "description": "A finding that an operator belongs to a group or stands alone, proposed by a validator's operator, which takes effect once approved (ADR 0007 \u00a734, ADR 0014 \u00a73.1).",
+  "description": "A finding of what group an operator belongs to, or of what it depends on, proposed by a validator's operator, which takes effect once approved (ADR 0007 \u00a734, ADR 0014 \u00a73).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,7 +15,6 @@
       "additionalProperties": false,
       "required": [
         "evidence_hash",
-        "group",
         "network_id",
         "operator_id",
         "subject",
@@ -23,6 +22,9 @@
         "version"
       ],
       "properties": {
+        "dependencies": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/dependencies"
+        },
         "evidence_hash": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
         },
@@ -48,7 +50,19 @@
         "version": {
           "type": "integer"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "group"
+          ]
+        },
+        {
+          "required": [
+            "dependencies"
+          ]
+        }
+      ]
     },
     "operator_signature": {
       "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
