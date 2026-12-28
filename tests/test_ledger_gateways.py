@@ -54,7 +54,6 @@ from dgi.snapshot import restore_state
 from dgi.validators import (
     build_affiliation,
     build_approval,
-    build_validator_proposal,
     proposal_id,
 )
 
@@ -265,9 +264,7 @@ def test_an_operator_with_a_gateway_registers_no_node_and_a_gateways_keys_are_no
     for k in (log, tls):
         c.refused("registerNode", build_registration(NET, spec("new"), key("new"), k), "a gateway's")
         c.refused("registerNode", build_registration(NET, spec("new"), k, key("n")), "a gateway's")
-        c.refused("proposeValidator", build_validator_proposal(NET, operator_id="op-0", operator_key=c.okeys[0],
-                                                               validator_key=k, power=1, valid_until=c.until()),
-                  "gateway key")
+        c.refused("applyValidator", c.application("op-0", c.okeys[0], k, power=1), "gateway key")
         c.refused("registerChecker", build_checker_registration(
             NET, checker_id="chk", operator_id="new", operator_key=key("new"), checker_key=k,
             environment={"software_hash": HEAD, "dependencies": {}}), "a gateway's")

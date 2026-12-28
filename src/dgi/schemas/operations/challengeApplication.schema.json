@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/challengeApplication.schema.json",
+  "title": "challengeApplication",
+  "description": "A registered operator's challenge to an application to become a validator (ADR 0015 \u00a73.1 item 3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "application_id",
+        "evidence_hash",
+        "network_id",
+        "operator_id",
+        "reason_code"
+      ],
+      "properties": {
+        "application_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "evidence_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "conflict_of_interest",
+            "false_statement",
+            "key_custody",
+            "not_independent",
+            "not_operational",
+            "other",
+            "undisclosed"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

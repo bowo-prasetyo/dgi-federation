@@ -2636,7 +2636,7 @@ The intelligence work and consensus are separate roles (§3). A node registers, 
 
 2. **A consensus key is a key of its own.** It is never a node, operator, checker, requester or supplier key, and a key once used by a validator is never used again, by any validator. Every operation that brings in a consensus key carries a proof of possession, signed by it.
 
-3. **Five operations change the set.** Each is signed by the operator it concerns, and each but the last two is applied only once approved (item 4):
+3. *(Amended by [ADR 0015](0015-validator-admission-and-terms.md) §3.1: `applyValidator`, public votes and a trial replace `proposeValidator`; a removal and a return give a reason; an operator's approval of its own power or return doesn't count; and missed blocks stay with a validator that changes its key.)* **Five operations change the set.** Each is signed by the operator it concerns, and each but the last two is applied only once approved (item 4):
 
    | Operation | Signed by | Approval | What it does |
    |---|---|---|---|

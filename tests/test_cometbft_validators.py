@@ -21,18 +21,15 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
 
 from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
 
+from dgi.admission import application_id, build_application, build_vote
+from dgi.canonical import hash_value
+from dgi.consensus import ConsensusParams
 from dgi.keys import KeyPair
 from dgi.orderer import encode_operation
-from dgi.provenance import ModelProvenance, NodeSpec, RuntimeProvenance
-from dgi.registry import CODE_APPLIED, build_registration
-from dgi.validators import (
-    address_of,
-    build_approval,
-    build_exit,
-    build_validator_proposal,
-    proposal_id,
-)
+from dgi.registry import CODE_APPLIED
+from dgi.validators import address_of, build_affiliation, build_exit
 
+NOTICE, TRIAL = 5, 12
 NEW = 4  # the node that is not a validator at the genesis
 
 
@@ -42,12 +39,21 @@ def _commit(chain: Chain, operation: str, payload: dict) -> int:
     return height
 
 
-def _register_operator(chain: Chain, i: int) -> None:
-    """Operator ``i`` of the harness registers a node: operators are registered that way."""
-    spec = NodeSpec(node_id=f"validator-host-{i}", operator_id=chain.net.validator_operator(i), role="hypothesis",
-                    model=ModelProvenance("m", "fam", "mock"), runtime=RuntimeProvenance("rt", "1"))
-    node_key = KeyPair.from_seed(hashlib.sha256(f"{chain.net_id}/host-{i}".encode()).digest())
-    _commit(chain, "registerNode", build_registration(chain.net_id, spec, chain.net.operator_key(i), node_key))
+def _apply(chain: Chain, i: int, vkey: KeyPair, power: int) -> tuple[str, int]:
+    """Operator ``i`` of the harness, which needs no node of the federation, applies with this key (ADR 0015)."""
+    net, op = chain.net, chain.net.validator_operator(i)
+    number = net.applications = getattr(net, "applications", 0) + 1
+    payload = build_application(
+        chain.net_id, operator_id=op, operator_key=net.operator_key(i), validator_key=vkey, power=power, number=number,
+        disclosure_hash=hash_value("disclosure"), valid_until=net.committed(0) + 5000,
+        affiliation=build_affiliation(chain.net_id, operator_id=op, operator_key=net.operator_key(i), group=None,
+                                      version=number))
+    return application_id(payload["body"]), _commit(chain, "applyValidator", payload)
+
+
+def _vote(chain: Chain, aid: str, i: int) -> int:
+    return _commit(chain, "voteOnApplication", build_vote(chain.net_id, application_id=aid, number=1,
+                                                          validator_key=chain.net.consensus_key(i)))
 
 
 def _checkpoint(chain: Chain, role: str) -> None:
@@ -62,7 +68,8 @@ def _signers(chain: Chain, height: int) -> set[str]:
 
 @pytest.fixture
 def five(cfg, tasks, tmp_path):  # noqa: F811  (the fixtures imported above)
-    c = Chain(cfg, tasks, tmp_path / "net", extra=1)
+    params = ConsensusParams(vote_extensions=True, block_interval_ms=300, application_notice=NOTICE, validator_trial=TRIAL)
+    c = Chain(cfg, tasks, tmp_path / "net", extra=1, params=params, powers=[10] * 4)
     try:
         yield c
     finally:
@@ -77,25 +84,39 @@ def test_a_fifth_validator_is_admitted_then_one_exits_with_a_workflow_running(fi
     genesis_set = net.validators(0, net.height(0))
     assert len(genesis_set) == 4 and net.validator_address(NEW) not in genesis_set
 
-    _register_operator(chain, NEW)
+    # A newcomer that never starts (ADR 0015 §6 check 5): out after its trial, and the chain goes on.
+    absent = KeyPair.from_seed(hashlib.sha256(f"{chain.net_id}/absent".encode()).digest())
+    aid, h = _apply(chain, NEW, absent, power=10)
+    net.wait_height(h + NOTICE, 0)
+    for i in (0, 1, 2):
+        h = _vote(chain, aid, i)
+    net.wait_height(h + TRIAL + 5, 0)
+    out = next(r for r in net.report()["validators"] if r["address"] == address_of(absent.public))
+    assert out["status"] == "exited" and out["trial"]["result"] == "failed" and out["trial"]["signed"] == 0
+    assert address_of(absent.public) in net.validators(0, h + 2)
+    assert net.validators(0, net.height(0)) == genesis_set
+
     vkey = net.consensus_key(NEW)
-    proposal = build_validator_proposal(chain.net_id, operator_id=net.validator_operator(NEW),
-                                        operator_key=net.operator_key(NEW), validator_key=vkey, power=1,
-                                        valid_until=net.committed(0) + 5000)
-    _commit(chain, "proposeValidator", proposal)
-    pid = proposal_id("proposeValidator", proposal["body"])
+    aid, h = _apply(chain, NEW, vkey, power=10)
+    net.wait_height(h + NOTICE, 0)
     for i in (0, 1):  # two of four: not more than two thirds, so nothing changes
-        _commit(chain, "approveValidatorChange", build_approval(chain.net_id, proposal_id=pid,
-                                                                validator_key=net.consensus_key(i)))
-    assert len(net.report()["validators"]) == 4
-    h = _commit(chain, "approveValidatorChange", build_approval(chain.net_id, proposal_id=pid,
-                                                                validator_key=net.consensus_key(2)))
+        _vote(chain, aid, i)
+    assert not [r for r in net.report()["validators"] if r["address"] == net.validator_address(NEW)]
+    h = _vote(chain, aid, 2)
     net.wait_height(h + 3, 0)
     assert net.validators(0, h + 1) == genesis_set  # the update returned at h is CometBFT's from h + 2
     assert net.validators(0, h + 2) == sorted(genesis_set + [net.validator_address(NEW)])
     net.wait(lambda: net.validator_address(NEW) in _signers(chain, net.height(0) - 1), timeout=60,
              what="the admitted validator to sign a commit")
+
+    def judged():
+        return next(r for r in net.report()["validators"] if r["address"] == net.validator_address(NEW))["trial"]["result"]
+    assert net.wait(judged, timeout=60, what="the end of the trial") == "passed"
+    net.wait_height(net.height(0) + 3, 0)
     report = net.report()
+    assert {r["power"] for r in report["validators"] if r["status"] == "active"} == {10}
+    powers = net.rpc(0, "validators", height=net.height(0) - 1)["validators"]
+    assert sorted(int(v["voting_power"]) for v in powers) == [10] * 5
     assert {r["operator_id"] for r in report["validators"] if r["power"]} == {net.validator_operator(i)
                                                                              for i in range(5)}
     assert report["flags"] == []

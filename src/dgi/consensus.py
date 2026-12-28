@@ -38,6 +38,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import struct
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
@@ -119,6 +120,11 @@ class ConsensusParams:
     max_operator_power_permille: int = 250
     min_validator_operators: int = 4
     validator_proposal_window: int = 10000
+    # An application to become a validator is open to view this many heights before the validators vote on it, and ends
+    # at most this many after it is made; an accepted validator has power 1 for this many blocks (ADR 0015 §3.3):
+    application_notice: int = 100000
+    application_life: int = 5000000
+    validator_trial: int = 1000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -187,10 +193,12 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
                  "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
-                 "max_beacon_rounds_per_block"):
+                 "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
+    if params.application_notice >= params.application_life:
+        raise GenesisError("application_notice must be below application_life: nobody could vote (ADR 0015 §3.3)")
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
     if params.max_beacon_rounds_per_block > params.g_max:
@@ -332,8 +340,13 @@ class Genesis:
     validator_operators: tuple[tuple[str, str, str], ...] = ()
     # The beacon (ADR 0009 §3 item 1): a drand network's chain information, or None for the stand-in.
     beacon: DrandChain | None = None
+    # The hash of the document that says what is asked of a validator (ADR 0015 §3.1 item 2), or None.
+    validator_criteria: str | None = None
 
     def __post_init__(self) -> None:
+        if self.validator_criteria is not None and not (isinstance(self.validator_criteria, str) and re.fullmatch(
+                r"sha256:[0-9a-f]{64}", self.validator_criteria)):
+            raise GenesisError("validator_criteria is the hash of a document (ADR 0015 §3.1 item 2)")
         if self.params.vote_extensions and not self.validators:
             raise GenesisError("vote extensions need a validator set")
         if self.recoveries and not self.params.vote_extensions:
@@ -386,7 +399,8 @@ class Genesis:
                                             for k, o, ok in self.validator_operators]}
                    if self.validator_operators else {}),
                 # Named only on a drand network, so a stand-in genesis keeps its form (ADR 0009 §3 item 9).
-                **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {})}
+                **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {}),
+                **({"validator_criteria": self.validator_criteria} if self.validator_criteria is not None else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:

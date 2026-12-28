@@ -301,7 +301,8 @@ def test_the_fewest_validator_operators_are_counted_by_groups():
     def remove(i: int) -> dict:
         k = c.vkeys[i].public
         return build_removal_proposal(NET, operator_id="op-0", operator_key=c.okeys[0], validator_key=k, action="remove",
-                                      last_change=c.m.state.validators[k]["last_change"], valid_until=c.until())
+                                      last_change=c.m.state.validators[k]["last_change"], valid_until=c.until(),
+                                      reason_code="other", evidence_hash=PROOF)
 
     assert c.m.check("proposeValidatorRemoval", remove(4), keep=False).applied  # four of five are left
     say(c, 0, "acme")

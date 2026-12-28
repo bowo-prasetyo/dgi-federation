@@ -11,6 +11,8 @@ from dataclasses import replace
 
 import pytest
 
+from dgi.admission import application_id, build_application, build_vote
+from dgi.affiliations import silent
 from dgi.canonical import hash_value
 from dgi.consensus import (
     ConsensusParams,
@@ -41,12 +43,13 @@ from dgi.validators import (
     build_power_proposal,
     build_removal_proposal,
     build_rotation,
-    build_validator_proposal,
     proposal_id,
     validator_report,
 )
 
 NET = "validators-test"
+NOTICE, LIFE, TRIAL = 2, 60, 4
+WHY = {"reason_code": "not_signing", "evidence_hash": hash_value("why")}  # what a removal has to give
 
 
 def key(name: str) -> KeyPair:
@@ -63,7 +66,8 @@ class Chain:
     """A state machine with ``n`` genesis validators, validator i on operator ``op-i``."""
 
     def __init__(self, n: int = 4, power: int = 10, params: ConsensusParams | None = None) -> None:
-        self.params = params or ConsensusParams()
+        self.params = replace(params or ConsensusParams(), application_notice=NOTICE, application_life=LIFE,
+                              validator_trial=TRIAL)
         self.vkeys = [key(f"validator-{i}") for i in range(n)]
         self.okeys = [key(f"operator-{i}") for i in range(n)]
         self.genesis = Genesis(NET, tuple(Validator(raw(k), power) for k in self.vkeys), self.params,
@@ -111,11 +115,42 @@ class Chain:
     def until(self) -> int:
         return self.height + 50
 
-    def propose_admission(self, operator: str, okey: KeyPair, vkey: KeyPair, power: int = 10) -> str:
-        payload = build_validator_proposal(NET, operator_id=operator, operator_key=okey, validator_key=vkey,
-                                           power=power, valid_until=self.until())
-        self.ok(("proposeValidator", payload))
-        return proposal_id("proposeValidator", payload["body"])
+    def application(self, operator: str, okey: KeyPair, vkey: KeyPair, power: int = 10, **kw) -> dict:
+        """An operator that hasn't said who controls it says in its application that it stands alone."""
+        kw = {"number": self.m.state.validator_applicants.get(operator, {"number": 0})["number"] + 1,
+              "valid_until": self.until(), "disclosure_hash": hash_value("disclosure"), **kw}
+        if "affiliation" not in kw and silent(self.m.state, operator):
+            kw["affiliation"] = build_affiliation(NET, operator_id=operator, operator_key=okey, group=None, version=1)
+        return build_application(NET, operator_id=operator, operator_key=okey, validator_key=vkey, power=power, **kw)
+
+    def apply(self, operator: str, okey: KeyPair, vkey: KeyPair, power: int = 10, **kw) -> str:
+        payload = self.application(operator, okey, vkey, power, **kw)
+        self.ok(("applyValidator", payload))
+        return application_id(payload["body"])
+
+    def ballot(self, aid: str, who: KeyPair, reason_code: str | None = None) -> tuple[str, dict]:
+        last = self.m.state.validator_applications[aid]["votes"].get(who.public, {"number": 0})["number"]
+        return "voteOnApplication", build_vote(NET, application_id=aid, validator_key=who, number=last + 1,
+                                               reason_code=reason_code,
+                                               evidence_hash=reason_code and hash_value("evidence"))
+
+    def vote(self, aid: str, *who: int, reason_code: str | None = None) -> None:
+        self.ok(*[self.ballot(aid, self.vkeys[i], reason_code) for i in who])
+
+    def pass_until(self, height: int) -> None:
+        while self.height < height:
+            self.ok()
+
+    def admit(self, operator: str, okey: KeyPair, vkey: KeyPair, power: int = 10, voters: tuple[int, ...] = (0, 1, 2)
+              ) -> None:
+        """Apply, wait, vote, and sign through the trial: the power is in force when this returns."""
+        aid = self.apply(operator, okey, vkey, power)
+        self.pass_until(self.height + NOTICE)
+        self.vote(aid, *voters)
+        assert self.m.state.validator_on_trial == vkey.public
+        while self.m.state.validator_on_trial is not None:
+            self.ok()
+        self.ok()
 
     def approve(self, pid: str, *who: int) -> None:
         self.ok(*[("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=self.vkeys[i]))
@@ -153,21 +188,17 @@ def test_an_admission_needs_a_proof_of_possession_and_a_key_never_used_for_anyth
     c = Chain()
     op4 = c.new_operator("op-4")
     fresh = key("validator-4")
-    forged = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=fresh, power=10,
-                                      valid_until=c.until())
-    forged["validator_signature"] = key("someone-else").sign(NET, "proposeValidator/proof-of-possession",
+    forged = c.application("op-4", op4, fresh, 10)
+    forged["validator_signature"] = key("someone-else").sign(NET, "applyValidator/proof-of-possession",
                                                              forged["body"])
-    c.refused("proposeValidator", forged, "proof of possession")
-    used = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=c.vkeys[0], power=10,
-                                    valid_until=c.until())
-    c.refused("proposeValidator", used, "used before")
+    c.refused("applyValidator", forged, "proof of possession")
+    used = c.application("op-4", op4, c.vkeys[0], 10)
+    c.refused("applyValidator", used, "used before")
     node_key = key(f"node-{c.nodes}")  # op-4's node
-    as_node = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=node_key, power=10,
-                                       valid_until=c.until())
-    c.refused("proposeValidator", as_node, "must not be a node, operator")
-    as_operator = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=op4, power=10,
-                                           valid_until=c.until())
-    c.refused("proposeValidator", as_operator, "must not be a node, operator")
+    as_node = c.application("op-4", op4, node_key, 10)
+    c.refused("applyValidator", as_node, "must not be a node, operator")
+    as_operator = c.application("op-4", op4, op4, 10)
+    c.refused("applyValidator", as_operator, "must not be its operator's key")
 
 
 def respelled(public: str) -> str:
@@ -184,47 +215,12 @@ def test_a_key_already_used_is_refused_under_another_spelling():
     op4 = c.new_operator("op-4")
     node_key = key(f"node-{c.nodes}")
     for holder in (c.vkeys[0], node_key, op4):
-        payload = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=holder,
-                                           power=10, valid_until=c.until())
+        payload = c.application("op-4", op4, holder, 10)
         body = dict(payload["body"], validator_key=respelled(holder.public))
         assert body["validator_key"] != holder.public and raw(holder) == raw(holder)
-        payload = {"body": body, "operator_signature": op4.sign(NET, "proposeValidator", body),
-                   "validator_signature": holder.sign(NET, "proposeValidator/proof-of-possession", body)}
-        c.refused("proposeValidator", payload, "a validator key is an Ed25519 public key")
-
-
-def test_an_admission_approved_by_two_thirds_or_less_is_not_applied_and_expires():
-    c = Chain()
-    op4 = c.new_operator("op-4")
-    payload = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
-                                       power=10, valid_until=c.height + 6)
-    c.ok(("proposeValidator", payload))
-    pid = proposal_id("proposeValidator", payload["body"])
-    c.approve(pid, 0, 1)  # 20 of 40: not more than two thirds
-    assert pid in c.m.state.validator_proposals and len(c.m.state.validators) == 4
-    while c.height < payload["body"]["valid_until"]:
-        c.ok()
-    assert pid not in c.m.state.validator_proposals  # expired at valid_until
-    c.refused("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=c.vkeys[2]),
-              "no open proposal")
-    c.refused("proposeValidator", payload, "valid_until")  # and it cannot be made again
-
-
-def test_an_admission_approved_by_more_than_two_thirds_takes_effect_two_heights_later():
-    c = Chain()
-    op4 = c.new_operator("op-4")
-    v4 = key("validator-4")
-    pid = c.propose_admission("op-4", op4, v4)
-    c.approve(pid, 0, 1)
-    c.refused("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=c.vkeys[0]),
-              "already approved")
-    c.refused("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=v4),
-              "only an active validator")
-    c.ok(("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=c.vkeys[2])))
-    h = c.height  # applied at the end of this block
-    assert c.m.validator_updates == [(raw(v4), 10)]
-    assert c.power(v4, h + 1) == 0 and c.power(v4, h + 2) == 10
-    assert c.m.state.validators[v4.public]["operator_id"] == "op-4"
+        payload = {"body": body, "operator_signature": op4.sign(NET, "applyValidator", body),
+                   "validator_signature": holder.sign(NET, "applyValidator/proof-of-possession", body)}
+        c.refused("applyValidator", payload, "a validator key is an Ed25519 public key")
 
 
 def test_an_affiliation_proposed_and_approved_by_more_than_two_thirds_puts_an_operator_in_a_group():
@@ -277,9 +273,8 @@ def test_an_admission_putting_a_declared_group_above_the_cap_is_refused():
     # a change that raises g's share is refused: here, admitting a validator of a third operator of g.
     c.ok(("declareAffiliation", build_affiliation(NET, operator_id="op-4", operator_key=op4, group="g", version=1,
                                                   member=("op-1", c.okeys[1]))))
-    admit = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
-                                     power=10, valid_until=c.until())
-    c.refused("proposeValidator", admit, "group g would hold 30 of 50")
+    admit = c.application("op-4", op4, key("validator-4"), 10)
+    c.refused("applyValidator", admit, "group g would hold 30 of 50")
     assert any("group g" in f for f in validator_report(c.m.state, c.params, c.height)["flags"])
 
 
@@ -287,16 +282,15 @@ def test_a_removal_leaving_fewer_than_the_minimum_of_operators_is_refused():
     c = Chain()
     v3 = c.m.state.validators[c.vkeys[3].public]
     remove = build_removal_proposal(NET, operator_id="op-0", operator_key=c.okeys[0], validator_key=c.vkeys[3].public,
-                                    action="remove", last_change=v3["last_change"], valid_until=c.until())
+                                    action="remove", last_change=v3["last_change"], valid_until=c.until(), **WHY)
     c.refused("proposeValidatorRemoval", remove, "fewer than min_validator_operators")
 
 
 def test_a_change_of_more_than_a_third_of_the_power_in_a_block_is_refused():
     c = Chain(params=ConsensusParams(max_operator_power_permille=330))
     op4 = c.new_operator("op-4")
-    big = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
-                                   power=15, valid_until=c.until())
-    c.refused("proposeValidator", big, "more than a third")  # 15 of 40; 15 of 55 is under the cap
+    big = c.application("op-4", op4, key("validator-4"), 15)
+    c.refused("applyValidator", big, "more than a third")  # 15 of 40; 15 of 55 is under the cap
 
 
 def test_an_admission_that_breaks_the_block_size_rule_is_refused():
@@ -311,9 +305,8 @@ def test_an_admission_that_breaks_the_block_size_rule_is_refused():
             lo = mid + 1
     c = Chain(params=replace(base, max_block_bytes=lo))
     op4 = c.new_operator("op-4")
-    admit = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
-                                     power=10, valid_until=c.until())
-    c.refused("proposeValidator", admit, "§34.3 item 5")
+    admit = c.application("op-4", op4, key("validator-4"), 10)
+    c.refused("applyValidator", admit, "§34.3 item 5")
 
 
 def test_an_exit_is_accepted_though_it_breaks_the_rules_and_the_report_flags_it():
@@ -340,16 +333,16 @@ def test_power_changes_and_removals_take_effect_two_heights_after_approval():
                                 power=5, last_change=v0["last_change"], valid_until=c.until())
     c.ok(("proposeValidatorPower", down))
     pid = proposal_id("proposeValidatorPower", down["body"])
-    c.approve(pid, 0, 1, 2)  # 30 of 50: not more than two thirds
+    c.approve(pid, 0, 1, 2, 3)  # 30 of 50, since the owner's own approval counts for nothing (ADR 0015)
     assert c.power(c.vkeys[0], c.height + 2) == 10
-    c.approve(pid, 3)  # 40 of 50
+    c.approve(pid, 4)  # 40 of 50
     h = c.height
     assert c.power(c.vkeys[0], h + 1) == 10 and c.power(c.vkeys[0], h + 2) == 5
     c.refused("proposeValidatorPower", down, "changed at height")  # the change cannot be replayed
     c = Chain(n=5)
     v4 = c.m.state.validators[c.vkeys[4].public]
     remove = build_removal_proposal(NET, operator_id="op-0", operator_key=c.okeys[0], validator_key=c.vkeys[4].public,
-                                    action="remove", last_change=v4["last_change"], valid_until=c.until())
+                                    action="remove", last_change=v4["last_change"], valid_until=c.until(), **WHY)
     c.ok(("proposeValidatorRemoval", remove))
     c.approve(proposal_id("proposeValidatorRemoval", remove["body"]), 1, 2, 3, 4)  # 40 of 50
     h = c.height
@@ -375,9 +368,7 @@ def test_a_rotated_key_validates_from_two_heights_later_and_the_old_one_never_ag
     assert c.power(c.vkeys[0], h + 2) == 0 and c.power(new, h + 2) == 10
     c.refused("rotateValidatorKey", rotate, "changed at height")
     op4 = c.new_operator("op-4")
-    c.refused("proposeValidator", build_validator_proposal(NET, operator_id="op-4", operator_key=op4,
-                                                           validator_key=c.vkeys[0], power=10, valid_until=c.until()),
-              "used before")
+    c.refused("applyValidator", c.application("op-4", op4, c.vkeys[0]), "used before")
     # Precommits of the old key are refused from h + 2: it is not in the set that signs then.
     with pytest.raises(ReportsError, match="not in the validator set"):
         verify_reports(c.genesis, {"height": h + 2, "round": 0,
@@ -403,7 +394,7 @@ def test_double_sign_evidence_suspends_the_validator_and_missed_blocks_are_count
               "no open proposal")
     reinstate = build_removal_proposal(NET, operator_id="op-0", operator_key=c.okeys[0],
                                        validator_key=c.vkeys[2].public, action="reinstate", last_change=h,
-                                       valid_until=c.until())
+                                       valid_until=c.until(), reason_code="resolved", evidence_hash=hash_value("report"))
     c.ok(("proposeValidatorRemoval", reinstate))
     c.ok(), c.ok()
     c.approve(proposal_id("proposeValidatorRemoval", reinstate["body"]), 0, 1, 3)  # 30 of 30 active
@@ -451,7 +442,10 @@ def test_a_genesis_file_missing_a_validators_operator_does_not_start(tmp_path):
                for k, o, ok in c.genesis.validator_operators]}}}
     path = tmp_path / "genesis.json"
     path.write_text(json.dumps(doc))
-    assert len(load_genesis(path).validator_operators) == 4
+    assert len(load_genesis(path).validator_operators) == 4 and load_genesis(path).validator_criteria is None
+    doc["app_state"]["dgi"]["validator_criteria"] = hash_value("criteria")  # ADR 0015 §3.1 item 2
+    path.write_text(json.dumps(doc))
+    assert load_genesis(path).validator_criteria == hash_value("criteria")
     doc["app_state"]["dgi"]["validator_operators"].pop()
     path.write_text(json.dumps(doc))
     with pytest.raises(GenesisError, match="every validator"):
@@ -473,6 +467,5 @@ def test_after_an_exit_leaves_shares_above_the_cap_only_changes_that_raise_them_
     c.refused("proposeValidatorPower", down, "operator op-1 would hold 10 of 29")  # raises the others' shares
     op4 = c.new_operator("op-4")
     # A fourth operator at 5 lowers every share, though they stay above the cap (10 of 35): accepted.
-    pid = c.propose_admission("op-4", op4, key("validator-4"), power=5)
-    c.approve(pid, 0, 1, 2)
-    assert c.power(key("validator-4"), c.height + 2) == 5
+    c.admit("op-4", op4, key("validator-4"), power=5)
+    assert c.power(key("validator-4"), c.height + 1) == 5

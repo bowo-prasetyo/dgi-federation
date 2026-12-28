@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/proposeValidatorRemoval.schema.json",
   "title": "proposeValidatorRemoval",
-  "description": "A proposal to remove a validator (ADR 0007 \u00a734).",
+  "description": "A proposal to remove a validator or bring a suspended one back, with a reason (ADR 0007 \u00a734, ADR 0015 \u00a73.1 item 7).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,15 +15,20 @@
       "additionalProperties": false,
       "required": [
         "action",
+        "evidence_hash",
         "last_change",
         "network_id",
         "operator_id",
+        "reason_code",
         "valid_until",
         "validator_key"
       ],
       "properties": {
         "action": {
           "type": "string"
+        },
+        "evidence_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
         },
         "last_change": {
           "type": "integer"
@@ -33,6 +38,9 @@
         },
         "operator_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "type": "string"
         },
         "valid_until": {
           "type": "integer"

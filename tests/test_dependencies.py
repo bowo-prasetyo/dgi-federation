@@ -20,6 +20,7 @@ from test_validators import NET, Chain, key
 from dgi import affiliations, cli, selection
 from dgi.affiliations import KINDS, dependencies_of
 from dgi.canonical import content_hash
+from dgi.consensus import ConsensusParams
 from dgi.dependency_report import _Changes, _Network, dependencies
 from dgi.gateway import GatewayRefused
 from dgi.gateway.client import _apart
@@ -31,6 +32,7 @@ from dgi.validators import (
     build_affiliation_proposal,
     build_approval,
     build_exit,
+    build_power_proposal,
     proposal_id,
     validator_report,
 )
@@ -398,8 +400,7 @@ def test_only_what_runs_and_what_is_open_counts(make):  # noqa: F811
 
 def test_all_validators_of_an_operator_fail_with_it():
     c = Chain(5)
-    c.approve(c.propose_admission("op-0", c.okeys[0], key("second"), power=1), 0, 1, 2, 3)
-    c.ok(), c.ok()
+    c.admit("op-0", c.okeys[0], key("second"), power=1, voters=(1, 2, 3))
     assert _Network(c.m).power["op-0"] == 11 and _Network(c.m).without(["op-0"])["power_left"] == 40
 
 
@@ -482,7 +483,7 @@ def test_a_declaration_and_a_finding_in_one_block_are_told_apart():
 
 
 def test_each_kind_of_change_is_told_apart_from_the_others():
-    c, changes = Chain(), _Changes()
+    c, changes = Chain(params=ConsensusParams(max_operator_power_permille=330)), _Changes()
     say(c, 1, None)
     find(c, 2, None)
     find(c, 2, None, dependencies={"dns": ["x"]}, by=1)
@@ -493,7 +494,10 @@ def test_each_kind_of_change_is_told_apart_from_the_others():
         changes.block(c.height, c.m)
         return [(x["what"], x.get("group"), x.get("dependencies"), x.get("evidence_hash")) for x in changes.rows]
 
-    c.propose_admission("op-9", c.new_operator("op-9"), key("ninth"))  # about something else: no challenge
+    k = c.vkeys[0].public  # about something else: no challenge
+    c.ok(("proposeValidatorPower", build_power_proposal(
+        NET, operator_id="op-3", operator_key=c.okeys[3], validator_key=k, power=11,
+        last_change=c.m.state.validators[k]["last_change"], valid_until=c.until())))
     assert rows() == []
     say(c, 1, "acme")  # only the group is new
     assert rows() == [("declared", [None, "acme"], {}, None)]
