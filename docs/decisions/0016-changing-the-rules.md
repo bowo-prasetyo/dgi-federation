@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Proposed** 2026-12-28, as a design. Nothing is built. §8 lists the decisions for the owner.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Nothing is built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -204,7 +204,9 @@ A genesis is refused if it names fewer than `min_members` members, if one of the
 6. **Appeals.** A refused applicant or a removed member can apply again. A body that hears cases would be new authority, and isn't proposed.
 7. **Moving the present powers of the validators to both groups**, such as removing a validator or stopping a workflow. They stay as they are.
 
-## 8. Decisions for the owner
+## 8. The owner's decisions
+
+All six were decided as recommended (2026-12-28).
 
 1. **Who votes?** Recommended: **two groups, validators and members, and an owner in one of them only** (§3.1). The alternatives are the validators alone, which is simpler but leaves them to make the rules for themselves, or all registered operators, which anyone can fill with false identities.
 2. **How many must agree to change a rule?** Recommended: **more than two thirds in both groups** (§3.2 item 7). The alternative is two thirds of the validators and more than half of the members. With 2 of 7 validators and 5 of 24 members hostile, good changes would then pass at the first try in 58% of cases instead of 28%. With 5 of 7 and 8 of 24 hostile, harmful ones would pass in 15% instead of 0.1%.

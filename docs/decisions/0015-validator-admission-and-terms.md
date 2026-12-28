@@ -182,7 +182,7 @@ A genesis is refused if a term is too short for the trials of all its seats, or 
 ## 7. What it does not settle
 
 1. **The rest of Phase 5.** I suggest this order, each with its own ADR:
-   1. *(Proposed as [ADR 0016](0016-changing-the-rules.md).)* proposals, the electorate and time-locks, so that parameters and rules can change other than by a new genesis. That ADR may also give the vote of §3.1 to a wider electorate;
+   1. *(Decided in [ADR 0016](0016-changing-the-rules.md).)* proposals, the electorate and time-locks, so that parameters and rules can change other than by a new genesis. That ADR may also give the vote of §3.1 to a wider electorate;
    2. forks and exit;
    3. the Presidium and its portfolios.
 
