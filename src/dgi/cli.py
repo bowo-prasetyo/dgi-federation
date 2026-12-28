@@ -452,6 +452,13 @@ def _cmd_admissions(args: argparse.Namespace) -> int:
     return _report(args, lambda genesis, blocks, policy, logs: admissions(genesis, blocks))
 
 
+def _cmd_governance(args: argparse.Namespace) -> int:
+    """Who takes part in governance besides the validators, and how everybody voted (ADR 0016 §3.5)."""
+    from .governance_report import governance
+
+    return _report(args, lambda genesis, blocks, policy, logs: governance(genesis, blocks))
+
+
 def _cmd_dependencies(args: argparse.Namespace) -> int:
     """What stops if everything that depends on one name fails (ADR 0014 §3.2 items 8 and 9)."""
     from .dependency_report import dependencies
@@ -905,6 +912,8 @@ def main(argv: list[str] | None = None) -> int:
                               "gateways' logs (ADR 0013)"), _cmd_availability),
             ("admissions", ("who applied to become a validator, what was said about it, who voted how and who didn't, and "
                             "how each trial ended, from the blocks; exits with 1 if a seat is overdue (ADR 0015)"), _cmd_admissions),
+            ("governance", ("who the members are and which of them count, who applied, and how everybody voted, from the "
+                            "blocks; exits with 1 if too few count (ADR 0016)"), _cmd_governance),
             ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
                               "anything does (ADR 0014)"), _cmd_dependencies)):
         p = sub.add_parser(name, help=about)
@@ -915,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "dependencies":
             p.add_argument("--since", type=int, metavar="HEIGHT", help="also list what changed after this height")
             p.set_defaults(log=None)
-        elif name == "admissions":
+        elif name in ("admissions", "governance"):
             p.set_defaults(log=None)
         else:
             p.add_argument("--log", action="append", metavar="GATEWAY=FILE",

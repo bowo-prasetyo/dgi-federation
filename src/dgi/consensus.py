@@ -135,6 +135,10 @@ class ConsensusParams:
     validator_seats: int = 0
     validator_term: int = 0
     validator_terms_in_a_row: int = 2
+    # Members (ADR 0016 §3.1): with fewer than this many that count, the validators decide on applications to become one;
+    # and a membership ends this many heights after it began or was last renewed:
+    min_members: int = 5
+    member_term: int = 15000000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -232,6 +236,30 @@ def check_seats(genesis: Genesis) -> None:
                            "(ADR 0015 §12)")
 
 
+def check_governance(genesis: Genesis) -> None:
+    """The members of a genesis (ADR 0016 §3.4): enough of them, and none with a validator."""
+    if genesis.governance is None:
+        return
+    named = genesis.governance.members
+    if any(not (isinstance(o, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", o) and _is_key(k)) for o, k in named):
+        raise GenesisError("a member is (operator_id, public key), an identifier and a key written canonically")
+    if not is_hash(genesis.governance.member_criteria):
+        raise GenesisError("member_criteria is the hash of a document (ADR 0016 §3.1 item 3)")
+    if not genesis.validator_operators:
+        raise GenesisError("a genesis with members names its validators' operators (ADR 0016 §3.1 item 2)")
+    if len(named) < genesis.params.min_members:
+        raise GenesisError(f"a genesis names at least min_members ({genesis.params.min_members}) members")
+    ops, keys = {o for o, _ in named}, {k for _, k in named}
+    if len(ops) != len(named) or len(keys) != len(named):
+        raise GenesisError("a member is named once, with a key of its own")
+    if any(o in ops or ok in keys for _, o, ok in genesis.validator_operators):
+        raise GenesisError("an operator has a validator or is a member, not both (ADR 0016 §3.1 item 2)")
+    if keys & {consensus_key_text(v.public_key) for v in genesis.validators}:
+        raise GenesisError("a member's key must not be a validator key")
+    if any(dict(named).get(o, k) != k for o, k in genesis.checker_operators):
+        raise GenesisError("an operator is given two keys, as a member and as a checker operator")
+
+
 def check_params(params: ConsensusParams, validators: int) -> None:
     """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
     parameters, that breaks one is refused (no operation changes them yet)."""
@@ -241,7 +269,7 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
                  "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
                  "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
-                 "validator_terms_in_a_row"):
+                 "validator_terms_in_a_row", "min_members", "member_term"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
@@ -375,6 +403,29 @@ class ValidatorSet:
         return next((v for v in self.validators if v.address == address), None)
 
 
+def is_hash(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+
+
+@dataclass(frozen=True)
+class Governance:
+    """The first members, each (operator_id, public key), and the hash of what is asked of one (ADR 0016 §3.1)."""
+
+    members: tuple[tuple[str, str], ...]
+    member_criteria: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"members": [{"operator_id": o, "public_key": k} for o, k in self.members],
+                "member_criteria": self.member_criteria}
+
+    @staticmethod
+    def from_dict(said: Any) -> Governance:
+        if not isinstance(said, dict) or set(said) != {"members", "member_criteria"} or not isinstance(said["members"], list) \
+                or any(not isinstance(m, dict) or set(m) != {"operator_id", "public_key"} for m in said["members"]):
+            raise GenesisError("governance is {members: a list of {operator_id, public_key}, member_criteria} (ADR 0016)")
+        return Governance(tuple((m["operator_id"], m["public_key"]) for m in said["members"]), said["member_criteria"])
+
+
 @dataclass(frozen=True)
 class Genesis:
     chain_id: str
@@ -392,10 +443,11 @@ class Genesis:
     # The hash of the document that says what is asked of a validator (ADR 0015 §3.1 item 2), or None:
     # then nobody can apply. A network with terms needs it (§12).
     validator_criteria: str | None = None
+    # Who takes part in changing the rules besides the validators, or None: then they are fixed (ADR 0016 §3).
+    governance: Governance | None = None
 
     def __post_init__(self) -> None:
-        if self.validator_criteria is not None and not (isinstance(self.validator_criteria, str) and re.fullmatch(
-                r"sha256:[0-9a-f]{64}", self.validator_criteria)):
+        if self.validator_criteria is not None and not is_hash(self.validator_criteria):
             raise GenesisError("validator_criteria is the hash of a document (ADR 0015 §3.1 item 2)")
         if self.params.vote_extensions and not self.validators:
             raise GenesisError("vote extensions need a validator set")
@@ -419,6 +471,7 @@ class Genesis:
         check_checker_operators(self.checker_operators)
         check_validator_operators(self.validators, self.validator_operators)
         check_seats(self)
+        check_governance(self)
 
     @property
     def total_power(self) -> int:
@@ -451,7 +504,8 @@ class Genesis:
                    if self.validator_operators else {}),
                 # Named only on a drand network, so a stand-in genesis keeps its form (ADR 0009 §3 item 9).
                 **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {}),
-                **({"validator_criteria": self.validator_criteria} if self.validator_criteria is not None else {})}
+                **({"validator_criteria": self.validator_criteria} if self.validator_criteria is not None else {}),
+                **({"governance": self.governance.to_dict()} if self.governance is not None else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:

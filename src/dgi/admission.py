@@ -118,10 +118,26 @@ class AdmissionRules:
         return 2 * yes > all_ if self.has_terms else 3 * yes > 2 * all_  # type: ignore[attr-defined]
 
     def _application(self, value: Any) -> dict[str, Any]:
-        app = self.state.validator_applications.get(value) if isinstance(value, str) else None
+        """An open application to become a validator, or a member (ADR 0016)."""
+        app = self._book(value).get(value) if isinstance(value, str) else None
         if app is None:
             raise _error(f"no open application {value}")
         return app
+
+    def _book(self, aid: str) -> dict[str, dict[str, Any]]:
+        return self.state.member_applications if aid in self.state.member_applications else self.state.validator_applications
+
+    def _after_notice(self, aid: str, app: dict[str, Any], h: int, who: str) -> None:
+        opens = app["applied_at"] + self.params.application_notice
+        if h <= opens:
+            raise _error(f"the {who} vote on {aid} after height {opens}: until then there is time to look "
+                         "(ADR 0015 §3.1 item 3)")
+
+    def _yes_or_no(self, body: dict[str, Any], codes: tuple[str, ...]) -> None:
+        if body["vote"] == "no":
+            self._reason_given(body, codes)
+        elif body["vote"] != "yes" or body["reason_code"] is not None or body["evidence_hash"] is not None:
+            raise _error("a vote is yes, or no with a reason")
 
     @staticmethod
     def _evidence(value: Any, what: str = "evidence_hash") -> None:
@@ -135,38 +151,26 @@ class AdmissionRules:
 
     # -- the operations -------------------------------------------------------------------------------------
     def _validate_application(self, payload: Any):
-        asked = payload.get("body") if isinstance(payload, dict) else None
-        says = {"affiliation"} if isinstance(asked, dict) and "affiliation" in asked else set()
         body = self._body(payload, {"network_id", "operator_id", "operator_public_key", "validator_key",  # type: ignore[attr-defined]
-                                    "power", "number", "criteria_hash", "disclosure_hash", "valid_until"} | says,
+                                    "power", "number", "criteria_hash", "disclosure_hash", "valid_until"}
+                          | self._brings_affiliation(payload),
                           {"operator_signature", "validator_signature"}, "validator application")
         self._published(body["criteria_hash"])
         op, okey, vkey = body["operator_id"], body["operator_public_key"], body["validator_key"]
-        self._applicant(op, okey, vkey, body, payload["operator_signature"])
+        self._applicant(op, okey, body, payload["operator_signature"], APPLY, vkey)
         again = self._asks_again(op, vkey)
         if not again:
             self._new_key(vkey, body, payload["validator_signature"], APPLY)  # type: ignore[attr-defined]
         elif not verify(vkey, self.network_id, f"{APPLY}/proof-of-possession", body, payload["validator_signature"]):
             raise _error("invalid proof of possession of the validator key")
-        said = None
-        if says:
-            theirs = body["affiliation"].get("body") if isinstance(body["affiliation"], dict) else None
-            if not isinstance(theirs, dict) or theirs.get("operator_id") != op:
-                raise _error("affiliation is the applicant's own declareAffiliation payload")
-            said = self._validate_affiliation(body["affiliation"], okey)  # type: ignore[attr-defined]
-        elif silent(self.state, op):
-            raise _error(f"operator {op} hasn't said who controls it: an application needs it, and may carry it "
-                         "(ADR 0015 §3.1 item 1)")
+        said, group = self._says_who(body, op, okey)
         self._evidence(body["disclosure_hash"], "disclosure_hash")
         self._next(body["number"], self.state.validator_applicants.get(op, {"number": 0})["number"],
                    f"operator {op}'s applications")
         if not _int(body["power"]) or body["power"] < 1:
             raise _error("power must be a positive integer")
-        h, first, last = self._exec_height(), self.params.application_notice, self.params.application_life  # type: ignore[attr-defined]
-        if not _int(body["valid_until"]) or not h + first < body["valid_until"] <= h + last:
-            raise _error(f"valid_until must be more than application_notice ({first}) and at most application_life "
-                         f"({last}) above the height {h}")
-        group = theirs["group"] if says else self.state.validator_affiliations.get(op, {}).get("group")
+        h = self._exec_height()  # type: ignore[attr-defined]
+        self._application_ends(body["valid_until"], h)
         self._no_other(op, group)
         self._declaring[op] = group
         try:
@@ -191,6 +195,30 @@ class AdmissionRules:
             self._schedule(body["valid_until"], "validatorApplication", aid)  # type: ignore[attr-defined]
         return commit
 
+    @staticmethod
+    def _brings_affiliation(payload: Any) -> set[str]:
+        asked = payload.get("body") if isinstance(payload, dict) else None
+        return {"affiliation"} if isinstance(asked, dict) and "affiliation" in asked else set()
+
+    def _says_who(self, body: dict[str, Any], op: str, okey: str) -> tuple[Any, str | None]:
+        """Who controls the applicant, as it says in the application or has said before: (the change that its
+        declaration makes, or None; its group)."""
+        if "affiliation" in body:
+            theirs = body["affiliation"].get("body") if isinstance(body["affiliation"], dict) else None
+            if not isinstance(theirs, dict) or theirs.get("operator_id") != op:
+                raise _error("affiliation is the applicant's own declareAffiliation payload")
+            return self._validate_affiliation(body["affiliation"], okey), theirs["group"]  # type: ignore[attr-defined]
+        if silent(self.state, op):
+            raise _error(f"operator {op} hasn't said who controls it: an application needs it, and may carry it "
+                         "(ADR 0015 §3.1 item 1)")
+        return None, self.state.validator_affiliations[op]["group"]
+
+    def _application_ends(self, valid_until: Any, h: int) -> None:
+        first, last = self.params.application_notice, self.params.application_life
+        if not _int(valid_until) or not h + first < valid_until <= h + last:
+            raise _error(f"valid_until must be more than application_notice ({first}) and at most application_life "
+                         f"({last}) above the height {h}")
+
     def _published(self, criteria: Any) -> None:
         """What is asked of a validator is fixed before anyone applies, and the applicant names it (ADR 0015 §12)."""
         published = self.validator_criteria  # type: ignore[attr-defined]
@@ -199,7 +227,7 @@ class AdmissionRules:
         if criteria != published:
             raise _error(f"criteria_hash is not the genesis's validator_criteria, {published}")
 
-    def _applicant(self, op: Any, okey: Any, vkey: Any, body: dict[str, Any], signature: Any) -> None:
+    def _applicant(self, op: Any, okey: Any, body: dict[str, Any], signature: Any, purpose: str, vkey: Any = None) -> None:
         """A registered operator, or a new one, which the application registers as a node's registration does."""
         if not isinstance(op, str) or not _IDENTIFIER.match(op):
             raise _error("operator_id is an identifier")
@@ -217,7 +245,7 @@ class AdmissionRules:
             self.not_a_node_key(okey)  # nor a gateway's  # type: ignore[attr-defined]
         if okey == vkey:
             raise _error("a validator key must not be its operator's key (ADR 0007 §34.3 item 2)")
-        if not verify(okey, self.network_id, APPLY, body, signature):
+        if not verify(okey, self.network_id, purpose, body, signature):
             raise _error("invalid operator signature")
 
     def _no_other(self, op: str, group: str | None) -> None:
@@ -259,13 +287,12 @@ class AdmissionRules:
 
         def commit() -> None:  # those of applications that have ended go, so this never outgrows the open ones
             held = self.state.validator_challenges.get(op, [])
-            self.state.validator_challenges[op] = [a for a in held if a in self.state.validator_applications] \
-                + [body["application_id"]]
+            self.state.validator_challenges[op] = [a for a in held if a in self._book(a)] + [body["application_id"]]
         return commit
 
-    def _reason_given(self, body: dict[str, Any]) -> None:
-        if not isinstance(body["reason_code"], str) or body["reason_code"] not in REASON_CODES:
-            raise _error(f"reason_code is one of {REASON_CODES}")
+    def _reason_given(self, body: dict[str, Any], codes: tuple[str, ...] = REASON_CODES) -> None:
+        if body["reason_code"] not in codes:
+            raise _error(f"reason_code is one of {codes}")
         self._evidence(body["evidence_hash"])
 
     def _own_application(self, body: dict[str, Any], op: str) -> dict[str, Any]:
@@ -282,7 +309,7 @@ class AdmissionRules:
         self._evidence(body["evidence_hash"])
 
         def commit() -> None:
-            self.state.validator_applications[body["application_id"]]["answers"] += 1
+            self._book(body["application_id"])[body["application_id"]]["answers"] += 1
         return commit
 
     def _validate_application_withdrawal(self, payload: Any):
@@ -291,32 +318,34 @@ class AdmissionRules:
         self._own_application(body, self._operator_signed(body, payload, WITHDRAW))  # type: ignore[attr-defined]
 
         def commit() -> None:
-            self._end_application(body["application_id"])
+            if body["application_id"] in self.state.member_applications:
+                self._end_member_application(body["application_id"])  # type: ignore[attr-defined]
+            else:
+                self._end_application(body["application_id"])
         return commit
 
     def _validate_vote(self, payload: Any):
         body = self._body(payload, {"network_id", "application_id", "validator_key", "number", "vote", "reason_code",  # type: ignore[attr-defined]
                                     "evidence_hash"}, {"signature"}, "vote")
         app, key, h = self._application(body["application_id"]), body["validator_key"], self._exec_height()  # type: ignore[attr-defined]
-        opens = app["applied_at"] + self.params.application_notice
-        if h <= opens:
-            raise _error(f"the validators vote on {body['application_id']} after height {opens}: until then there is "
-                         "time to look (ADR 0015 §3.1 item 3)")
+        self._after_notice(body["application_id"], app, h, "validators")
+        for_member = body["application_id"] in self.state.member_applications
+        if for_member and not self.too_few(self.counted_members(h)):  # type: ignore[attr-defined]
+            raise _error("the members decide who becomes one, while there are at least min_members (ADR 0016 §3.1 items 3 "
+                         "and 6)")
         if not isinstance(key, str) or key not in self.voters(app["operator_id"], h):
             raise _error("only an active validator votes, once past its trial, and never on its own owner's application")
-        self._next(body["number"], app["votes"].get(key, {"number": 0})["number"], "this validator's votes on it")
-        if body["vote"] == "no":
-            self._reason_given(body)
-        elif body["vote"] != "yes" or body["reason_code"] is not None or body["evidence_hash"] is not None:
-            raise _error("a vote is yes, or no with a reason")
+        votes = "validator_votes" if for_member else "votes"
+        self._next(body["number"], app[votes].get(key, {"number": 0})["number"], "this validator's votes on it")
+        self._yes_or_no(body, REASON_CODES)
         if not verify(key, self.network_id, VOTE, body, payload["signature"]):
             raise _error("invalid signature: a vote is signed by the validator's consensus key")
 
         def commit() -> None:
-            self.state.validator_applications[body["application_id"]]["votes"][key] = {
-                k: body[k] for k in ("number", "vote")}
+            aid = body["application_id"]
+            self._book(aid)[aid][votes][key] = {k: body[k] for k in ("number", "vote")}
             if body["vote"] == "yes":  # only these can be accepted: the others are never looked at again
-                self.state.validator_supported[body["application_id"]] = None
+                (self.state.member_supported if for_member else self.state.validator_supported)[aid] = None
         return commit
 
     # -- without an operation ----------------------------------------------------------------------------------

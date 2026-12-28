@@ -78,6 +78,8 @@ class SettlementRules:
             if kind == "validatorApplication":  # so does an application to become one (ADR 0015)
                 self._expire_application(wid)
                 continue
+            if self._member_schedule(kind, wid, height):  # a membership, or a vote about one, ends (ADR 0016)
+                continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)
                 if wf is not None and wf.assignment is None and wf.outcome is None:

@@ -34,6 +34,8 @@ class _Admissions:
                 self._applied(machine, payload["body"], height)
             elif operation in (CHALLENGE, ANSWER, VOTE, WITHDRAW):
                 body = payload["body"]
+                if body["application_id"] not in self.rows:
+                    continue  # to become a member: that is dgi.governance_report's
                 row = self.rows[body["application_id"]]
                 if operation == WITHDRAW:
                     withdrawn.add(row["application_id"])

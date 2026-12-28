@@ -95,6 +95,11 @@ def populated() -> RegistryState:
     s.validator_challenges["op-1"] = ["va-1"]
     s.validator_seats["0"] = {"holder": "ed25519:v1", "incoming": None, "ends": 90, "empty_since": None}
     s.validator_served["op-1"] = {"terms": 1, "left": None, "ends": 90}
+    s.governance_members["op-2"] = {"since": 0, "until": 90}
+    s.member_applications["ma-1"] = {"operator_id": "op-3", "votes": {"op-2": {"number": 1, "vote": "yes"}}, "validator_votes": {}}
+    s.member_supported["ma-1"] = None
+    s.member_applicants["op-3"] = {"number": 1, "open": "ma-1"}
+    s.member_removals["mr-1"] = {"operator_id": "op-2", "votes": {}}
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "dependencies": {}, "p2p_id": ""}
     s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
     s.gateways["gw-1"] = {"operator_id": "op-9", "public_key": "gk", "tls_public_key": "tk", "stopped_at": None,
