@@ -1,0 +1,227 @@
+# ADR 0016: How the network changes its own rules
+
+- **Status:** **Proposed** 2026-12-28, as a design. Nothing is built. §8 lists the decisions for the owner.
+- **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
+- **Date:** 2026-12-28
+- **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
+
+## 1. Context
+
+Every rule of the network is fixed today: in the genesis, in the published criteria, and in the code. That was fine for building it. A federation that is meant to last has to be able to change its rules without starting a new chain, and without giving anybody the power to change them alone.
+
+This ADR covers proposals, who votes, how votes are counted, the wait before a change takes effect, and new versions of the software. Forks and exit, and the Presidium, come later (§7).
+
+## 2. What was found
+
+### 2.1 In what is built
+
+1. **No operation changes a parameter**, the criteria, or the list of checker operators. Only a new genesis does, and that is a new chain.
+2. **Nothing says which rules a node runs.** ADR 0007 §10.3 has a node check the application's version in the genesis. The build checks only the versions of Python and the maths libraries. To CometBFT, every build is version 1. The last two fixes (ADR 0007 §45, ADR 0015 §12) had to say "all validators must run this version", and nothing would notice one that doesn't.
+3. **Different parameters go unnoticed.** Two nodes with another `workflow_retention` had the same app hash after three blocks. They would part only at the first workflow that one of them retires and the other doesn't.
+4. **The only people who decide anything are the validators.** They admit, remove, suspend and contain. The spec asks for governance that is separate from being a validator (§7.7), and says that a place in one group must not give authority in another (§9.8).
+
+### 2.2 In how votes are counted
+
+Three ways were compared with exact sums: [`spikes/governance/counting.py`](../../spikes/governance/counting.py). One group has 24 voters. Hostile ones always vote. Honest ones vote with the chance shown, and one in ten is wrong. The first number is how often a **harmful** change is accepted, the second how often a **good** one is:
+
+| Hostile | Honest who vote | Two thirds of the votes, if half vote | More than half of all | More than two thirds of all |
+|---|---|---|---|---|
+| none | 60% | 0% / 78% | 0% / 58% | 0% / 7% |
+| none | 90% | 0% / 100% | 0% / 100% | 0% / 93% |
+| 5 | 90% | 0% / 68% | 0% / 95% | 0% / 27% |
+| 8 | 30% | **11%** / 0% | 0% / 0% | 0% / 0% |
+| 8 | 90% | 0% / 0% | 1% / 64% | 0% / 0% |
+| 12 | 90% | 4% / 0% | **68%** / 0% | 0% / 0% |
+| 13 | 90% | 10% / 0% | 100% / 0% | 1% / 0% |
+
+- **Counting only those who vote is dangerous when few do.** A third can then pass what it likes, if the others stay at home.
+- **Counting against everybody who may vote** has no such gap. But members who no longer take part then block every good change. So they have to drop out of the count by some fair rule.
+- **Two thirds is hard to reach.** With a fifth of the voters hostile, most good changes fail at the first try. That is the price of a strong protection, and a failed proposal can be made again.
+
+**Two groups that must both agree** protect better than one. Here 7 validators all vote, 90% of 24 members do, and one honest voter in five is wrong. How often a harmful change is accepted:
+
+| Hostile validators | Hostile members | Needed in each group | Validators alone | Members alone | Both |
+|---|---|---|---|---|---|
+| 2 of 7 | 8 of 24 | more than half | 26% | 15% | 4% |
+| 4 of 7 | 8 of 24 | more than half | 100% | 15% | 15% |
+| 3 of 7 | 11 of 24 | more than half | 59% | 71% | 42% |
+| 2 of 7 | 8 of 24 | more than two thirds | 6% | 0.1% | 0.0% |
+| 5 of 7 | 8 of 24 | more than two thirds | 100% | 0.1% | 0.1% |
+| 2 of 7 | 17 of 24 | more than two thirds | 6% | 100% | 6% |
+| 5 of 7 | 17 of 24 | more than two thirds | 100% | 100% | 100% |
+
+The rates are made up, and people are not independent of each other. The sums compare rules, and predict nothing.
+
+## 3. Decision
+
+A genesis turns this on by naming members (§3.1). Without them, a network works as today: its rules are fixed.
+
+### 3.1 Step 1: members, a second group beside the validators
+
+1. **A change needs two groups: the validators and the members.** Neither can change anything alone.
+   - **Validators** have to run the rules. They vote with their power.
+   - **Members** are operators admitted to take part in governance. They need no validator, no node and no money. Each has one vote.
+
+2. **An owner counts in one group only.** While an owner has a validator with power, its membership rests: it doesn't vote as a member, and isn't counted as one. Otherwise the first validators could also be the first members, and two groups would be one. The declarations and findings of ADR 0014 say who has one owner.
+
+3. **Becoming a member is like becoming a validator** (ADR 0015 §3.1): an open application under published criteria, with a declaration of who controls the operator, time to look, challenges, and a public vote with reasons. More than half of the members must say yes. There is no trial. One membership for each owner.
+
+   **Only members decide this, not validators.** Otherwise the validators could fill the second group with their friends.
+
+4. **A membership has to be renewed** by its holder, with one signature, once in `member_term`. If not, it lapses, and the operator can apply again. So those who have gone don't block every change by their silence. Nobody can be dropped by someone else's trick, such as many votes in a short time.
+
+5. **Members can remove a member** with more than two thirds, with a reason code and evidence. Its own owner doesn't vote. A member can leave at any time.
+
+6. **At least `min_members` must count** (five by default). With fewer, no rule can change. Then the validators decide on applications, with more than two thirds of the power, until there are enough again. Otherwise a group that has died out could never come back.
+
+### 3.2 Step 2: proposals, votes and the wait
+
+7. **What can be changed, and how hard it is:**
+
+   | Kind | What | Validators (power) | Members | Open to view | Voting | Wait |
+   |---|---|---|---|---|---|---|
+   | **Setting** | how much work fits in a block, how long things are kept, windows for work | more than half | more than half | 1 day | 7 days | 3 days |
+   | **Rule** | the cap on power, admission and trials, suspensions, checker operators, the criteria, the constitution's text, the periods of this table, a new version of the software | more than two thirds | more than two thirds | 7 days | 14 days | 30 days |
+
+   §3.4 lists every parameter. The shares are of **all** who may vote, so silence and "abstain" both count as not yes. No separate quorum is needed.
+
+8. **Who may propose:** any member, and any operator with an active validator. An owner has one open proposal at a time. Others can ask a member to propose for them. There is no deposit.
+
+9. **What a proposal says:** its kind, each value as it is and as it should become, the hash of a document with the full text, the reasons and any interest that the proposer has in it, and its number. It is refused if a value is no longer what it says, or if another open or waiting proposal changes the same thing. So two votes never contradict each other.
+
+10. **First, time to look.** Nobody can vote yet. For a rule, **two reviews** have to be on the ledger before the voting starts: hashes of written reviews by two members or validators of different owners, neither of them the proposer's. A review can be against the change. Without two, the proposal ends.
+
+11. **Then the vote, for a fixed time.** Yes, no or abstain. A no gives a reason code and the hash of its reasons. A vote can be changed until the end. **The count is made once, at the end**, so nobody gains by being fast, and all objections are on record.
+    - Members count if they were members when the proposal was made, and still are at the end. So nobody can bring in voters for one vote.
+    - Validators count with the power they have at the end.
+
+12. **Then the wait.** An accepted change is on the ledger with the height at which it takes effect. Whoever disagrees has time to finish work and leave. **More than half of either group can stop it** in that time, for example if a mistake is found.
+
+13. **Then it takes effect by itself**, at the start of that block, for the whole block. The combined parameters are checked against the rules for a genesis three times: when the change is proposed, when it is accepted, and when it takes effect. If they fail the last time, it doesn't take effect, and the record says why.
+
+14. **Nothing moves too far at once.** One change can at most double or halve a number. This also holds for the waits in this table, so nobody can remove them in one step. A change of a wait is itself subject to the old wait. The shares needed are in the code, and only a new version can change them.
+
+15. **The state holds the rules in force.** They are part of the app hash. A node with other parameters is found out in its first block (§2.1 item 3), and a snapshot brings the current ones.
+
+16. **What has a deadline keeps it.** A change applies to what starts afterwards. Raising a limit doesn't bring back what was already deleted.
+
+### 3.3 Step 3: new versions of the software
+
+17. **The rules have a version number**, which starts at 1 and is in the state. Each release says which versions it can run. It keeps the older ones, so that old blocks can still be replayed.
+
+18. **A new version is a rule** in the sense of item 7. The proposal names the next number, the hash of the release's source, and the environment it needs (Python and the maths libraries).
+
+19. **It starts only when enough validators are ready.** After the wait, validators with more than two thirds of the power must have said on the ledger that they run a release which knows the new version. Until then the old rules go on. If that takes more than 30 days, the change ends without effect. So a vote can't stop the chain because people were slow to install something.
+
+20. **A node that doesn't know the new version stops** before the first block under it, and says what it needs. It doesn't sign or serve anything it can't judge. This holds for validators, gateways and every other node that follows the chain.
+
+### 3.4 Every parameter
+
+| Can be changed as | Parameters |
+|---|---|
+| Setting | `max_comparisons_per_block`, `max_retirements_per_block`, `max_beacon_rounds_per_block`, `registration_window`, `workflow_retention`, `assignment_window`, `calibration_reveal_window`, `calibration_score_window`, `max_open_calibration_sets`, `validator_proposal_window` |
+| Rule | `max_operator_power_permille`, `min_validator_operators`, `application_notice`, `application_life`, `validator_trial`, `validator_terms_in_a_row`, `node_suspension_max`, `declared_operators`, the checker operators, the criteria for validators and for members, the constitution's text, and the new parameters of this ADR |
+| Not by a vote on a value | the chain's name; block sizes, `g_max`, `e_max` and vote extensions; `block_interval_ms`; the beacon and its margins; `validator_seats` and `validator_term`; the two switches for reading old ledgers |
+
+The last row is left out because CometBFT or each node's own files hold these values too, or because running work and the order of the seats hang on them. A new version (step 3) can change them, with the care that each needs.
+
+**New parameters, in the genesis:** the members; the hash of the constitution's text; the hash of the members' criteria; `min_members` (5); `member_term` (15,000,000, about six months); and the three periods for each kind (item 7, at one second a block: 86,400, 604,800 and 259,200 for a setting; 604,800, 1,209,600 and 2,592,000 for a rule).
+
+A genesis is refused if it names fewer than `min_members` members, if one of them also has a validator, or if the periods for a rule are shorter than those for a setting.
+
+### 3.5 Anyone can check it
+
+`dgi governance` shows, from the blocks: the rules in force and since when, each proposal with its reviews, votes, reasons and result, who didn't vote, changes that are waiting, members and when they lapse, and who refused every newcomer. It also shows how many owners each group really has, as far as is known. It exits with 1 while a change is waiting, so that an operator can be warned.
+
+## 4. Every limit, and its way out
+
+| Limit | Way out | Depends on |
+|---|---|---|
+| Not accepted as a member | apply again; votes and reasons are public | more than half of the members |
+| Membership lapsed | apply again | the members |
+| Too few members | the validators decide on applications | more than two thirds of the power |
+| A proposal gets no two reviews | make it again | any two others |
+| A proposal is refused | make it again, with other reasons or values | both groups |
+| A harmful change was accepted | either group stops it during the wait; later, a new proposal | more than half of one group |
+| Too few validators are ready for a version | the old rules go on | the validators |
+| One third of either group refuses every rule change | none inside the protocol; settings still change | a fork (§7) |
+| Both groups are captured | leave during the wait | each participant |
+
+## 5. What it proves, and what it does not
+
+- **Proved by the ledger:** what the rules are at each height, who proposed and approved each change, who objected and why, and that the waits were kept.
+- **Not proved: that the two groups are separate people.** An owner that hides a second operator can be in both, or in one twice. The votes on admission are the protection, as in ADR 0015.
+- **Members choose who joins them.** More than half can refuse all newcomers and renew themselves for good. They can do little with it, since they change nothing without the validators. The report shows it.
+- **The text of the constitution binds nobody by itself.** The ledger holds its hash, and whether the code follows it is for reviewers to judge. The spec wants no court above the others (§7.9).
+- **A new version can change anything**, also the protections here. No code can prevent that. The protections are two groups, two thirds, reviews, 30 days, and that nobody can be made to install it.
+- **"Ready" is a statement.** Validators that say it and aren't can stop the chain, as they could anyway.
+- **There is no fast way**, not even for a dangerous bug (§8 item 5). A bug that is fixed without changing any result needs no vote. For incidents there are the measures of ADR 0012.
+- **Validators with more than two thirds of the power can keep any operation out of the blocks**, also votes and renewals. That is outside what consensus assumes.
+- **Periods are counted in blocks.** If the chain is slow or stopped, they last longer, never shorter.
+
+## 6. Checks, fixed before the build
+
+**Step 1**
+
+1. Who can apply, vote, renew, leave and be removed, with every refusal, as in ADR 0015 §6.
+2. An owner with a validator isn't counted as a member, from the block in which it gets power until the one in which it loses it. The same holds if the common owner is only declared or found later.
+3. A lapsed membership counts from no height after its term. Renewing works in the last block before.
+4. Below `min_members`, the validators decide on applications, and at `min_members` they no longer do.
+5. A genesis without members gives the same results as today.
+
+**Step 2**
+
+6. For every parameter: a change is accepted exactly as §3.4 says, and the first block under it uses the new value, with work running before and after.
+7. Each share: exactly half and exactly two thirds aren't enough, in either group, with silence and "abstain" counted as not yes.
+8. Voters that join, leave, lapse, get or lose a validator during a vote are counted as item 11 says.
+9. No votes before the voting or after it, and none without two reviews of a rule.
+10. Two proposals for one value, a value that has changed since, more than double, less than half, and combinations that a genesis couldn't have: all refused, also if the conflict arises later.
+11. A stop during the wait: exactly half isn't enough, and one vote more is.
+12. A node that replays all blocks, one that restores a snapshot from before, during and after a wait, and one that recovers (ADR 0007 §16) all have the same rules and app hash.
+13. A node with one other parameter is found out in its first block.
+14. On CometBFT: a setting and a rule change while a workflow runs.
+15. The comparison of §2.2, repeated with the build's own counting.
+16. Hundreds of blocks of random events, as in ADR 0015, with the totals recounted after each.
+
+**Step 3**
+
+17. On CometBFT, with a test release that knows version 2: the change happens in the same block everywhere; a node with the old release stops before that block, and goes on after it is updated.
+18. With exactly two thirds ready, nothing happens, and after the deadline the change ends.
+19. Blocks from before and after the change replay with the new release.
+
+**All steps**
+
+20. Every new operation has a schema, refuses malformed and repeated copies, and can't stop a validator.
+21. Each rule taken out alone makes a test fail.
+
+## 7. What it does not settle
+
+1. **Forks and exit** (the next part of Phase 5): what a branch takes with it, and how those who leave are recognised.
+2. **The Presidium and its portfolios.** It would propose and coordinate, and get no vote of its own from this ADR.
+3. **What the constitution and the criteria say.** The ledger holds their hashes. The texts are for the federation to write.
+4. **Switching terms on, or changing the number of seats**, in a running network. It needs a version of its own.
+5. **Whether validators or members are paid.** Phase 6.
+6. **Appeals.** A refused applicant or a removed member can apply again. A body that hears cases would be new authority, and isn't proposed.
+7. **Moving the present powers of the validators to both groups**, such as removing a validator or stopping a workflow. They stay as they are.
+
+## 8. Decisions for the owner
+
+1. **Who votes?** Recommended: **two groups, validators and members, and an owner in one of them only** (§3.1). The alternatives are the validators alone, which is simpler but leaves them to make the rules for themselves, or all registered operators, which anyone can fill with false identities.
+2. **How many must agree to change a rule?** Recommended: **more than two thirds in both groups** (§3.2 item 7). The alternative is two thirds of the validators and more than half of the members. With 2 of 7 validators and 5 of 24 members hostile, good changes would then pass at the first try in 58% of cases instead of 28%. With 5 of 7 and 8 of 24 hostile, harmful ones would pass in 15% instead of 0.1%.
+3. **How are silent members treated?** Recommended: **they count as not yes, and a membership has to be renewed about twice a year** (§3.1 item 4). The alternative is to count only votes cast, with a quorum. More would pass, and a hostile third could use the days when few vote.
+4. **How long is the wait?** Recommended: **3 days for a setting and 30 days for a rule** (§3.2 item 7). Shorter makes repairs faster. Longer gives more time to leave.
+5. **Is there a fast way for emergencies?** Recommended: **no** (§5). The alternative is a shorter wait if, say, 90% of both groups agree. But whoever captures the network would use it first.
+6. **Can validators be made to wait for a new version?** Recommended: **a version starts only when more than two thirds of the power is ready** (§3.3 item 19). The alternative is a fixed height. Everyone can plan for it, but if too few are ready, the chain stops there.
+
+**Order of the build:** the three steps in order, each with its own pull request and build record.
+
+## 9. Considered and not chosen
+
+- **Votes by contributions to research.** One person can create both the work and the nodes that do it, and the spec keeps the two apart (§9.8).
+- **Votes by coins or a deposit for proposals.** The spec rules both out as gatekeepers (§7.7).
+- **A random jury of operators.** It is only as good as the list it is drawn from, and anybody can register operators.
+- **Members whom the validators admit.** The second group would then depend on the first.
+- **Deciding as soon as enough have said yes.** Objections that come later would never be recorded, and voters couldn't change their minds.
+- **Letting members only veto settings.** It would be faster. But then silence would mean consent, which is the opposite of the rule for everything else.
+- **A list of articles that no vote can change.** The code can't enforce a text, and a new version could drop the list. Stating it in the constitution remains possible.
+- **Changing block sizes and the block interval by vote.** The interval is in each node's own file, so nodes would part ways until everyone had edited it.
