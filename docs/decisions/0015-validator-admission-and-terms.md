@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Proposed** (2026-12-28). A design; nothing is built. The owner's five decisions are in §8.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Nothing is built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -193,6 +193,8 @@ A genesis is refused if a term is too short for the trials of all its seats, or 
 5. **Turning terms on in a running network.** It takes a new genesis, until parameters can change.
 
 ## 8. The owner's decisions
+
+All five were decided as recommended (2026-12-28).
 
 1. **How many must accept a newcomer, where there are terms?** Recommended: **more than half of the power** (§3.1 item 5). It can undo mistakes, and a third can't keep everyone out. The alternative is more than two thirds, as today. It does better if honest validators are often wrong independently of each other, or if hostile ones already hold more than half.
 2. **Who picks among those accepted?** Recommended: **a draw** (§3.2 item 12). The alternative is that the validators rank them. That could find the best candidate, but it gives them the choice of their successors back.
