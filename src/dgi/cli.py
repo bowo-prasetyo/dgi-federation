@@ -905,7 +905,7 @@ def main(argv: list[str] | None = None) -> int:
             ("availability", ("how many copies there are of each artifact of an open workflow, from the blocks and the "
                               "gateways' logs (ADR 0013)"), _cmd_availability),
             ("admissions", ("who applied to become a validator, what was said about it, who voted how and who didn't, and "
-                            "how each trial ended, from the blocks (ADR 0015)"), _cmd_admissions),
+                            "how each trial ended, from the blocks; exits with 1 if a seat is overdue (ADR 0015)"), _cmd_admissions),
             ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
                               "anything does (ADR 0014)"), _cmd_dependencies)):
         p = sub.add_parser(name, help=about)

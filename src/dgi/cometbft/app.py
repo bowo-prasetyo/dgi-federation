@@ -304,8 +304,9 @@ class AbciApplication:
             if height < rec.height:
                 raise GenesisMismatch(f"the restart is at height {rec.height + 1}, and this application's store "
                                       f"ends at {height}: it needs the blocks up to {rec.height} (ADR 0007 §21)")
-            try:
-                self.certificate = load_package(home, genesis)
+            try:  # needed only for the first block after the stop point, and checked against the validators there
+                if height == rec.height:
+                    self.certificate = load_package(home, genesis, self.app.validator_set(height))
             except ReportsError as e:
                 raise GenesisMismatch(str(e)) from e
             self.kept = kept_operations(home, genesis)
@@ -510,7 +511,8 @@ class AbciApplication:
             head = self.app.query(lambda m: m.state.head_hash)
             value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
         elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
-            value = self.app.query(lambda m: validator_report(m.state, m.params, m.state.height))
+            value = self.app.query(lambda m: {**validator_report(m.state, m.params, m.state.height),
+                                              **({"seats": m.seat_report()} if m.has_terms else {})})  # ADR 0015 §3.2 item 16
         elif req.query.path == "/beacon":  # the rounds waited on, for any relayer (ADR 0009 §3 item 5)
             value = self.app.query(lambda m: None if m.beacon is None else beacon_view(m))
         elif req.query.path == "/node":

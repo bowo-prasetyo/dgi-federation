@@ -128,6 +128,7 @@ from .rules.settlement import (  # noqa: F401 (re-exported)
     IDENTITY_TEST_BEACON,
     SettlementRules,
 )
+from .seats import SeatRules
 from .state import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     COLLECTIONS,
     GENESIS_HASH,
@@ -288,7 +289,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, AdmissionRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
+class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
                    CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -931,6 +932,7 @@ class StateMachine(ValidatorRules, AdmissionRules, NodeRules, IncidentRules, Gat
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         self.check_validators()  # Amendment 17
         self.check_admissions()  # ADR 0015
+        self.check_seats()
         self.check_nodes()  # Amendment 19
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
@@ -949,11 +951,14 @@ class StateMachine(ValidatorRules, AdmissionRules, NodeRules, IncidentRules, Gat
         if self.beacon is not None:
             return self.ready_round(DRAW, workflow_id)
         wf = self.workflow(workflow_id)
-        target = wf.height + wf.body["seed_delay"]
+        return self.first_beacon(wf.height + wf.body["seed_delay"])
+
+    def first_beacon(self, target: int) -> dict[str, Any] | None:
+        """The first stand-in round recorded at or after height ``target``."""
         # Rounds are recorded in height order, so a binary search finds the first (Amendment 12).
         state = self.state
         if state.beacon_head > 1 and target <= state.beacon_pruned_height:  # cannot happen for a workflow still waiting (§32.3 item 2)
-            raise RuntimeError(f"the seed of {workflow_id} (height {target}) may be a pruned beacon round")
+            raise RuntimeError(f"the first beacon round from height {target} on may be a pruned one")
         beacons = state.beacons
         i = bisect.bisect_left(range(state.beacon_head, state.beacon_next), target,
                                key=lambda r: dict.__getitem__(beacons, r)["height"])

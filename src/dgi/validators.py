@@ -192,6 +192,8 @@ class ValidatorRules:
             self.state.operators[operator_id] = operator_key
             self.state.validators[key] = {"operator_id": operator_id, "status": "active", "powers": [[1, power]],
                                           "last_change": 0, "address": address_of(key), "missed": 0}
+        if self.has_terms:  # type: ignore[attr-defined]
+            self._init_seats([consensus_key_text(raw) for raw, *_ in validators], validators[0][1])  # type: ignore[attr-defined]
 
     # -- reading the set ------------------------------------------------------------
     def validator_set(self, height: int) -> ValidatorSet:
@@ -377,6 +379,8 @@ class ValidatorRules:
     def _validate_power_proposal(self, payload: Any):
         body = self._body(payload, {"network_id", "operator_id", "validator_key", "power", "last_change",
                                     "valid_until"}, {"operator_signature"}, "power proposal")
+        if self.has_terms:  # type: ignore[attr-defined]
+            raise _error("where validators have terms, all seats have the same power (ADR 0015 §3.2 item 10)")
         op = self._operator_signed(body, payload, "proposeValidatorPower")
         if not self._has_active_validator(op):
             raise _error(f"operator {op} has no active validator: only one that has may propose a change")
@@ -420,7 +424,11 @@ class ValidatorRules:
             raise _error("evidence_hash is the hash of the evidence, kept off the ledger")
         self._valid_until(body["valid_until"])
         self._one_open(op)
-        if action == REINSTATE or latest_power(rec) > 0:
+        if action == REINSTATE and self.has_terms:  # type: ignore[attr-defined]
+            _, broken = self._seat_to_return_to(body["validator_key"], self._exec_height())  # type: ignore[attr-defined]
+            if broken:
+                raise _error(broken)
+        elif action == REINSTATE or latest_power(rec) > 0:
             broken = self.set_rules_broken(changes)
             if broken:
                 raise _error(broken)
@@ -501,11 +509,11 @@ class ValidatorRules:
             old = self.state.validators[body["validator_key"]]
             old["status"], old["rotated_to"] = "exited", body["new_key"]
             self._set_power(body["validator_key"], 0, h)
-            self.state.validators[body["validator_key"]]["rotated_to"] = body["new_key"]
             self.state.validators[body["new_key"]] = {"operator_id": op, "status": "active", "powers": [[0, 0]],
                                                       "last_change": h, "address": address_of(body["new_key"]),
                                                       "missed": old["missed"]}  # they stay (ADR 0015 §3.1 item 8)
             self._set_power(body["new_key"], power, h)
+            self._seat_rotated(body["validator_key"], body["new_key"])  # type: ignore[attr-defined]
         return commit
 
     def _validate_exit(self, payload: Any):
@@ -525,6 +533,7 @@ class ValidatorRules:
             self._trial_cut_short(body["validator_key"], "left", h)
             self.state.validators[body["validator_key"]]["status"] = "exited"
             self._set_power(body["validator_key"], 0, h)
+            self._seat_vacated(body["validator_key"], h)  # type: ignore[attr-defined]
         return commit
 
     def _past_trial(self, key: str) -> None:
@@ -629,6 +638,7 @@ class ValidatorRules:
             elif rec is not None and rec["status"] == "active":
                 rec["status"], rec["suspended_power"] = "suspended", latest_power(rec)
                 self._set_power(key, 0, height)
+                self._seat_vacated(key, height)  # type: ignore[attr-defined]
         active = {k: power_at(r, height) for k, r in state.validators.items()
                   if r["status"] == "active" and power_at(r, height) > 0}
         total = sum(active.values())
@@ -638,7 +648,10 @@ class ValidatorRules:
             prop = state.validator_proposals.pop(pid)
             self._apply_proposal(prop, height)
         self._judge_trial(height)  # type: ignore[attr-defined]
-        self._start_trial(height)  # type: ignore[attr-defined]
+        if self.has_terms:  # type: ignore[attr-defined]
+            self._run_seats(height)  # type: ignore[attr-defined]
+        else:
+            self._start_trial(height)  # type: ignore[attr-defined]
 
     def _counted(self, prop: dict[str, Any]) -> list[str]:
         """The approvals that count: nobody approves its own power or return (ADR 0015 §3.1 item 7)."""
@@ -678,10 +691,16 @@ class ValidatorRules:
             rec["status"] = "exited"
             rec.pop("suspended_power", None)
             self._set_power(key, 0, height)
+            self._seat_vacated(key, height)  # type: ignore[attr-defined]
             return
         if kind == REINSTATE and rec["status"] != "suspended":
             return
         if kind == POWER and rec["status"] != "active":
+            return
+        if self.has_terms:  # type: ignore[attr-defined]
+            seat, _ = self._seat_to_return_to(key, height)  # type: ignore[attr-defined]
+            if seat is not None:
+                self._return_to_seat(key, seat, height)  # type: ignore[attr-defined]
             return
         if self.set_rules_broken({key: prop["power"]}):
             return

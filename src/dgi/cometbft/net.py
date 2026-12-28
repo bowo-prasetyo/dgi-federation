@@ -381,6 +381,7 @@ class LocalNet(Rpc):
         and signer state cleared (``cometbft unsafe-reset-all``)."""
         node = self.nodes[i]
         (node.home / "config" / "genesis.json").write_text(json.dumps(genesis, indent=2))
+        self._configure(node, "", extra={("statesync", "enable"): "false"})  # its application has the state already
         node.app_home.mkdir(parents=True, exist_ok=True)
         (node.app_home / "recovery.json").write_text(json.dumps(package, sort_keys=True))
         subprocess.run([self.binary, "unsafe-reset-all", "--home", str(node.home)], check=True, capture_output=True)

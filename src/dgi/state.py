@@ -237,6 +237,16 @@ class RegistryState:
     validator_applicants: dict[str, dict[str, Any]] = field(default_factory=dict)
     validator_challenges: dict[str, list[str]] = field(default_factory=dict)
     validator_on_trial: str | None = None  # its key: one at a time
+    # Where validators have terms (ADR 0015 §3.2): seat number, as text -> {"holder": validator key or None, "incoming": the
+    # one drawn, until the old one has left, "ends", "empty_since"}; and operator_id -> {"terms": in a row, "left": when,
+    # or None while it holds a seat, "ends"}.
+    validator_seats: dict[str, dict[str, Any]] = field(default_factory=dict)
+    validator_served: dict[str, dict[str, Any]] = field(default_factory=dict)
+    validator_seat_power: int = 0
+    validator_draws: int = 0  # so far
+    # The last draw: {"number", "seat", "listed_at", "candidates": owner -> application id, "drawn_at", "round", "winner"},
+    # the last three None while it waits for its beacon round. Replaced, never changed in place.
+    validator_draw: dict[str, Any] | None = None
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -311,7 +321,7 @@ COLLECTIONS = (
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
     "beacon_relayable", "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants",
     "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
-    "validator_challenges",
+    "validator_challenges", "validator_seats", "validator_served",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

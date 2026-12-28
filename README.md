@@ -115,7 +115,7 @@ This says what stops if a provider that operators depend on fails: blocks, new w
 dgi dependencies --state-dir .dgi --network-id dgi-local-mock
 ```
 
-This says who applied to become a validator, what was said about it, who voted how and who didn't, and how each trial ended ([ADR 0015](docs/decisions/0015-validator-admission-and-terms.md)):
+This says who applied to become a validator, what was said about it, who voted how and who didn't, and how each trial ended. Where validators have terms, it also shows every seat and every draw, and exits with 1 if a seat is overdue ([ADR 0015](docs/decisions/0015-validator-admission-and-terms.md)):
 
 ```bash
 dgi admissions --state-dir .dgi --network-id dgi-local-mock

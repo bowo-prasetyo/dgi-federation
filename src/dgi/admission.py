@@ -108,8 +108,13 @@ class AdmissionRules:
                 and self.group_of(r["operator_id"]) != own}  # type: ignore[attr-defined]
 
     def _accepted(self, app: dict[str, Any], height: int) -> bool:
+        """By more than two thirds; more than half where a term will put a mistake right (§3.1 item 5)."""
         power = self.voters(app["operator_id"], height)
-        return 3 * sum(p for k, p in power.items() if app["votes"].get(k, {}).get("vote") == "yes") > 2 * sum(power.values())
+        yes, all_ = sum(p for k, p in power.items() if app["votes"].get(k, {}).get("vote") == "yes"), sum(power.values())
+        return self.enough(yes, all_)
+
+    def enough(self, yes: int, all_: int) -> bool:
+        return 2 * yes > all_ if self.has_terms else 3 * yes > 2 * all_  # type: ignore[attr-defined]
 
     def _application(self, value: Any) -> dict[str, Any]:
         app = self.state.validator_applications.get(value) if isinstance(value, str) else None
@@ -136,7 +141,11 @@ class AdmissionRules:
                           {"operator_signature", "validator_signature"}, "validator application")
         op, okey, vkey = body["operator_id"], body["operator_public_key"], body["validator_key"]
         self._applicant(op, okey, vkey, body, payload["operator_signature"])
-        self._new_key(vkey, body, payload["validator_signature"], APPLY)  # type: ignore[attr-defined]
+        again = self._asks_again(op, vkey)
+        if not again:
+            self._new_key(vkey, body, payload["validator_signature"], APPLY)  # type: ignore[attr-defined]
+        elif not verify(vkey, self.network_id, f"{APPLY}/proof-of-possession", body, payload["validator_signature"]):
+            raise _error("invalid proof of possession of the validator key")
         said = None
         if says:
             theirs = body["affiliation"].get("body") if isinstance(body["affiliation"], dict) else None
@@ -159,7 +168,8 @@ class AdmissionRules:
         self._no_other(op, group)
         self._declaring[op] = group
         try:
-            broken = self._would_break(vkey, op, body["power"])
+            broken = self._seat_refused(op, again, body["power"]) if self.has_terms else \
+                self._would_break(vkey, op, body["power"])  # type: ignore[attr-defined]
         finally:
             del self._declaring[op]
         if broken:
@@ -204,6 +214,18 @@ class AdmissionRules:
         for o in {op, *(members(self.state, group) if group else ())}:
             if self.state.validator_applicants.get(o, {}).get("open") is not None:
                 raise _error(f"operator {o} has an application open: an owner has one at a time (ADR 0015 §3.1 item 1)")
+
+    def _asks_again(self, op: str, key: Any) -> bool:
+        """Where validators have terms, one that has a seat applies for the next term with the key it has."""
+        rec = self.state.validators.get(key) if isinstance(key, str) else None
+        return rec is not None and rec["operator_id"] == op and any(s["holder"] == key for s in self.state.validator_seats.values())
+
+    def _seat_refused(self, op: str, again: bool, power: int) -> str | None:
+        if power != self.state.validator_seat_power:
+            return f"every seat has power {self.state.validator_seat_power} (ADR 0015 §3.2 item 10)"
+        if not again and self.seats_of(self.group_of(op)):  # type: ignore[attr-defined]
+            return "its owner has a seat: it applies for another term with that validator's key (ADR 0015 §3.2 item 10)"
+        return None
 
     def _would_break(self, key: str, op: str, power: int) -> str | None:
         """Why the set can't have this validator. With less than its full power it could: a trial needs no more."""
@@ -311,6 +333,8 @@ class AdmissionRules:
         rec["trial"]["result"], rec["trial"]["ended"] = result, height
         self.state.validator_on_trial = None
         self.state.validator_applicants[rec["operator_id"]]["open"] = None
+        if result != PASSED:
+            self._seat_vacated(key, height)  # type: ignore[attr-defined]
 
     def _judge_trial(self, height: int) -> None:
         key = self.state.validator_on_trial
@@ -321,7 +345,10 @@ class AdmissionRules:
         if trial["blocks"] < self.params.validator_trial:
             return
         result = PASSED if 2 * trial["signed"] > trial["blocks"] else FAILED
-        if result == PASSED and trial["power"] != TRIAL_POWER and self.set_rules_broken({key: trial["power"]}):  # type: ignore[attr-defined]
+        if self.has_terms:  # type: ignore[attr-defined]
+            if result == PASSED and len(self.seats_of(self.group_of(rec["operator_id"]))) > 1:  # type: ignore[attr-defined]
+                result = RULES  # its owner has another seat by now
+        elif result == PASSED and trial["power"] != TRIAL_POWER and self.set_rules_broken({key: trial["power"]}):  # type: ignore[attr-defined]
             if self._block_power_changed:  # type: ignore[attr-defined]
                 return  # perhaps only for what else this block changes: looked at again in the next
             result = RULES
@@ -329,7 +356,7 @@ class AdmissionRules:
         if result != PASSED:
             rec["status"] = "exited"
             self._set_power(key, 0, height)  # type: ignore[attr-defined]
-        elif trial["power"] != TRIAL_POWER:
+        elif trial["power"] != TRIAL_POWER and not self.has_terms:  # type: ignore[attr-defined]
             self._set_power(key, trial["power"], height)  # type: ignore[attr-defined]
 
     def _start_trial(self, height: int) -> None:
@@ -342,15 +369,20 @@ class AdmissionRules:
             key, op = app["validator_key"], app["operator_id"]
             if not self._accepted(app, height) or self._would_break(key, op, app["power"]):
                 continue  # a rule may allow it later, and another one now
-            self._end_application(aid)
-            self.state.validator_applicants[op]["open"] = aid
-            self.state.validators[key] = {
-                "operator_id": op, "status": "active", "powers": [[0, 0]], "last_change": height, "address": address_of(key),
-                "missed": 0, "trial": {"application_id": aid, "power": app["power"], "blocks": 0, "signed": 0,
-                                       "result": None, "ended": None}}
-            self.state.validator_on_trial = key
-            self._set_power(key, TRIAL_POWER, height)  # type: ignore[attr-defined]
+            self._begin_trial(aid, height)
             return
+
+    def _begin_trial(self, aid: str, height: int) -> None:
+        app = self.state.validator_applications[aid]
+        key, op = app["validator_key"], app["operator_id"]
+        self._end_application(aid)
+        self.state.validator_applicants[op]["open"] = aid
+        self.state.validators[key] = {
+            "operator_id": op, "status": "active", "powers": [[0, 0]], "last_change": height, "address": address_of(key),
+            "missed": 0, "trial": {"application_id": aid, "power": app["power"], "blocks": 0, "signed": 0,
+                                   "result": None, "ended": None}}
+        self.state.validator_on_trial = key
+        self._set_power(key, TRIAL_POWER, height)  # type: ignore[attr-defined]
 
     # -- for check_indexes ------------------------------------------------------------------------------------------
     def check_admissions(self) -> None:

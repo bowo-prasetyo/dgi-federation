@@ -79,6 +79,11 @@ class ReportsError(ValueError):
 # Parameters and validators
 # ---------------------------------------------------------------------------
 
+# Terms (ADR 0015 §3.2): the fewest seats, the least power of one, and the blocks that a change of a seat takes beyond
+# its beacon round and its trial.
+MIN_SEATS, MIN_SEAT_POWER, CHANGE_BLOCKS = 4, 10, 12
+
+
 @dataclass(frozen=True)
 class ConsensusParams:
     max_block_bytes: int = MAX_BLOCK_BYTES
@@ -125,6 +130,11 @@ class ConsensusParams:
     application_notice: int = 100000
     application_life: int = 5000000
     validator_trial: int = 1000
+    # Where validators have terms: the number of seats, of equal power, each up once in this many heights, and how many
+    # terms an owner serves in a row (ADR 0015 §3.2). 0 and 0: no terms.
+    validator_seats: int = 0
+    validator_term: int = 0
+    validator_terms_in_a_row: int = 2
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -185,6 +195,40 @@ def reports_bound(params: ConsensusParams, validators: int) -> int:
     return REPORTS_OVERHEAD_BYTES + validators * vote
 
 
+def check_terms(params: ConsensusParams) -> int:
+    """The most validators that a network with terms can have at once, one on trial included; 0 without terms
+    (ADR 0015 §3.2 and §3.3)."""
+    seats, term = params.validator_seats, params.validator_term
+    if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in (seats, term)):
+        raise GenesisError("validator_seats and validator_term are integers, 0 for none")
+    if not seats and not term:
+        return 0
+    if not term or seats < max(MIN_SEATS, params.min_validator_operators):
+        raise GenesisError(f"a network with terms sets validator_term, and at least {MIN_SEATS} validator_seats and "
+                           "min_validator_operators of them (ADR 0015 §3.2 item 10)")
+    if seats * params.max_operator_power_permille < 1000:
+        raise GenesisError("one seat would have more than max_operator_power_permille (ADR 0015 §3.2 item 10)")
+    beacon = -(-(params.beacon_margin_ms + params.beacon_skew_ms) // params.block_interval_ms) if params.block_interval_ms else 0
+    if seats * (params.validator_trial + beacon + CHANGE_BLOCKS) > term:
+        raise GenesisError(f"validator_term is too short for a draw and a trial for each of {seats} seats (ADR 0015 §3.3)")
+    return seats + 1
+
+
+def check_seats(genesis: Genesis) -> None:
+    """The validators of a genesis with terms: each on an operator of its own, all with the same power."""
+    if not genesis.params.validator_term:
+        return
+    n = len(genesis.validators)
+    if not genesis.validator_operators or not 1 <= n <= genesis.params.validator_seats:
+        raise GenesisError("with terms, a genesis names its validators' operators, and has no more validators than seats "
+                           "(ADR 0015 §3.2 item 10)")
+    if len({o for _, o, _ in genesis.validator_operators}) != n:
+        raise GenesisError("with terms, an operator has one seat at most (ADR 0015 §3.2 item 10)")
+    if len({v.power for v in genesis.validators}) != 1 or genesis.validators[0].power < MIN_SEAT_POWER:
+        raise GenesisError(f"with terms, all validators have the same power, at least {MIN_SEAT_POWER}: one on trial has 1 "
+                           "(ADR 0015 §3.2 item 10)")
+
+
 def check_params(params: ConsensusParams, validators: int) -> None:
     """The rules of §10.6.3 item 6 and Amendment 3 item 2. A genesis file, or a later change of
     parameters, that breaks one is refused (no operation changes them yet)."""
@@ -193,12 +237,14 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "calibration_reveal_window", "calibration_score_window", "assignment_window",
                  "max_open_calibration_sets", "max_operator_power_permille", "min_validator_operators",
                  "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
-                 "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial"):
+                 "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
+                 "validator_terms_in_a_row"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
     if params.application_notice >= params.application_life:
         raise GenesisError("application_notice must be below application_life: nobody could vote (ADR 0015 §3.3)")
+    validators = max(validators, check_terms(params))
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
     if params.max_beacon_rounds_per_block > params.g_max:
@@ -368,6 +414,7 @@ class Genesis:
                                "beacon_margin_ms (ADR 0009 Amendment 1)")
         check_checker_operators(self.checker_operators)
         check_validator_operators(self.validators, self.validator_operators)
+        check_seats(self)
 
     @property
     def total_power(self) -> int:
