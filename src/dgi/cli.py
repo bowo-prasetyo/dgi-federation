@@ -446,6 +446,13 @@ def _cmd_availability(args: argparse.Namespace) -> int:
     return _report(args, make)
 
 
+def _cmd_admissions(args: argparse.Namespace) -> int:
+    """Who applied to become a validator, and what came of it (ADR 0015 §3.1 item 9)."""
+    from .admissions_report import admissions
+
+    return _report(args, lambda genesis, blocks, policy, logs: admissions(genesis, blocks))
+
+
 def _cmd_dependencies(args: argparse.Namespace) -> int:
     """What stops if everything that depends on one name fails (ADR 0014 §3.2 items 8 and 9)."""
     from .dependency_report import dependencies
@@ -743,7 +750,8 @@ def _cmd_validators(args: argparse.Namespace) -> int:
     print(f"height {report['height']}: {len(report['validators'])} validators, total power {total}, "
           f"cap {cap} per thousand (default {ConsensusParams().max_operator_power_permille})")
     for v in report["validators"]:
-        print(f"  {v['address'][:12]} {v['operator_id']:<24} {v['status']:<9} power {v['power']:>6} "
+        status = "on trial" if v["trial"] is not None and v["trial"]["result"] is None else v["status"]
+        print(f"  {v['address'][:12]} {v['operator_id']:<24} {status:<9} power {v['power']:>6} "
               f"missed {v['missed']:>5} group {v['group'] or '-':<12} {v['evidence']:<10} hosting {','.join(v['dependencies'].get('hosting', ['?'])) or 'none':<12} "
               f"prefix {v['network_prefix'] or '-'}")
     for kind, table in report["shares"].items():
@@ -896,6 +904,8 @@ def main(argv: list[str] | None = None) -> int:
             ("incidents", "what was done for each incident, from the blocks and the gateways' logs (ADR 0012)", _cmd_incidents),
             ("availability", ("how many copies there are of each artifact of an open workflow, from the blocks and the "
                               "gateways' logs (ADR 0013)"), _cmd_availability),
+            ("admissions", ("who applied to become a validator, what was said about it, who voted how and who didn't, and "
+                            "how each trial ended, from the blocks (ADR 0015)"), _cmd_admissions),
             ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
                               "anything does (ADR 0014)"), _cmd_dependencies)):
         p = sub.add_parser(name, help=about)
@@ -905,6 +915,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
         if name == "dependencies":
             p.add_argument("--since", type=int, metavar="HEIGHT", help="also list what changed after this height")
+            p.set_defaults(log=None)
+        elif name == "admissions":
             p.set_defaults(log=None)
         else:
             p.add_argument("--log", action="append", metavar="GATEWAY=FILE",

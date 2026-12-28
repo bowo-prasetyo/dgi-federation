@@ -86,7 +86,13 @@ def populated() -> RegistryState:
     s.calibration_open["op-1"] = {"set-1": 3}
     s.validators["ed25519:v1"] = {"operator_id": "op-1", "status": "active", "powers": [[1, 10]],  # Amendment 17
                                   "last_change": 0, "address": "AB", "missed": 0}
-    s.validator_proposals["vp-1"] = {"kind": "admit", "subject": "ed25519:v2", "approvals": []}
+    s.validator_proposals["vp-1"] = {"kind": "power", "subject": "ed25519:v1", "approvals": []}
+    s.validator_applications["va-1"] = {"operator_id": "op-2", "validator_key": "ed25519:v2", "power": 3,  # ADR 0015
+                                        "applied_at": 1, "valid_until": 99, "votes": {"ed25519:v1": {"number": 1, "vote": "yes"}}}
+    s.validator_applying["ed25519:v2"] = "va-1"
+    s.validator_supported["va-1"] = None
+    s.validator_applicants["op-2"] = {"number": 1, "open": "va-1"}
+    s.validator_challenges["op-1"] = ["va-1"]
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "dependencies": {}, "p2p_id": ""}
     s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
     s.gateways["gw-1"] = {"operator_id": "op-9", "public_key": "gk", "tls_public_key": "tk", "stopped_at": None,

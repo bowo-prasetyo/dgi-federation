@@ -15,7 +15,7 @@ from dgi.consensus import ConsensusParams, Genesis, GenesisError
 from dgi.keys import decode_public_key
 from dgi.registry import RegistryError, _check_requirements
 from dgi.tasks import Task
-from dgi.validators import build_rotation, build_validator_proposal
+from dgi.validators import build_rotation
 
 NOT_KEYS = (123, True, None, {"k": 1}, ["ed25519:x"], 0)
 
@@ -33,15 +33,14 @@ def _signed(payload: dict, field: str, value, operator, purpose: str) -> dict:
     return {**payload, "body": body, "operator_signature": operator.sign(NET, purpose, body)}
 
 
-def test_a_validator_proposal_signed_over_a_key_that_is_not_text_is_refused():
+def test_a_validator_application_signed_over_a_key_that_is_not_text_is_refused():
     c = Chain()
     op4 = c.new_operator("op-4")
-    good = build_validator_proposal(NET, operator_id="op-4", operator_key=op4, validator_key=key("validator-4"),
-                                    power=10, valid_until=c.until())
+    good = c.application("op-4", op4, key("validator-4"))
     for value in NOT_KEYS:
-        c.refused("proposeValidator", _signed(good, "validator_key", value, op4, "proposeValidator"),
+        c.refused("applyValidator", _signed(good, "validator_key", value, op4, "applyValidator"),
                   "a validator key is an Ed25519 public key")
-    c.ok(("proposeValidator", good))  # the honest one still applies
+    c.ok(("applyValidator", good))  # the honest one still applies
 
 
 def test_a_validator_key_rotation_signed_over_a_new_key_that_is_not_text_is_refused():

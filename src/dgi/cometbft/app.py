@@ -116,7 +116,8 @@ class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
-GENESIS_FIELDS = {"beacon", "checker_operators", "environment", "params", "recoveries", "validator_operators"}
+GENESIS_FIELDS = {"beacon", "checker_operators", "environment", "params", "recoveries", "validator_criteria",
+                  "validator_operators"}
 DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
 
@@ -172,7 +173,8 @@ def load_genesis(path: Path) -> Genesis:
             raise GenesisMismatch(f"beacon: {e}") from None
     genesis = Genesis(doc["chain_id"], tuple(validators), params, recoveries,
                       tuple((c["operator_id"], c["public_key"]) for c in listed),
-                      tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops), beacon)
+                      tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops), beacon,
+                      dgi.get("validator_criteria"))
     # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery

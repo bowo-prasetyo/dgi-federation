@@ -225,6 +225,18 @@ class RegistryState:
     # "powers": [[from_height, power], ...], "last_change", "address", "missed"}. Empty when the genesis
     # names no validator operators: the set is then the genesis's, fixed.
     validators: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # How one gets in (ADR 0015 §3.1). A validator that came by an application has "trial" in its record:
+    # {"application_id", "power": the full one, "blocks", "signed", "result", "ended"}, the last two None until it is over.
+    # Open applications, by id -> {"operator_id", "validator_key", "power", "applied_at", "disclosure_hash", "valid_until",
+    # "answers", "votes": validator key -> its last vote {"number", "vote"}}; the validator keys they name -> their ids;
+    # those that have had a yes; operator_id -> {"number": of its last application, "open": the id of the one that is
+    # open or on trial, or None}; and operator_id -> the applications it challenged, some of which may have ended.
+    validator_applications: dict[str, dict[str, Any]] = field(default_factory=dict)
+    validator_applying: dict[str, str] = field(default_factory=dict)
+    validator_supported: dict[str, None] = field(default_factory=dict)
+    validator_applicants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    validator_challenges: dict[str, list[str]] = field(default_factory=dict)
+    validator_on_trial: str | None = None  # its key: one at a time
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -298,6 +310,8 @@ COLLECTIONS = (
     "task_first_registered", "retire_queue", "calibration_open", "validators", "validator_proposals",
     "validator_affiliations", "node_keys", "beacon_uses", "beacon_unchecked", "beacon_wanted", "drand_rounds",
     "beacon_relayable", "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants",
+    "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
+    "validator_challenges",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://dgi-federation.invalid/schemas/operations/proposeValidator.schema.json",
-  "title": "proposeValidator",
-  "description": "A proposal to add a validator, signed by its operator and by the validator key (ADR 0007 \u00a734).",
+  "$id": "https://dgi-federation.invalid/schemas/operations/applyValidator.schema.json",
+  "title": "applyValidator",
+  "description": "An application to become a validator, signed by its operator and by the validator key; it registers a new operator, and may carry its declareAffiliation payload (ADR 0015 \u00a73.1).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,18 +15,33 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "disclosure_hash",
         "network_id",
+        "number",
         "operator_id",
+        "operator_public_key",
         "power",
         "valid_until",
         "validator_key"
       ],
       "properties": {
+        "affiliation": {
+          "$ref": "https://dgi-federation.invalid/schemas/operations/declareAffiliation.schema.json"
+        },
+        "disclosure_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
         "network_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
         },
+        "number": {
+          "type": "integer"
+        },
         "operator_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "operator_public_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
         },
         "power": {
           "type": "integer"

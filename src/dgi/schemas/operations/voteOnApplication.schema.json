@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/voteOnApplication.schema.json",
+  "title": "voteOnApplication",
+  "description": "A validator's vote on an application, a no with a reason; the last one counts (ADR 0015 \u00a73.1 item 4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "application_id",
+        "evidence_hash",
+        "network_id",
+        "number",
+        "reason_code",
+        "validator_key",
+        "vote"
+      ],
+      "properties": {
+        "application_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "evidence_hash": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "reason_code": {
+          "enum": [
+            "conflict_of_interest",
+            "false_statement",
+            "key_custody",
+            "not_independent",
+            "not_operational",
+            "other",
+            "undisclosed",
+            null
+          ]
+        },
+        "validator_key": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
+        },
+        "vote": {
+          "enum": [
+            "yes",
+            "no"
+          ]
+        }
+      }
+    },
+    "signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

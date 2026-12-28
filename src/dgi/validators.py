@@ -1,10 +1,10 @@
 """The validator set in the state (ADR 0007 Amendment 17, §34).
 
 Validators are recorded in the registry's state, each tied to an operator. The set changes only by
-operations: an admission, a power change or a removal is proposed by an operator and applied once
-validators with more than two thirds of the power approve it; a key rotation and an exit need only
-the validator's own operator. Every change takes effect two heights after the block that applies it,
-as CometBFT applies the validator updates a block returns (§34.3 item 7), and forcing and recovery
+operations: a power change or a removal is proposed by an operator and applied once validators with more
+than two thirds of the power approve it; a key rotation and an exit need only the validator's own operator.
+How a validator gets in is :mod:`dgi.admission`'s (ADR 0015). Every change takes effect two heights after the
+block that applies it, as CometBFT applies the validator updates a block returns (§34.3 item 7), and forcing and recovery
 read the set at the height the votes were cast.
 
 :class:`ValidatorRules` is mixed into :class:`dgi.registry.StateMachine`: its methods read and
@@ -18,7 +18,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from . import affiliations
-from .affiliations import members, owner_of
+from .affiliations import members, owner, owner_of
 from .canonical import hash_value
 from .consensus import (
     ConsensusParams,
@@ -50,7 +50,10 @@ NOTHING_SAID: dict[str, Any] = {"group": None, "version": 0, "dependencies": {},
 MEMBER_PURPOSE = "declareAffiliation/member"  # what a member signs to let an operator into its group
 
 # Proposal kinds: what an approved proposal does (§34.3 items 3 and 6).
-ADMIT, POWER, REMOVE, REINSTATE, AFFILIATION = "admit", "power", "remove", "reinstate", "affiliation"
+POWER, REMOVE, REINSTATE, AFFILIATION = "power", "remove", "reinstate", "affiliation"
+# Why a validator is removed, or brought back (ADR 0015 §3.1 item 7).
+REMOVAL_CODES = {REMOVE: ("compromise", "false_statement", "misbehaviour", "not_independent", "not_signing", "other"),
+                 REINSTATE: ("other", "resolved", "unfounded")}
 
 
 def _error(message: str) -> Exception:
@@ -92,14 +95,6 @@ def _signed(network_id: str, purpose: str, body: dict[str, Any], operator_key: K
     return out
 
 
-def build_validator_proposal(network_id: str, *, operator_id: str, operator_key: KeyPair, validator_key: KeyPair,
-                             power: int, valid_until: int) -> dict[str, Any]:
-    """``proposeValidator``: an operator proposes a validator of its own, with a key of its own."""
-    body = {"network_id": network_id, "operator_id": operator_id, "validator_key": validator_key.public,
-            "power": power, "valid_until": valid_until}
-    return _signed(network_id, "proposeValidator", body, operator_key, validator_signature=validator_key)
-
-
 def build_power_proposal(network_id: str, *, operator_id: str, operator_key: KeyPair, validator_key: str,
                          power: int, last_change: int, valid_until: int) -> dict[str, Any]:
     """``proposeValidatorPower``: an active validator's operator proposes a new power for a validator."""
@@ -109,11 +104,13 @@ def build_power_proposal(network_id: str, *, operator_id: str, operator_key: Key
 
 
 def build_removal_proposal(network_id: str, *, operator_id: str, operator_key: KeyPair, validator_key: str,
-                           action: str, last_change: int, valid_until: int) -> dict[str, Any]:
+                           action: str, last_change: int, valid_until: int, reason_code: str,
+                           evidence_hash: str) -> dict[str, Any]:
     """``proposeValidatorRemoval``: remove a validator (``remove``), or bring a suspended one back
-    (``reinstate``)."""
+    (``reinstate``), for a reason (``REMOVAL_CODES``) and on evidence kept off the ledger."""
     body = {"network_id": network_id, "operator_id": operator_id, "validator_key": validator_key, "action": action,
-            "last_change": last_change, "valid_until": valid_until}
+            "last_change": last_change, "valid_until": valid_until, "reason_code": reason_code,
+            "evidence_hash": evidence_hash}
     return _signed(network_id, "proposeValidatorRemoval", body, operator_key)
 
 
@@ -181,6 +178,7 @@ class ValidatorRules:
     params: ConsensusParams
     network_id: str
     validator_updates: list[tuple[bytes, int]]
+    _declaring: dict[str, str | None]  # operator -> the group it declares in the application being checked
     _block_power_changed: dict[str, int]  # operator -> net power change in the open block
 
     # -- the genesis ----------------------------------------------------------------
@@ -216,6 +214,8 @@ class ValidatorRules:
 
     def group_of(self, operator_id: str) -> str:
         """What an operator counts as: its group, or itself where it stands alone (ADR 0014 §3.1 item 1)."""
+        if operator_id in self._declaring:  # what it says in the application being checked (ADR 0015)
+            return owner(operator_id, self._declaring[operator_id])
         return owner_of(self.state, operator_id)
 
     def set_rules_broken(self, changes: dict[str, int]) -> str | None:
@@ -231,20 +231,24 @@ class ValidatorRules:
         if total <= 0:
             return "the change would leave no validator"
 
-        def tally(powers: dict[str, int]) -> tuple[dict[str, int], dict[str, int]]:
+        def tally(powers: dict[str, int]) -> tuple[dict[str, int], dict[str, int], int]:
             by_operator: dict[str, int] = {}
             by_group: dict[str, int] = {}
+            proved: set[str] = set()
             for k, p in powers.items():
                 if p > 0:
                     op = operators.get(k) or self._pending_operator(k)
                     by_operator[op] = by_operator.get(op, 0) + p
                     by_group[self.group_of(op)] = by_group.get(self.group_of(op), 0) + p
-            return by_operator, by_group
+                    if k != self.state.validator_on_trial:
+                        proved.add(self.group_of(op))
+            return by_operator, by_group, len(proved)
 
-        ops_after, groups_after = tally(after)
-        ops_before, groups_before = tally(before)
-        if len(groups_after) < params.min_validator_operators and len(groups_after) < len(groups_before):
-            return (f"only {len(groups_after)} operators would hold power, those of one group counting as one, fewer "
+        # One still on trial may be out again soon: it doesn't make up the number of operators (ADR 0015 §3.1 item 6).
+        ops_after, groups_after, proved_after = tally(after)
+        ops_before, groups_before, proved_before = tally(before)
+        if proved_after < params.min_validator_operators and proved_after < proved_before:
+            return (f"only {proved_after} operators would hold power, those of one group counting as one, fewer "
                     f"than min_validator_operators ({params.min_validator_operators}) (ADR 0007 §34.3 item 5, "
                     "ADR 0014 §3.1 item 3)")
         cap = params.max_operator_power_permille
@@ -290,9 +294,11 @@ class ValidatorRules:
                          "(ADR 0007 §34.3 item 1)")
         return body
 
-    def _operator_signed(self, body: dict[str, Any], payload: dict[str, Any], purpose: str) -> str:
+    def _operator_signed(self, body: dict[str, Any], payload: dict[str, Any], purpose: str,
+                         new_key: str | None = None) -> str:
+        """``new_key``: of an operator that this very operation registers."""
         op = body["operator_id"]
-        key = self.state.operators.get(op) if isinstance(op, str) else None
+        key = self.state.operators.get(op, new_key) if isinstance(op, str) else None
         if key is None:
             raise _error(f"operator {op} is not registered")
         if not verify(key, self.network_id, purpose, body, payload["operator_signature"]):
@@ -310,7 +316,7 @@ class ValidatorRules:
                 raw = None
         if raw is None or len(raw) != 32:
             raise _error("a validator key is an Ed25519 public key")
-        if key in self.state.validators or any(p["subject"] == key for p in self.state.validator_proposals.values()):
+        if key in self.state.validators or key in self.state.validator_applying:
             raise _error("this validator key has been used before: a consensus key is never used again "
                          "(ADR 0007 §34.3 item 2)")
         if key in self._other_keys():
@@ -368,26 +374,6 @@ class ValidatorRules:
         return commit
 
     # -- the operations ---------------------------------------------------------------
-    def _validate_propose_validator(self, payload: Any):
-        body = self._body(payload, {"network_id", "operator_id", "validator_key", "power", "valid_until"},
-                          {"operator_signature", "validator_signature"}, "validator proposal")
-        op = self._operator_signed(body, payload, "proposeValidator")
-        self._new_key(body["validator_key"], body, payload["validator_signature"], "proposeValidator")
-        if not _int(body["power"]) or body["power"] < 1:
-            raise _error("power must be a positive integer")
-        self._valid_until(body["valid_until"])
-        self._one_open(op)
-        self._admitting[body["validator_key"]] = op
-        try:
-            broken = self.set_rules_broken({body["validator_key"]: body["power"]})
-        finally:
-            del self._admitting[body["validator_key"]]
-        if broken:
-            raise _error(broken)
-        return self._open_proposal("proposeValidator", body, {"kind": ADMIT, "subject": body["validator_key"],
-                                                              "operator_id": op, "power": body["power"],
-                                                              "last_change": None})
-
     def _validate_power_proposal(self, payload: Any):
         body = self._body(payload, {"network_id", "operator_id", "validator_key", "power", "last_change",
                                     "valid_until"}, {"operator_signature"}, "power proposal")
@@ -397,6 +383,7 @@ class ValidatorRules:
         rec = self._validator(body["validator_key"], body["last_change"])
         if rec["status"] != "active":
             raise _error(f"validator {body['validator_key']} is {rec['status']}")
+        self._past_trial(body["validator_key"])
         if not _int(body["power"]) or body["power"] < 1 or body["power"] == latest_power(rec):
             raise _error("power must be a positive integer, other than the validator's")
         self._valid_until(body["valid_until"])
@@ -410,7 +397,8 @@ class ValidatorRules:
 
     def _validate_removal_proposal(self, payload: Any):
         body = self._body(payload, {"network_id", "operator_id", "validator_key", "action", "last_change",
-                                    "valid_until"}, {"operator_signature"}, "removal proposal")
+                                    "valid_until", "reason_code", "evidence_hash"}, {"operator_signature"},
+                          "removal proposal")
         op = self._operator_signed(body, payload, "proposeValidatorRemoval")
         if not self._has_active_validator(op):
             raise _error(f"operator {op} has no active validator: only one that has may propose a change")
@@ -426,6 +414,10 @@ class ValidatorRules:
             changes = {body["validator_key"]: rec["suspended_power"]}
         else:
             raise _error("action is remove or reinstate")
+        if not isinstance(body["reason_code"], str) or body["reason_code"] not in REMOVAL_CODES[action]:
+            raise _error(f"reason_code is one of {REMOVAL_CODES[action]} (ADR 0015 §3.1 item 7)")
+        if not isinstance(body["evidence_hash"], str) or not _HASH.match(body["evidence_hash"]):
+            raise _error("evidence_hash is the hash of the evidence, kept off the ledger")
         self._valid_until(body["valid_until"])
         self._one_open(op)
         if action == REINSTATE or latest_power(rec) > 0:
@@ -434,7 +426,8 @@ class ValidatorRules:
                 raise _error(broken)
         return self._open_proposal("proposeValidatorRemoval", body, {
             "kind": action, "subject": body["validator_key"], "operator_id": rec["operator_id"],
-            "power": changes[body["validator_key"]], "last_change": body["last_change"]})
+            "power": changes[body["validator_key"]], "last_change": body["last_change"],
+            "reason_code": body["reason_code"], "evidence_hash": body["evidence_hash"]})
 
     def _validate_affiliation_proposal(self, payload: Any):
         asked = payload.get("body") if isinstance(payload, dict) else None
@@ -492,6 +485,7 @@ class ValidatorRules:
             raise _error(f"validator {body['validator_key']} is operator {rec['operator_id']}'s")
         if rec["status"] != "active":
             raise _error(f"validator {body['validator_key']} is {rec['status']}")
+        self._past_trial(body["validator_key"])
         self._new_key(body["new_key"], body, payload["new_key_signature"], "rotateValidatorKey")
         power = latest_power(rec)
         self._admitting[body["new_key"]] = op
@@ -507,9 +501,10 @@ class ValidatorRules:
             old = self.state.validators[body["validator_key"]]
             old["status"], old["rotated_to"] = "exited", body["new_key"]
             self._set_power(body["validator_key"], 0, h)
+            self.state.validators[body["validator_key"]]["rotated_to"] = body["new_key"]
             self.state.validators[body["new_key"]] = {"operator_id": op, "status": "active", "powers": [[0, 0]],
                                                       "last_change": h, "address": address_of(body["new_key"]),
-                                                      "missed": 0}
+                                                      "missed": old["missed"]}  # they stay (ADR 0015 §3.1 item 8)
             self._set_power(body["new_key"], power, h)
         return commit
 
@@ -527,9 +522,19 @@ class ValidatorRules:
 
         def commit() -> None:  # always accepted, whatever the rules (§34.3 item 5)
             h = self._exec_height()  # type: ignore[attr-defined]
+            self._trial_cut_short(body["validator_key"], "left", h)
             self.state.validators[body["validator_key"]]["status"] = "exited"
             self._set_power(body["validator_key"], 0, h)
         return commit
+
+    def _past_trial(self, key: str) -> None:
+        if key == self.state.validator_on_trial:
+            raise _error(f"validator {key} is on trial: its power and its key don't change until that is over "
+                         "(ADR 0015 §3.1 item 6)")
+
+    def _trial_cut_short(self, key: str, how: str, height: int) -> None:
+        if key == self.state.validator_on_trial:
+            self._close_trial(key, how, height)  # type: ignore[attr-defined]
 
     def _check_group(self, group: Any) -> None:
         if group is not None and not (isinstance(group, str) and _GROUP.match(group)):
@@ -539,13 +544,13 @@ class ValidatorRules:
         if wrong := affiliations.dependencies_error(said):
             raise _error(f"{wrong} (ADR 0014 §3.2 item 7)")
 
-    def _validate_affiliation(self, payload: Any):
+    def _validate_affiliation(self, payload: Any, new_key: str | None = None):
         joins = isinstance(payload, dict) and "member_signature" in payload
         body = self._body(payload, {"network_id", "operator_id", "group", "version", "dependencies", "p2p_id"}
                           | ({"member"} if joins else set()),
                           {"operator_signature"} | ({"member_signature"} if joins else set()), "affiliation",
                           needs_validators=False)  # any operator may say it, on any network (ADR 0014 §3.1 item 6)
-        op = self._operator_signed(body, payload, "declareAffiliation")
+        op = self._operator_signed(body, payload, "declareAffiliation", new_key)
         self._check_group(body["group"])
         self._check_dependencies(body["dependencies"])
         if not isinstance(body["p2p_id"], str) or len(body["p2p_id"]) > _SHORT_TEXT:
@@ -609,22 +614,38 @@ class ValidatorRules:
             for key in sorted(state.validators):
                 rec = state.validators[key]  # read through the map: the app hash sees the change
                 if power_at(rec, height - 1) > 0 and rec["address"] not in signed:
+                    while "rotated_to" in rec:  # an old key still signs for two heights: the misses are its successor's
+                        rec = state.validators[rec["rotated_to"]]
                     rec["missed"] += 1
+        self._count_trial(None if signers is None else set(signers), height)  # type: ignore[attr-defined]
         by_address = {rec["address"]: key for key, rec in state.validators.items()}
         for address in sorted(set(misbehaviour)):
             key = by_address.get(address)
             rec = state.validators.get(key) if key else None
-            if rec is not None and rec["status"] == "active":
+            if rec is not None and key == state.validator_on_trial:  # it hasn't earned a place to come back to
+                self._trial_cut_short(key, "double_sign", height)
+                rec["status"] = "exited"
+                self._set_power(key, 0, height)
+            elif rec is not None and rec["status"] == "active":
                 rec["status"], rec["suspended_power"] = "suspended", latest_power(rec)
                 self._set_power(key, 0, height)
         active = {k: power_at(r, height) for k, r in state.validators.items()
                   if r["status"] == "active" and power_at(r, height) > 0}
         total = sum(active.values())
         passed = sorted(pid for pid, p in state.validator_proposals.items()
-                        if 3 * sum(active.get(k, 0) for k in p["approvals"]) > 2 * total)
+                        if 3 * sum(active.get(k, 0) for k in self._counted(p)) > 2 * total)
         for pid in passed:
             prop = state.validator_proposals.pop(pid)
             self._apply_proposal(prop, height)
+        self._judge_trial(height)  # type: ignore[attr-defined]
+        self._start_trial(height)  # type: ignore[attr-defined]
+
+    def _counted(self, prop: dict[str, Any]) -> list[str]:
+        """The approvals that count: nobody approves its own power or return (ADR 0015 §3.1 item 7)."""
+        if prop["kind"] not in (POWER, REINSTATE):
+            return prop["approvals"]
+        own = self.group_of(prop["operator_id"])
+        return [k for k in prop["approvals"] if self.group_of(self.state.validators[k]["operator_id"]) != own]
 
     def _apply_proposal(self, prop: dict[str, Any], height: int) -> None:
         """Apply an approved proposal if it still meets the rules; otherwise it is dropped."""
@@ -647,26 +668,13 @@ class ValidatorRules:
                 {"found": {k: prop[k] for k in ("dependencies", "evidence_hash")}}
             state.validator_affiliations[op] = {**aff, "findings": prop["version"], **found}
             return
-        if kind == ADMIT:
-            if key in state.validators or key in self._other_keys():
-                return
-            self._admitting[key] = prop["operator_id"]
-            try:
-                broken = self.set_rules_broken({key: prop["power"]})
-            finally:
-                del self._admitting[key]
-            if broken:
-                return
-            state.validators[key] = {"operator_id": prop["operator_id"], "status": "active", "powers": [[0, 0]],
-                                     "last_change": height, "address": address_of(key), "missed": 0}
-            self._set_power(key, prop["power"], height)
-            return
         rec = state.validators.get(key)
         if rec is None or rec["last_change"] != prop["last_change"]:
             return
         if kind == REMOVE:
             if rec["status"] == "exited" or (latest_power(rec) > 0 and self.set_rules_broken({key: 0})):
                 return
+            self._trial_cut_short(key, "removed", height)
             rec["status"] = "exited"
             rec.pop("suspended_power", None)
             self._set_power(key, 0, height)
@@ -711,7 +719,6 @@ class ValidatorRules:
     # -- wiring ---------------------------------------------------------------------------
     def _validator_handlers(self) -> dict[str, Any]:
         return {
-            "proposeValidator": self._validate_propose_validator,
             "proposeValidatorPower": self._validate_power_proposal,
             "proposeValidatorRemoval": self._validate_removal_proposal,
             "proposeAffiliation": self._validate_affiliation_proposal,
@@ -727,7 +734,7 @@ class ValidatorRules:
     def _not_a_validator_key(self, *keys: str) -> None:
         """A key registered for any other purpose is not a validator key (§34.3 item 2)."""
         for key in keys:
-            if key in self.state.validators or any(p["subject"] == key for p in self.state.validator_proposals.values()):
+            if key in self.state.validators or key in self.state.validator_applying:
                 raise _error("this key is a validator key: a consensus key is used for nothing else "
                              "(ADR 0007 §34.3 item 2)")
 
@@ -758,6 +765,7 @@ def validator_report(state: RegistryState, params: ConsensusParams, height: int,
         aff = state.validator_affiliations.get(rec["operator_id"], {})
         rows.append({"validator_key": key, "address": rec["address"], "operator_id": rec["operator_id"],
                      "status": rec["status"], "power": p, "missed": rec["missed"], "last_change": rec["last_change"],
+                     "trial": rec.get("trial"),
                      "group": aff.get("group"), "evidence": affiliations.evidence_level(state, [rec["operator_id"]]),
                      "evidence_hash": aff.get("evidence_hash"),
                      "dependencies": affiliations.dependencies_of(state, rec["operator_id"]), "p2p_id": aff.get("p2p_id", "")})

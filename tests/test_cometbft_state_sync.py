@@ -24,16 +24,16 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
 from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
 from test_cometbft_validators import (
     NEW,
+    NOTICE,
+    _apply,
     _checkpoint,
-    _commit,
-    _register_operator,
     _signers,
+    _vote,
 )
 
 from dgi.cometbft.app import LOG
 from dgi.consensus import ConsensusParams
 from dgi.registry import CODE_APPLIED, INCLUSION_REPORTS
-from dgi.validators import build_approval, build_validator_proposal, proposal_id
 
 INTERVAL = 10
 
@@ -55,7 +55,7 @@ def synced(cfg, tasks, tmp_path):  # noqa: F811  (the fixtures imported above)
     # Blocks every second, not 300 ms: CometBFT's block sync hands over to consensus catch-up early
     # after a restore (§35.9), and at 300 ms that catch-up barely outpaces the chain. Ten snapshots
     # are kept, so the one being fetched is not dropped.
-    params = ConsensusParams(vote_extensions=True, block_interval_ms=1000)
+    params = ConsensusParams(vote_extensions=True, block_interval_ms=1000, application_notice=NOTICE, validator_trial=5)
     c = Chain(cfg, tasks, tmp_path / "net", extra=1, params=params, snapshot_interval=INTERVAL, snapshot_keep=10)
     try:
         yield c
@@ -92,15 +92,10 @@ def test_a_node_joins_by_state_sync_is_admitted_and_forces_an_operation(synced):
     assert held["code"] == 0  # a workflow in the state it holds
 
     # -- It is admitted as a validator (Amendment 17) and signs.
-    _register_operator(chain, NEW)
-    proposal = build_validator_proposal(chain.net_id, operator_id=net.validator_operator(NEW),
-                                        operator_key=net.operator_key(NEW), validator_key=net.consensus_key(NEW),
-                                        power=1, valid_until=net.committed(0) + 5000)
-    _commit(chain, "proposeValidator", proposal)
-    pid = proposal_id("proposeValidator", proposal["body"])
+    aid, h = _apply(chain, NEW, net.consensus_key(NEW), power=1)
+    net.wait_height(h + NOTICE, 0)
     for i in (0, 1, 2):
-        h = _commit(chain, "approveValidatorChange", build_approval(chain.net_id, proposal_id=pid,
-                                                                    validator_key=net.consensus_key(i)))
+        h = _vote(chain, aid, i)
     net.wait_height(h + 3, 0)
     me = net.validator_address(NEW)
     assert me in net.validators(0, h + 2)

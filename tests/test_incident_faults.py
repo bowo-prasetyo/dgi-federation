@@ -66,7 +66,8 @@ def _pairs(c: Nodes, kind: str) -> tuple[tuple[str, dict], tuple[str, dict]]:
     if kind == "power":
         return tuple(power)
     return power[0], ("proposeValidatorRemoval", build_removal_proposal(
-        NET, validator_key=target, action="remove", last_change=last, **who[1]))
+        NET, validator_key=target, action="remove", last_change=last, reason_code="other", evidence_hash=REASON,
+        **who[1]))
 
 
 def _view(c: Nodes) -> tuple:

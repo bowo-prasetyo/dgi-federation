@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is proposed. Step 2 is not built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -212,3 +212,66 @@ All five were decided as recommended (2026-12-28).
 - **Replacing all validators at once at the end of a term.** Too much power would change in one block, and nobody would have shown that they work.
 - **Refusing candidates that depend on the same host as others.** Those who name their host honestly would be refused, and those who name nothing would pass (ADR 0014 §8 item 2). The votes can take it into account.
 - **Validators from the most productive AI nodes.** Being good at research says nothing about running a validator, and the spec keeps the two apart (§9.8).
+
+## 10. Build record: step 1, an open application and a trial
+
+- **Status:** **Proposed** (2026-12-28), with its build.
+
+### 10.1 What was built
+
+| §3.1 item | Where |
+|---|---|
+| 1, 3 to 6. Applications, challenges, votes and the trial | new `admission.py`, with the operations `applyValidator`, `challengeApplication`, `answerChallenge`, `voteOnApplication` and `withdrawApplication` |
+| 2. The criteria | `validator_criteria` in the genesis |
+| 7. Reasons, and one's own case | `validators.py`: `reason_code` and `evidence_hash` in `proposeValidatorRemoval`, and which approvals count |
+| 8. Missed blocks | `validators.py`, in the change of key and in the count |
+| 9. The report | new `admissions_report.py`, and `dgi admissions` |
+| §3.3 | `application_notice`, `application_life` and `validator_trial` in the genesis's parameters |
+
+`proposeValidator` is gone.
+
+### 10.2 Choices made while building
+
+1. **An application can be withdrawn.** Otherwise a mistake in it would block its owner for up to two months.
+2. **An application names its number**, as votes and answers do. So none can be sent a second time by somebody else, and the last vote is always clear.
+3. **An owner has one application at a time, its trial included.** Two operators that join one group later keep the two they already have. The votes and the cap on power still apply to both.
+4. **A challenge can come at any time before the application is used**, not only during the notice. Each operator has one for each application, and an owner can't challenge its own.
+5. **A validator on trial doesn't vote on applications.** It also doesn't count towards the fewest operators a network needs, since it may be gone soon. Until the trial is over, its power and its key don't change.
+6. **A double sign during the trial ends it for good.** There is no suspension to come back from, since it never had a place.
+7. **If the rules no longer allow the full power when a trial is passed, the validator is out**, and the record says `rules`. This happens, for example, if its operator has joined the group of a validator at the cap. If only the other changes of that same block are in the way, it waits for the next one.
+8. **An accepted application that the rules don't allow right now waits**, and the next accepted one goes first. The order is that of the applications, not of the votes.
+9. **When a validator changes its key, its votes on open applications stop counting**, and it votes again with the new one.
+10. **Only the approval of one's own power or return is left out.** An operator may still approve its own removal.
+11. **On a chain with a single orderer, which keeps no signatures, every block of a trial counts as signed.**
+
+### 10.3 The checks of §6
+
+The tests are in `tests/test_admissions.py`, and those on real CometBFT nodes in `tests/test_cometbft_validators.py` and `tests/test_cometbft_state_sync.py`.
+
+| Check | Tests |
+|---|---|
+| 1. Who can apply | `test_an_operator_without_a_node…`, `test_an_operator_that_said_nothing…`, `test_an_owner_has_one_application…`, `test_a_malformed_application…` |
+| 2. Time to look | `test_nobody_votes_before…`, `test_a_challenge_and_its_answer…` |
+| 3. Changed votes, own owner | `test_a_vote_can_be_changed…`, `test_nobody_votes_on_its_own_owners…` |
+| 4. Exactly two thirds | `test_exactly_two_thirds…`. The half belongs to step 2 |
+| 5. Newcomers that never start | `test_three_newcomers…`, and one on CometBFT |
+| 6. The trial | `test_a_newcomer_passes_with_more_than_half…`, `test_an_honest_newcomer_passes…` with 4 of 13 leaving its signatures out |
+| 7. Reasons, and one's own case | `test_a_removal_and_a_return_need_a_reason`, `test_an_owners_approval…` |
+| 8. Missed blocks | `test_missed_blocks_stay…`, also through two changes in a row |
+| 9. The report | `test_the_report_lists…`, `test_an_operator_with_two_validators…` |
+| Both steps | `test_a_state_in_the_middle_of_it_all…` for snapshots. The whole suite replays every operation, and refuses malformed copies of each, the new ones included |
+
+On CometBFT, an application for a validator that never starts was accepted among four real ones. It failed its trial, and the chain went on. The same operator then applied again with a running node, passed, and got its full power. Then one of the first four left, while a workflow ran. A node that joined by state sync was accepted too, and proposed blocks.
+
+**Faults put into the code one at a time:** 97. 87 were caught at once. Three showed code that could never matter, which was removed. For seven, a test was missing or too weak. Those were added, and catch them.
+
+**The whole suite:** 2,083 tests pass (1 skipped), and 109 pass with real CometBFT processes (0 skipped). Both mock experiments give the same reports as before, byte for byte.
+
+### 10.4 Limits
+
+- **A false declaration still works.** The ledger shows what was said, and the validators judge it.
+- **The disclosure, the criteria and the evidence are hashes.** The ledger doesn't keep the documents, and can't say whether anyone read them.
+- **Applications by unknown operators cost nothing**, so anyone can fill the list, as anyone can register nodes today. Each ends after `application_life`.
+- **Without terms, a third of the power can still keep everyone out.** That changes with step 2. Until then, the report shows who does.
+- **A genesis is not checked for room for one more validator.** An application is refused if the block-size rule would fail with it.
+- **A network whose ledger has a `proposeValidator` can't be replayed with this step.** No such network is running.

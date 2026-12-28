@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import selection
+from .admission import AdmissionRules
 from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
 from .consensus import ConsensusParams, answer_role_key, beacon_round_key, role_key
@@ -186,7 +187,11 @@ ONE_TIME_KEYS: dict[str, str] = {
     "registerChecker": "the checker id, never removed",
     "attestChecks": "the (checker, workflow) pair, attested once",
     "missedSynthesis": "the workflow's missed synthesis, recorded once",
-    "proposeValidator": "the validator key, never used again once proposed or admitted; and valid_until",
+    "applyValidator": "the number of the operator's applications, of which it must be the next; and valid_until",
+    "challengeApplication": "the (operator, application) pair, once while the application is open",
+    "answerChallenge": "the number of the applicant's answers for the application, of which it must be the next",
+    "voteOnApplication": "the number of the validator's votes on the application, of which it must be the next",
+    "withdrawApplication": "the application, which ends",
     "proposeValidatorPower": "the validator's last change, and valid_until",
     "proposeValidatorRemoval": "the validator's last change, and valid_until",
     "proposeAffiliation": "the number of findings about the operator, of which it must be the next; and valid_until",
@@ -283,8 +288,8 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
-                   SettlementRules):
+class StateMachine(ValidatorRules, AdmissionRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
+                   CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -338,6 +343,7 @@ class StateMachine(ValidatorRules, NodeRules, IncidentRules, GatewayRules, Beaco
         # the power changed so far in the block, and the set's power when it opened. Not state.
         self.validator_updates: list[tuple[bytes, int]] = []
         self._admitting: dict[str, str] = {}
+        self._declaring: dict[str, str | None] = {}
         self._block_power_changed: dict[str, int] = {}
         self._init_validators(validators)
         self._block_start_total = self._latest_total()
@@ -696,6 +702,7 @@ class StateMachine(ValidatorRules, NodeRules, IncidentRules, GatewayRules, Beaco
             "attestChecks": self._validate_attestation,
             "missedSynthesis": self._validate_missed_synthesis,
             **self._validator_handlers(),
+            **self._admission_handlers(),
             **self._node_handlers(),
             **self._gateway_handlers(),
             **self._incident_handlers(),
@@ -923,6 +930,7 @@ class StateMachine(ValidatorRules, NodeRules, IncidentRules, GatewayRules, Beaco
                 if kind == "reveal" and (len(extra) != 1 or extra[0] not in state.operators):
                     raise RuntimeError(f"the reveal entry of workflow {wid} does not name an operator")
         self.check_validators()  # Amendment 17
+        self.check_admissions()  # ADR 0015
         self.check_nodes()  # Amendment 19
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,

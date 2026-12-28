@@ -75,6 +75,9 @@ class SettlementRules:
             if kind == "validatorProposal":  # an open proposal to change the set expires (Amendment 17)
                 self._expire_proposal(wid, height)
                 continue
+            if kind == "validatorApplication":  # so does an application to become one (ADR 0015)
+                self._expire_application(wid)
+                continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)
                 if wf is not None and wf.assignment is None and wf.outcome is None:
