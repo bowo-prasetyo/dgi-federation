@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -362,7 +362,7 @@ Differences up to about 2 are what chance gives. In the model a genesis validato
 
 ## 12. Fix: nobody applies without published criteria
 
-- **Status:** Decided by the owner on 2026-12-28, and built with it. The record of the build (§12.4) is **Proposed**.
+- **Status:** Decided by the owner on 2026-12-28, and built with it. The record of the build (§12.4) is **Accepted** (2026-12-28), by the owner.
 - **Changes:** §3.1 items 1 and 2, and §3.2 item 10
 
 ### 12.1 The fault
