@@ -355,7 +355,7 @@ Differences up to about 2 are what chance gives. In the model a genesis validato
 ### 11.5 Limits
 
 - **An owner that hides its second operator gets around "two terms in a row"**, and can have two seats. The ledger only knows what was declared, or found by the validators (ADR 0014 §3.1). They judge it when they vote.
-- **A stop in the very block that changes the set is still not handled by a recovery** (ADR 0007 §34.9 item 22). CometBFT would then keep the old power. A change of a seat has three such blocks, so with terms this matters more than before. It needs a fix of its own, which ADR 0007 §45 proposes.
+- **A stop in the very block that changes the set is still not handled by a recovery** (ADR 0007 §34.9 item 22). CometBFT would then keep the old power. A change of a seat has three such blocks, so with terms this matters more than before. It needs a fix of its own, which ADR 0007 §45 decides.
 - **If nobody new is ever accepted, everybody stays.** The reports show it, and nothing more happens.
 - **On a network with drand, a draw waits until somebody brings the round.** The holder stays meanwhile. The validators bring rounds by themselves.
 - **The record of who served when is kept for good**, a line for each operator that ever had a seat.
