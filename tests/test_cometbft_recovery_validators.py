@@ -10,6 +10,7 @@ Skipped unless ``DGI_COMETBFT_BIN`` names a ``cometbft`` binary of the pinned ve
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 
@@ -20,7 +21,7 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
 from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
-from test_cometbft_seats import NOTICE, TRIAL, Seats
+from test_cometbft_seats import NOTICE, Seats
 from test_cometbft_state_sync import _agree, _events
 
 from dgi.cometbft.app import load_genesis
@@ -36,6 +37,8 @@ from dgi.orderer import Application, Block, BlockStore, encode_operation
 from dgi.validators import build_exit
 
 ALL, NEW, JOINS = (0, 1, 2, 3, 4), 4, 5
+# Long enough for a newcomer that comes up some seconds after the others at the restart: it has to sign more than half.
+TRIAL = 20
 
 
 @pytest.fixture
@@ -56,9 +59,9 @@ class Stops:
         self.net, self.directory, self.count, self.there = net, directory, 0, {}
         self.genesis = json.loads((net.nodes[0].home / "config" / "genesis.json").read_text())
 
-    def at(self, height: int) -> None:
+    def at_the_next_change(self) -> None:
         for i in ALL:
-            self.net.crash(i, "committed", height, linger=2)
+            self.net.crash(i, "committed", None, linger=600)  # it holds there, and gives its votes to slower ones
 
     def keep(self) -> None:
         """Before CometBFT's stores go."""
@@ -67,15 +70,19 @@ class Stops:
             rows = self.net.rpc(0, "validators", height=h)["validators"]
             self.there[h] = {v["address"]: int(v["voting_power"]) for v in rows}
 
-    def recover(self, height: int, then: int | None = None) -> None:
+    def recover(self, *, again: bool = False) -> int:
+        """Once every node holds in a block that changes the validators. Returns its height."""
         net = self.net
-        if height > int(self.genesis["initial_height"]):  # else that block is the only one since the last recovery
-            net.wait(lambda: net.height(0) >= height - 1, timeout=90, what=f"height {height - 1}")
-            self.keep()
-        net.wait(lambda: all(net.nodes[i].app.poll() is not None for i in ALL), timeout=60, what=f"the stop at {height}")
+
+        def stopped() -> bool:
+            with contextlib.suppress(OSError, RuntimeError):
+                self.keep()
+            return all(len(_events(net, i, "crash")) == self.count + 1 for i in ALL)
+
+        net.wait(stopped, timeout=90, what="the stop at the next change")
         net.stop(*ALL)
         points = [stop_point(net.nodes[i].app_home, load_genesis(net.nodes[i].home / "config" / "genesis.json")) for i in ALL]
-        assert all(p == points[0] for p in points) and points[0]["height"] == height
+        assert all(p == points[0] for p in points)
         self.genesis = restart_genesis(self.genesis, points[0])
         self.count += 1
         path = self.directory / f"restart-{self.count}.json"
@@ -89,9 +96,10 @@ class Stops:
         made = package(restart, votes, set_at(points[0]))
         for i in ALL:
             net.install_restart(i, self.genesis, made)
-        if then is not None:
-            self.at(then)
+        if again:
+            self.at_the_next_change()
         net.start(*ALL)
+        return points[0]["height"]
 
     def goes_on(self, height: int, blocks: int = 10) -> None:
         self.net.wait_height(height + blocks, *ALL, timeout=90)
@@ -121,34 +129,27 @@ def test_a_recovery_in_each_block_that_changes_the_validators(seats, tmp_path):
 
     # The trial begins in the block that has the round. The chain stops in it.
     net.wait(lambda: seats.rows()[0]["changing"], timeout=120, what="seat 0 to come up")
-    height = net.committed(0) + 4
-    stops.at(height)
-    net.wait_height(height - 1, 0)
+    stops.at_the_next_change()
     seats.draw(0, wait=False)
-    stops.recover(height, then=height + TRIAL + 1)  # its trial is one height shorter than usual: in force at once
-    begins = height
-    full = height + TRIAL + 1
-    net.wait_height(full - 2, 0)
-    assert net.report()["seats"][0]["incoming"] is not None
-
-    # Full power; and in the first block after that recovery, the old one leaves.
-    stops.recover(full, then=full + 1)
-    stops.recover(full + 1)
-    stops.goes_on(full + 1)
+    begins = stops.recover(again=True)
+    # Full power, and in the first block after that recovery, the old one leaves. In force at once, the trial ends one
+    # height sooner than usual.
+    full = stops.recover(again=True)
+    left = stops.recover()
+    assert (full, left) == (begins + TRIAL + 1, full + 1)
+    stops.goes_on(left)
     assert seats.holds(0, NEW)
     stops.keep()
 
     # An exit.
-    height = net.committed(0) + 6
-    stops.at(height)
+    stops.at_the_next_change()
     leaving = next(i for i in range(4) if i != old)
     rec = next(r for r in net.report()["validators"] if r["address"] == net.validator_address(leaving))
     tx = encode_operation(seats.id, "exitValidator", build_exit(
         seats.id, operator_id=rec["operator_id"], operator_key=net.operator_key(leaving), validator_key=rec["validator_key"],
         last_change=rec["last_change"]))
-    net.wait_height(height - 1, 0)
     net.submit(tx, *ALL)
-    stops.recover(height)
+    height = stops.recover()
     stops.goes_on(height)
 
     # A node that joins now, by a snapshot made after all that. It has the chain's first genesis: under a restart

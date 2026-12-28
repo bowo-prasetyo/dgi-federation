@@ -3490,4 +3490,5 @@ The tests are in `tests/test_recovery_validators.py`, which models what CometBFT
 **Found on the way, and not changed**
 
 - **A new node can join a chain that has recovered only with the chain's first genesis**, by state sync. Under a restart configuration, a node without the blocks up to the stop refuses to start (§21.2 item 2). This was so before.
-- **In tests, stopping all nodes at one height could leave one behind** without the last votes. The test hook can now wait a moment before it stops a node. It does nothing unless a test asks for it.
+- **In tests, stopping all nodes at one height could leave one behind** without the last votes. The test hook can now hold a node there, so it goes on giving its votes to the others, and can do so at the first block that changes the validators. It does nothing unless a test asks for it.
+- **A newcomer that comes up late after a recovery can fail its trial**, since the blocks it misses count, as they do after any restart. CI showed this with a trial of 6 blocks, about 3 seconds; the seat then stayed with the old holder and the chain went on. The default trial is 1000 blocks.

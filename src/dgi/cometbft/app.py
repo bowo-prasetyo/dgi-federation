@@ -294,6 +294,7 @@ class AbciApplication:
         self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis,
                                snapshots=self.snapshots)
         self._crash: str | None = None
+        self._crash_on_change: str | None = None
         self._linger = 0.0
         self.app.load()
         self.certificate: dict[str, Any] | None = None
@@ -331,6 +332,7 @@ class AbciApplication:
         path = self.home / CRASH
         plan = json.loads(path.read_text()) if path.exists() else {}
         self._crash = plan["point"] if plan.get("height") == height else None
+        self._crash_on_change = plan["point"] if plan and plan["height"] is None else None
         self._linger = plan.get("linger", 0.0)
 
     def _byzantine(self) -> dict[str, Any]:
@@ -492,6 +494,7 @@ class AbciApplication:
         if updates:
             self.log("validator_updates", height=r.height,
                      updates=[{"public_key": k.hex(), "power": p} for k, p in updates])
+            self._crash = self._crash or self._crash_on_change
         return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
             tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
             validator_updates=[_update(k, p) for k, p in updates],
