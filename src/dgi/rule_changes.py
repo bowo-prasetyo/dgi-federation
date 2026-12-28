@@ -1,0 +1,474 @@
+"""How the network changes its own rules (ADR 0016 §3.2).
+
+A member, or an operator with a validator, proposes new values. After a time to look, the two groups vote for a fixed
+time: the validators with their power, the members (:mod:`dgi.membership`) with one vote each. The count is made once, at
+the end. An accepted change waits, and either group can stop it, before it takes effect at the start of a block.
+
+The rules in force are in the state, each with the heights from which its values held. What began under an old value
+keeps it (§3.2 item 16): the rules that need this read the parameters as they were then, with ``params_at``.
+
+:class:`ChangeRules` is mixed into :class:`dgi.registry.StateMachine`, and follows its rules, as :mod:`dgi.validators` does.
+"""
+
+from __future__ import annotations
+
+from dataclasses import fields, replace
+from typing import TYPE_CHECKING, Any
+
+from .affiliations import owners
+from .canonical import canonical_bytes, hash_value
+from .consensus import (
+    ConsensusParams,
+    GenesisError,
+    Governance,
+    check_checker_operators,
+    check_params,
+    is_hash,
+)
+from .keys import KeyPair
+from .validators import _error, _int, _signed, power_at
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .registry import RegistryState
+
+PROPOSE, REVIEW, VOTE = OPERATIONS = ("proposeRuleChange", "reviewRuleChange", "voteOnRuleChange")
+SETTING, RULE = KINDS = ("setting", "rule")
+
+# What each parameter can be changed as (§3.4). A new one must be put in one of these.
+SETTINGS = ("max_comparisons_per_block", "max_retirements_per_block", "max_beacon_rounds_per_block", "registration_window",
+            "workflow_retention", "assignment_window", "calibration_reveal_window", "calibration_score_window",
+            "max_open_calibration_sets", "validator_proposal_window")
+PERIODS = ("setting_notice", "setting_voting", "setting_wait", "rule_notice", "rule_voting", "rule_wait")
+RULES = ("max_operator_power_permille", "min_validator_operators", "application_notice", "application_life",
+         "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "min_members",
+         "member_term", *PERIODS)
+FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "vote_extensions", "block_interval_ms",
+         "beacon_margin_ms", "beacon_skew_ms", "validator_seats", "validator_term", "checkpoints_without_grant",
+         "local_mock_finality")
+CHECKERS, VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION = OTHERS = (
+    "checker_operators", "validator_criteria", "member_criteria", "constitution")  # rules that are no parameters
+DOCUMENTS = (VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION)
+MAX_CHECKERS = 100
+
+MEMBERS, VALIDATORS = GROUPS = ("members", "validators")
+YES, NO, ABSTAIN, STOP, KEEP = "yes", "no", "abstain", "stop", "keep"
+# Why somebody votes against a change, or to stop it.
+OBJECTION_CODES = ("conflict_of_interest", "harmful", "mistake", "other", "premature", "unclear", "unconstitutional")
+REVIEWS_NEEDED = 2  # of a rule
+# How a proposal ends.
+UNREVIEWED, REFUSED, INVALID, STOPPED, IN_FORCE = "unreviewed", "refused", "invalid", "stopped", "in_force"
+ACCEPTED = "accepted"  # not an end: it waits
+# In the schedule.
+OPENS, COUNT, EFFECT = "ruleOpens", "ruleCount", "ruleEffect"
+
+
+def build_rule_change(network_id: str, *, operator_id: str, operator_key: KeyPair, number: int,
+                      changes: list[dict[str, Any]], document_hash: str) -> dict[str, Any]:
+    """``proposeRuleChange``. ``number``: the next of the operator's proposals. ``changes``: each {"name", "from": the
+    value in force, "to"}. ``document_hash``: of the document with the full text, the reasons, and any interest that the
+    proposer has in it."""
+    changes = sorted(changes, key=lambda c: c["name"])
+    return _signed(network_id, PROPOSE, {"network_id": network_id, "operator_id": operator_id, "number": number,
+                                         "kind": kind_of(c["name"] for c in changes), "changes": changes,
+                                         "document_hash": document_hash}, operator_key)
+
+
+def build_review(network_id: str, *, operator_id: str, operator_key: KeyPair, change_id: str, review_hash: str) -> dict[str, Any]:
+    """``reviewRuleChange``. ``review_hash``: of a written review, for the change or against it."""
+    return _signed(network_id, REVIEW, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
+                                        "review_hash": review_hash}, operator_key)
+
+
+def build_change_vote(network_id: str, *, operator_id: str, operator_key: KeyPair, change_id: str, number: int, vote: str,
+                      reason_code: str | None = None, evidence_hash: str | None = None) -> dict[str, Any]:
+    """``voteOnRuleChange``: ``yes``, ``no`` or ``abstain`` while the vote is open, then ``stop`` or ``keep`` while an
+    accepted change waits. ``no`` and ``stop`` give a reason. ``number``: the next of the operator's votes on the change,
+    those of both times counted together; the last one of each time counts."""
+    return _signed(network_id, VOTE, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
+                                      "number": number, "vote": vote, "reason_code": reason_code,
+                                      "evidence_hash": evidence_hash}, operator_key)
+
+
+def change_id(body: dict[str, Any]) -> str:
+    return "rc-" + hash_value({"operation": PROPOSE, "body": body}).split(":", 1)[1][:32]
+
+
+def kind_of(names: Any) -> str:
+    """What a change of these needs: one rule among them makes it a rule."""
+    return SETTING if all(n in SETTINGS for n in names) else RULE
+
+
+def _same(a: Any, b: Any) -> bool:
+    return canonical_bytes(a) == canonical_bytes(b)  # true is not 1
+
+
+class ChangeRules:
+    """The operations of §3.2, and what they bring about without one."""
+
+    state: RegistryState
+    params: ConsensusParams
+    network_id: str
+    governance: Governance | None
+    checker_operators: dict[str, str]
+    validator_criteria: str | None
+    # The two hashes of the genesis's ``governance`` as they are now. None without members.
+    member_criteria: str | None
+    constitution: str | None
+    # From the state: (the first height, the parameters from then on), the oldest first. Empty where rules are fixed.
+    _params_from: list[tuple[int, ConsensusParams]]
+    _first_rules: dict[str, Any]  # the genesis's
+    # For the report, not state: (what became of a change, its id, the count or the reason).
+    rule_events: list[tuple[str, str, Any]]
+
+    def _init_rules(self) -> None:
+        self._params_from, self._first_rules, self.rule_events = [], {}, []
+        self.member_criteria = self.constitution = None
+        if self.governance is None:
+            return
+        self.member_criteria, self.constitution = self.governance.member_criteria, self.governance.constitution
+        self._first_rules = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
+                             CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
+                             **{d: getattr(self, d) for d in DOCUMENTS}}
+        for name, value in self._first_rules.items():
+            self.state.rules_in_force[name] = [[0, value]]
+        self._load_rules()
+
+    def _load_rules(self) -> None:
+        """What the machine works with, from the state's rules in force."""
+        if self.governance is None:
+            return
+        held = dict(self.state.rules_in_force.items())
+        names = [f.name for f in fields(ConsensusParams)]
+        self._params_from = [
+            (h, ConsensusParams(**{n: next(v for since, v in reversed(held[n]) if since <= h) for n in names}))
+            for h in sorted({since for n in names for since, _ in held[n]})]
+        self.params = self._params_from[-1][1]
+        self.checker_operators = {c["operator_id"]: c["public_key"] for c in held[CHECKERS][-1][1]}
+        for d in DOCUMENTS:
+            setattr(self, d, held[d][-1][1])
+
+    # -- reading ---------------------------------------------------------------------------------------------
+    def params_at(self, height: int) -> ConsensusParams:
+        """The parameters in force in the block at ``height``, one of those so far: for what began then."""
+        return next((p for since, p in reversed(self._params_from) if since <= height), self.params)
+
+    def params_next(self, height: int) -> ConsensusParams:
+        """The parameters of the block at ``height``, the open or the next one, also before it is opened."""
+        params = self.params
+        if self._block is None and self.governance is not None:  # type: ignore[attr-defined]
+            for cid in self._due(height):
+                changes = self.state.rule_changes[cid]["changes"]
+                if self._rules_broken(changes, height, params) is None:
+                    params = _with(params, changes)
+        return params
+
+    def longest_assignment_window(self, height: int) -> int:
+        """The longest that a workflow still waiting for its assignment at ``height`` may have been given."""
+        from .rules import MAX_SEED_DELAY
+
+        ends = [since for since, _ in self._params_from[1:]]
+        return max([self.params.assignment_window] + [
+            p.assignment_window for (_, p), end in zip(self._params_from, ends)
+            if end + p.assignment_window + MAX_SEED_DELAY >= height])
+
+    def rule(self, name: str) -> Any:
+        """The value in force."""
+        return self.state.rules_in_force[name][-1][1]
+
+    def electorate(self, height: int, proposed_at: int) -> dict[str, dict[str, int]]:
+        """Who may vote on a change, and with what (item 11): the members that count and were members before it was
+        proposed, and the operators of validators with the power that these have now."""
+        held, power = self.state.governance_members, {}
+        for r in self.state.validators.values():
+            if (p := power_at(r, height)) > 0:
+                power[r["operator_id"]] = power.get(r["operator_id"], 0) + p
+        return {MEMBERS: {op: 1 for op in self.counted_members(height) if held[op]["since"] < proposed_at},  # type: ignore[attr-defined]
+                VALIDATORS: power}
+
+    def change_tally(self, change: dict[str, Any], height: int) -> dict[str, Any]:
+        """How the vote stands, in each group. All who may vote are counted, so silence and ``abstain`` are not yes."""
+        out: dict[str, Any] = {}
+        for group, voters in self.electorate(height, change["proposed_at"]).items():
+            said = {op: change["votes"].get(op, {}).get("vote") for op in voters}
+            count = {v: sum(voters[op] for op in voters if said[op] == v) for v in (YES, NO, ABSTAIN)}
+            all_ = sum(voters.values())
+            enough = 2 * count[YES] > all_ if change["kind"] == SETTING else 3 * count[YES] > 2 * all_
+            if group == MEMBERS and len(voters) < self.params.min_members:
+                enough = False  # too few are left of those who were members (§3.1 item 6)
+            out[group] = {**count, "of": all_, "enough": enough, "not_voted": sorted(op for op in voters if said[op] is None)}
+        return out
+
+    def stop_tally(self, change: dict[str, Any], height: int) -> dict[str, Any]:
+        """Who wants an accepted change stopped: more than half of either group is enough (item 12)."""
+        out: dict[str, Any] = {}
+        for group, voters in self.electorate(height, change["proposed_at"]).items():
+            stop = sum(p for op, p in voters.items() if change["stops"].get(op, {}).get("vote") == STOP)
+            out[group] = {STOP: stop, "of": sum(voters.values()), "enough": 2 * stop > sum(voters.values())}
+        return out
+
+    def _waiting_for(self, names: Any) -> str | None:
+        """An accepted change of one of these that isn't in force yet."""
+        names = set(names)
+        return next((cid for cid, c in sorted(self.state.rule_changes.items())
+                     if c["accepted"] and names & {x["name"] for x in c["changes"]}), None)
+
+    def _due(self, height: int) -> list[str]:
+        return [name for kind, name, *_ in self.state.schedule.get(str(height), ())
+                if kind == EFFECT and name in self.state.rule_changes]
+
+    # -- what a new value must meet (items 9, 13 and 14) -----------------------------------------------------------
+    def _check_change(self, c: Any) -> None:
+        if not isinstance(c, dict) or set(c) != {"name", "from", "to"}:
+            raise _error("a change is {name, from, to}")
+        name, now, to = c["name"], c["from"], c["to"]
+        if name not in (*SETTINGS, *RULES, *OTHERS):
+            raise _error(f"{name} is not changed by a vote on its value (ADR 0016 §3.4)")
+        if name in DOCUMENTS:
+            if not is_hash(to):
+                raise _error(f"{name} is the hash of a document")
+        elif name == CHECKERS:
+            if not isinstance(to, list) or len(to) > MAX_CHECKERS or any(
+                    not isinstance(o, dict) or set(o) != {"operator_id", "public_key"}
+                    or not all(isinstance(v, str) for v in o.values()) for o in to) \
+                    or to != sorted(to, key=lambda o: o["operator_id"]):
+                raise _error(f"{name} is a list of at most {MAX_CHECKERS} {{operator_id, public_key}}, by operator_id")
+        elif isinstance(self.rule(name), bool):
+            if not isinstance(to, bool):
+                raise _error(f"{name} is true or false")
+        elif not _int(to) or to < 1:
+            raise _error(f"{name} is a positive integer")
+        if not _same(now, self.rule(name)):
+            raise _error(f"{name} isn't {now} now, but {self.rule(name)}")
+        if _same(now, to):
+            raise _error(f"{name} is {to} already")
+        if _int(to) and not now <= 2 * to <= 4 * now:
+            raise _error(f"one change at most doubles or halves {name}, which is {now} (ADR 0016 §3.2 item 14)")
+
+    def _rules_broken(self, changes: list[dict[str, Any]], height: int, params: ConsensusParams | None = None) -> str | None:
+        """Why these changes can't take effect at ``height``, or None: the rules for a genesis, and for what is in the
+        state now. Asked when they are proposed, when they are accepted, and when they take effect (item 13)."""
+        state, new = self.state, {c["name"]: c["to"] for c in changes}
+        for c in changes:
+            if not _same(self.rule(c["name"]), c["from"]):
+                return f"{c['name']} has been changed since"
+        try:
+            p = _with(params or self.params, changes)
+            check_params(p, sum(power_at(r, height) > 0 for r in state.validators.values()))
+            check_checker_operators(tuple((c["operator_id"], c["public_key"]) for c in new.get(CHECKERS, ())))
+        except GenesisError as e:
+            return str(e)
+        if "min_members" in new and (n := len(self.counted_members(height))) < p.min_members:  # type: ignore[attr-defined]
+            return f"only {n} members count, fewer than min_members would be ({p.min_members}): no rule could change any more"
+        if "workflow_retention" in new:
+            kept = max((v["policy"].get("retention", 0) for v in state.gateway_policies.values()), default=0)
+            if kept > p.workflow_retention:
+                return f"a gateway policy keeps artifacts for {kept} heights, longer than workflow_retention would be"
+        return self._checkers_broken(new[CHECKERS]) if CHECKERS in new else None
+
+    def _checkers_broken(self, listed: list[dict[str, str]]) -> str | None:
+        if len({c["public_key"] for c in listed}) != len(listed):
+            return "two checker operators have one key: they are one owner"
+        for op, okey in ((c["operator_id"], c["public_key"]) for c in listed):
+            if self.checker_operators.get(op) == okey:
+                continue
+            # Else anybody could take its name before the change is in force, and so prevent it.
+            if self.state.operators.get(op) != okey:
+                return f"operator {op} isn't known to the ledger with this key"
+            if any(n.operator_id == op and n.status != "Exited" for n in self.state.nodes.values()):
+                return f"operator {op} runs a node: a checker operator runs none (ADR 0007 Amendment 10 item 4)"
+        return None
+
+    # -- the operations -----------------------------------------------------------------------------------------
+    def _participant(self, op: str, height: int, proposed_at: int) -> None:
+        if not any(op in group for group in self.electorate(height, proposed_at).values()):
+            raise _error("only a member that counts, or an operator with a validator that has power, takes part; and on a "
+                         "change, only one that was a member before it was proposed (ADR 0016 §3.2 items 8 and 11)")
+
+    def _change(self, cid: Any) -> dict[str, Any]:
+        change = self.state.rule_changes.get(cid) if isinstance(cid, str) else None
+        if change is None:
+            raise _error(f"no open change {cid}")
+        return change
+
+    def _validate_rule_change(self, payload: Any):
+        body = self._member_body(payload, {"number", "kind", "changes", "document_hash"}, "change of the rules")  # type: ignore[attr-defined]
+        op, h = self._operator_signed(body, payload, PROPOSE), self._exec_height()  # type: ignore[attr-defined]
+        self._enough_members(h)  # type: ignore[attr-defined]
+        self._participant(op, h, h + 1)
+        self._next(body["number"], self.state.rule_proposers.get(op, {"number": 0})["number"],  # type: ignore[attr-defined]
+                   f"operator {op}'s proposals")
+        self._evidence(body["document_hash"], "document_hash")  # type: ignore[attr-defined]
+        own = self.group_of(op)  # type: ignore[attr-defined]
+        for cid, c in self.state.rule_changes.items():
+            if not c["accepted"] and self.group_of(c["proposer"]) == own:  # type: ignore[attr-defined]
+                raise _error(f"operator {c['proposer']} has change {cid} open: an owner has one at a time")
+        changes = body["changes"]
+        if not isinstance(changes, list) or not changes:
+            raise _error("a proposal changes something")
+        for c in changes:
+            self._check_change(c)
+        names = [c["name"] for c in changes]
+        if names != sorted(set(names)):
+            raise _error("changes are in the order of their names, each named once")
+        if body["kind"] != kind_of(names):
+            raise _error(f"this is a change of a {kind_of(names)}")
+        if other := self._waiting_for(names):
+            raise _error(f"change {other} of the same has been accepted, and waits")
+        if broken := self._rules_broken(changes, h):
+            raise _error(broken)
+        cid = change_id(body)
+        notice, voting, wait = (getattr(self.params, f"{body['kind']}_{x}") for x in ("notice", "voting", "wait"))
+        opens = h + notice
+
+        def commit() -> None:
+            self.state.rule_changes[cid] = {
+                "proposer": op, "kind": body["kind"], "changes": changes, "document_hash": body["document_hash"],
+                "proposed_at": h, "opens": opens, "closes": opens + voting, "effective_at": opens + voting + wait + 1,
+                "accepted": False, "reviews": {}, "votes": {}, "stops": {}}
+            self.state.rule_proposers[op] = {"number": body["number"], "open": cid}
+            if body["kind"] == RULE:
+                self._schedule(opens + 1, OPENS, cid)  # type: ignore[attr-defined]
+            self._schedule(opens + voting + 1, COUNT, cid)  # type: ignore[attr-defined]
+        return commit
+
+    def _validate_review(self, payload: Any):
+        body = self._member_body(payload, {"change_id", "review_hash"}, "review of a change")  # type: ignore[attr-defined]
+        op, h = self._operator_signed(body, payload, REVIEW), self._exec_height()  # type: ignore[attr-defined]
+        change = self._change(body["change_id"])
+        if h > change["opens"]:
+            raise _error(f"reviews come before the vote, until height {change['opens']}")
+        self._participant(op, h, h + 1)
+        if self.group_of(op) == self.group_of(change["proposer"]):  # type: ignore[attr-defined]
+            raise _error("nobody reviews a change that its own owner proposes")
+        if op in change["reviews"]:
+            raise _error(f"operator {op} has reviewed {body['change_id']} already")
+        self._evidence(body["review_hash"], "review_hash")  # type: ignore[attr-defined]
+
+        def commit() -> None:
+            self.state.rule_changes[body["change_id"]]["reviews"][op] = body["review_hash"]
+        return commit
+
+    def _validate_change_vote(self, payload: Any):
+        body = self._member_body(payload, {"change_id", "number", "vote", "reason_code", "evidence_hash"},  # type: ignore[attr-defined]
+                                 "vote on a change")
+        op, h, vote = self._operator_signed(body, payload, VOTE), self._exec_height(), body["vote"]  # type: ignore[attr-defined]
+        cid, change = body["change_id"], self._change(body["change_id"])
+        if h <= change["opens"]:
+            raise _error(f"the vote on {cid} opens after height {change['opens']}: until then there is time to look")
+        self._participant(op, h, change["proposed_at"])
+        self._next(body["number"], max(change[b].get(op, {"number": 0})["number"] for b in ("votes", "stops")),  # type: ignore[attr-defined]
+                   "this operator's votes on it")
+        if vote not in ((STOP, KEEP) if change["accepted"] else (YES, NO, ABSTAIN)):
+            raise _error("a vote is yes, no or abstain; once a change is accepted, stop or keep")
+        if vote in (NO, STOP):
+            self._reason_given(body, OBJECTION_CODES)  # type: ignore[attr-defined]
+        elif body["reason_code"] is not None or body["evidence_hash"] is not None:
+            raise _error("only no and stop give a reason")
+        book = "stops" if change["accepted"] else "votes"
+
+        def commit() -> None:
+            self.state.rule_changes[cid][book][op] = {"number": body["number"], "vote": vote}
+            if vote == STOP:  # only these can be stopped: the others are never looked at
+                self.state.rule_changes_objected[cid] = None
+        return commit
+
+    # -- without an operation --------------------------------------------------------------------------------------
+    def _end_change(self, cid: str, how: str, why: Any) -> None:
+        change = self.state.rule_changes.pop(cid)
+        self.state.rule_changes_objected.pop(cid, None)
+        self._no_longer_open(cid, change)
+        self.rule_events.append((how, cid, why))
+
+    def _no_longer_open(self, cid: str, change: dict[str, Any]) -> None:
+        if self.state.rule_proposers[change["proposer"]]["open"] == cid:
+            self.state.rule_proposers[change["proposer"]]["open"] = None
+
+    def _change_rules(self, height: int) -> None:
+        """At the start of block ``height``, before anything else in it: the changes due take effect (item 13)."""
+        if self.governance is None:
+            return
+        for cid in self._due(height):
+            changes = self.state.rule_changes[cid]["changes"]
+            if broken := self._rules_broken(changes, height):
+                self._end_change(cid, INVALID, broken)
+                continue
+            for c in changes:
+                self.state.rules_in_force[c["name"]].append([height, c["to"]])
+            self._load_rules()
+            self._end_change(cid, IN_FORCE, None)
+
+    def _rule_schedule(self, kind: str, cid: str, height: int) -> bool:
+        """What is due at the start of block ``height``; False if it isn't about the rules."""
+        if kind not in (OPENS, COUNT, EFFECT):
+            return False
+        change = self.state.rule_changes.get(cid)
+        if change is None or kind == EFFECT:
+            return True  # it has ended; and what takes effect has done so already
+        if kind == OPENS:
+            others = owners(self.state, change["reviews"]) - {self.group_of(change["proposer"])}  # type: ignore[attr-defined]
+            if len(others) < REVIEWS_NEEDED:
+                self._end_change(cid, UNREVIEWED, f"{len(others)} of {REVIEWS_NEEDED} reviews by different owners")
+            return True
+        tally = self.change_tally(change, height)
+        if not all(g["enough"] for g in tally.values()):
+            self._end_change(cid, REFUSED, tally)
+            return True
+        other = self._waiting_for(c["name"] for c in change["changes"])
+        broken = f"change {other} of the same was accepted before" if other else self._rules_broken(change["changes"], height)
+        self.rule_events.append((ACCEPTED, cid, tally))
+        if broken:
+            self._end_change(cid, INVALID, broken)
+            return True
+        change["accepted"] = True
+        self._no_longer_open(cid, change)
+        self._schedule(change["effective_at"], EFFECT, cid)  # type: ignore[attr-defined]
+        return True
+
+    def _run_changes(self, height: int) -> None:
+        """At the end of the block: the waiting changes that more than half of a group wants stopped."""
+        for cid in sorted(self.state.rule_changes_objected):
+            tally = self.stop_tally(self.state.rule_changes[cid], height)
+            if any(g["enough"] for g in tally.values()):
+                self._end_change(cid, STOPPED, tally)
+
+    # -- for check_indexes ---------------------------------------------------------------------------------------------
+    def check_rules(self) -> None:
+        s = self.state
+        if self.governance is None:
+            if any((s.rules_in_force, s.rule_changes, s.rule_proposers, s.rule_changes_objected)):
+                raise RuntimeError("rules change, and the genesis names no members")
+            return
+        held = dict(s.rules_in_force.items())
+        if set(held) != set(self._first_rules) or any(not _same(h[0], [0, self._first_rules[n]]) for n, h in held.items()):
+            raise RuntimeError("the rules in force didn't begin with the genesis's")
+        if any([at for at, _ in h] != sorted({at for at, _ in h}) or h[-1][0] > s.height for h in held.values()):
+            raise RuntimeError("the rules in force are out of order")
+        now = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
+               CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
+               **{d: getattr(self, d) for d in DOCUMENTS}}
+        if any(not _same(h[-1][1], now[n]) for n, h in held.items()):
+            raise RuntimeError("the machine works with other rules than the state's")
+        due = {(int(at), kind, name) for at, entries in s.schedule.items() for kind, name, *_ in entries}
+        waiting: list[str] = []
+        for cid, c in s.rule_changes.items():
+            want = (c["effective_at"], EFFECT, cid) if c["accepted"] else (c["closes"] + 1, COUNT, cid)
+            early = c["kind"] == RULE and not c["accepted"] and s.height <= c["opens"]
+            if want not in due or early and (c["opens"] + 1, OPENS, cid) not in due:
+                raise RuntimeError("a change of the rules is not scheduled")
+            if c["accepted"]:
+                waiting += [x["name"] for x in c["changes"]]
+        if len(waiting) != len(set(waiting)):
+            raise RuntimeError("two accepted changes of one rule wait")
+        if {cid: c["proposer"] for cid, c in s.rule_changes.items() if not c["accepted"]} != {
+                p["open"]: op for op, p in s.rule_proposers.items() if p["open"] is not None}:
+            raise RuntimeError("rule_proposers differs from the open changes")
+        if not {cid for cid, c in s.rule_changes.items() if any(v["vote"] == STOP for v in c["stops"].values())} \
+                <= set(s.rule_changes_objected) <= {cid for cid, c in s.rule_changes.items() if c["accepted"]}:
+            raise RuntimeError("rule_changes_objected misses a change, or names one that isn't waiting")
+
+    def _change_handlers(self) -> dict[str, Any]:
+        return {PROPOSE: self._validate_rule_change, REVIEW: self._validate_review, VOTE: self._validate_change_vote}
+
+
+def _with(params: ConsensusParams, changes: list[dict[str, Any]]) -> ConsensusParams:
+    return replace(params, **{c["name"]: c["to"] for c in changes if c["name"] not in OTHERS})

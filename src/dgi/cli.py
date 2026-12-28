@@ -453,7 +453,7 @@ def _cmd_admissions(args: argparse.Namespace) -> int:
 
 
 def _cmd_governance(args: argparse.Namespace) -> int:
-    """Who takes part in governance besides the validators, and how everybody voted (ADR 0016 §3.5)."""
+    """Who takes part in governance, the rules in force and the changes proposed, and how everybody voted (ADR 0016 §3.5)."""
     from .governance_report import governance
 
     return _report(args, lambda genesis, blocks, policy, logs: governance(genesis, blocks))
@@ -699,7 +699,8 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
         rounds = sorted(int(r) for r in view["rounds"])[:2 * cap]
         if relay is None:
             chain = DrandChain.from_dict(view["chain"])
-            relay = RoundRelay(chain, HttpRelay(chain, relays_from_env()), max_fetch=2 * cap, max_held=2 * cap)
+            relay = RoundRelay(chain, HttpRelay(chain, relays_from_env()))
+        relay.max_fetch = relay.max_held = 2 * cap  # a vote can change it (ADR 0016)
         relay.keep_only(set(rounds))  # recorded rounds, or rounds no longer waited on, are dropped
         submitted &= set(rounds)
         relay.refresh(rounds, budget_s=args.budget)
@@ -912,8 +913,9 @@ def main(argv: list[str] | None = None) -> int:
                               "gateways' logs (ADR 0013)"), _cmd_availability),
             ("admissions", ("who applied to become a validator, what was said about it, who voted how and who didn't, and "
                             "how each trial ended, from the blocks; exits with 1 if a seat is overdue (ADR 0015)"), _cmd_admissions),
-            ("governance", ("who the members are and which of them count, who applied, and how everybody voted, from the "
-                            "blocks; exits with 1 if too few count (ADR 0016)"), _cmd_governance),
+            ("governance", ("who the members are and which of them count, who applied, the rules in force and "
+                            "proposals to change them, and how everybody voted, from the blocks; exits with 1 if too few "
+                            "count, or a change waits to take effect (ADR 0016)"), _cmd_governance),
             ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
                               "anything does (ADR 0014)"), _cmd_dependencies)):
         p = sub.add_parser(name, help=about)

@@ -52,7 +52,7 @@ class _Admissions:
         for aid, row in self.rows.items():
             if row["ended_at"] is not None:
                 continue
-            opens = row["applied_at"] + machine.params.application_notice
+            opens = row["applied_at"] + machine.params_at(row["applied_at"]).application_notice
             if height > opens:
                 self._count(machine, row, height)
             if aid in still:
@@ -136,7 +136,7 @@ def admissions(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
     for height, _, machine in replay(genesis, blocks):
         book.block(machine, height)
     book.finish(machine)
-    report = {"network_id": genesis.chain_id, "height": machine.state.height, "criteria": genesis.validator_criteria,
+    report = {"network_id": genesis.chain_id, "height": machine.state.height, "criteria": machine.validator_criteria,
               "applications": list(book.rows.values()), "voters": book.voters()}
     if machine.has_terms:
         report |= _seats(genesis, machine, book)

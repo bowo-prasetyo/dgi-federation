@@ -102,6 +102,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     rounded_register_by,
     task_key,
 )
+from .rule_changes import ChangeRules
 from .rules import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _IDENTIFIER,
     GRANT_TTL,
@@ -207,6 +208,9 @@ ONE_TIME_KEYS: dict[str, str] = {
     "renewMembership": "the last height of the membership, which each renewal raises",
     "leaveMembership": "the membership, by the height since which it lasts",
     "proposeMemberRemoval": "the open proposal and valid_until, and the membership it names",
+    "proposeRuleChange": "the number of the operator's proposals, of which it must be the next",
+    "reviewRuleChange": "the (operator, change) pair, once while the change is open",
+    "voteOnRuleChange": "the number of the operator's votes on the change, of which it must be the next",
     "proposeValidatorPower": "the validator's last change, and valid_until",
     "proposeValidatorRemoval": "the validator's last change, and valid_until",
     "proposeAffiliation": "the number of findings about the operator, of which it must be the next; and valid_until",
@@ -303,8 +307,8 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
     return False
 
 
-class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeRules, IncidentRules, GatewayRules, BeaconRules, RoleRules,
-                   CommitRevealRules, CalibrationRules, SettlementRules):
+class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
+                   BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -368,6 +372,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         self._init_validators(validators)
         self.member_events: list[tuple[Any, ...]] = []
         self._init_members()
+        self._init_rules()
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
         # §11.10 item 1). Not state.
@@ -390,6 +395,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
             keys.clear()
         self._checked.clear()
         self.archive = {}
+        self._load_rules()
         self._block_start_total = self._latest_total()
 
     # -- blocks and operations (ADR 0007 §3.1) --------------------------------------
@@ -409,7 +415,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         self._attested = set()
         self._block_ids = set()
         self.validator_updates = []
-        self.member_events = []
+        self.member_events, self.rule_events = [], []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
         if str(block.height) in self.state.schedule:
             # What is due now changes the state before any operation, so a validation kept by check() was
@@ -422,6 +428,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
             raise RuntimeError("no block is open")
         self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
         self._run_members(self._block.height)  # ADR 0016 §3.1
+        self._run_changes(self._block.height)  # and §3.2
         self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
@@ -470,13 +477,13 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         at most ``max_retirements_per_block``. The queue is in the order they ended, so it stops at
         the first that ended less than ``workflow_retention`` heights ago. One still held (§31.3
         item 3) goes to the back, so it holds up no other (§31.8)."""
-        state, params = self.state, self.params
-        budget = params.max_retirements_per_block
+        state = self.state
+        budget = self.params.max_retirements_per_block
         oldest_open = {op: min(sets.values()) for op, sets in state.calibration_open.items()}
         while budget > 0 and state.retire_head < state.retire_tail:
             wid = state.retire_queue[state.retire_head]
             wf = state.workflows[wid]
-            if height < wf.ended_at + params.workflow_retention:
+            if height < wf.ended_at + self.params_at(wf.ended_at).workflow_retention:
                 break
             del state.retire_queue[state.retire_head]
             state.retire_head += 1
@@ -510,7 +517,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
                 return "an unrevealed calibration set of its requester's operator may hold its task"
         cset = state.calibration_sets.get(wf.calibration_set or "")
         if cset and cset.get("sealed_tasks") and wf.sealed_score is None \
-                and height < cset["revealed"]["height"] + self.params.calibration_score_window:
+                and height < (h := cset["revealed"]["height"]) + self.params_at(h).calibration_score_window:
             return "it can still be scored on its sealed answer"
         return None
 
@@ -539,8 +546,8 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         (ADR 0009 §3 item 4)."""
         if self.beacon is not None:
             stood = self.draw_stood_at(wf.workflow_id)
-            return None if stood is None else stood + self.params.assignment_window
-        return wf.height + wf.body["seed_delay"] + self.params.assignment_window
+            return None if stood is None else stood + self.params_at(stood).assignment_window
+        return wf.height + wf.body["seed_delay"] + self.params_at(wf.height).assignment_window
 
     def _prune_beacons(self, height: int) -> None:
         """At the end of block ``height``: remove the beacon rounds below ``height - assignment_window -
@@ -548,7 +555,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         waiting for its assignment has a target at or above ``height - assignment_window``, so it can
         read none of them (§32.3 item 2)."""
         state = self.state
-        floor = height - self.params.assignment_window - MAX_SEED_DELAY
+        floor = height - self.longest_assignment_window(height) - MAX_SEED_DELAY
         budget = self.params.max_retirements_per_block
         while budget > 0 and state.beacon_head < state.beacon_next:
             beacon = state.beacons[state.beacon_head]
@@ -730,6 +737,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
             **self._validator_handlers(),
             **self._admission_handlers(),
             **self._member_handlers(),
+            **self._change_handlers(),
             **self._node_handlers(),
             **self._gateway_handlers(),
             **self._incident_handlers(),
@@ -787,7 +795,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
             # Its rank among the waiting rounds, by bisection (ADR 0009 §11.4 item 3). The open roles
             # are counted only for a round that could be forced at all (§9 item 34).
             rank = bisect.bisect_left(self.waiting_rounds(), round_)
-            if rank >= min(self.params.g_max, self.params.max_beacon_rounds_per_block):
+            if rank >= min(self.params.g_max, self.params_next(self._exec_height()).max_beacon_rounds_per_block):
                 return None
             if rank >= self.params.g_max - len(self._deadline_roles(self._exec_height())):
                 return None
@@ -856,7 +864,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
             return []
         if roles is None:
             roles = len(self._deadline_roles(height))
-        room = min(max(self.params.g_max - roles, 0), self.params.max_beacon_rounds_per_block)
+        room = min(max(self.params.g_max - roles, 0), self.params_next(height).max_beacon_rounds_per_block)
         return self.waiting_rounds()[:room]
 
     # -- public queries ------------------------------------------------------
@@ -959,6 +967,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, SeatRules, NodeR
         self.check_validators()  # Amendment 17
         self.check_admissions()  # ADR 0015
         self.check_members()  # ADR 0016
+        self.check_rules()
         self.check_seats()
         self.check_nodes()  # Amendment 19
         self.check_beacon()  # ADR 0009

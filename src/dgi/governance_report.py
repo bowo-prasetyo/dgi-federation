@@ -1,5 +1,6 @@
 """The governance report (ADR 0016 §3.5): who the members are and which of them count, who applied, how everybody voted
-and who didn't, who was to be removed, and who never accepted a newcomer. A pure computation from the blocks.
+and who didn't, who was to be removed, who never accepted a newcomer, the rules in force and since when, and every change
+of them that was proposed. A pure computation from the blocks.
 """
 
 from __future__ import annotations
@@ -23,9 +24,19 @@ from .membership import (
     member_application_id,
     removal_id,
 )
+from .rule_changes import (
+    ACCEPTED,
+    PROPOSE,
+    REFUSED,
+    REVIEW,
+    STOPPED,
+    change_id,
+)
+from .rule_changes import VOTE as CHANGE_VOTE
 from .validators import power_at
 
 ADMITTED = "admitted"
+WAITING = "waiting"  # an accepted change that isn't in force yet
 DROPPED = "dropped"  # a proposal to remove a member whose membership ended otherwise
 
 
@@ -34,6 +45,7 @@ class _Governance:
         self.members: list[dict[str, Any]] = []  # every membership there has been
         self.applications: dict[str, dict[str, Any]] = {}
         self.removals: dict[str, dict[str, Any]] = {}
+        self.changes: dict[str, dict[str, Any]] = {}
         self.entries = 0
 
     def block(self, machine: Any, height: int) -> None:
@@ -47,6 +59,18 @@ class _Governance:
                 self.removals[rid] = {
                     "removal_id": rid, "proposed_at": height, "proposer": body["operator_id"], "status": VOTING, "ended_at": None,
                     **{k: body[k] for k in ("subject", "reason_code", "evidence_hash", "valid_until")}, "votes": [], "count": None}
+            elif operation == PROPOSE:
+                cid = change_id(body)
+                times = {k: state.rule_changes[cid][k] for k in ("opens", "closes", "effective_at")}
+                self.changes[cid] = {
+                    "change_id": cid, "proposed_at": height, "proposer": body["operator_id"], "status": NOTICE, "ended_at": None,
+                    "why": None, **{k: body[k] for k in ("number", "kind", "changes", "document_hash")}, **times,
+                    "reviews": [], "votes": [], "count": None, "stop_count": None}
+            elif operation == REVIEW:
+                self.changes[body["change_id"]]["reviews"].append(
+                    {"operator_id": body["operator_id"], "height": height, "review_hash": body["review_hash"]})
+            elif operation == CHANGE_VOTE:
+                self.changes[body["change_id"]]["votes"].append({"operator_id": body["operator_id"], **_said(body, height)})
             elif operation == RENEW:
                 self._current(body["operator_id"])["renewed"].append(height)
             elif operation == VOTE:
@@ -65,6 +89,7 @@ class _Governance:
                     withdrawn.add(row["application_id"])
         self.entries = len(machine.entries)
         self._ballots(machine, height, withdrawn)
+        self._changes(machine, height)
         self._memberships(machine, height)
 
     def _applied(self, machine: Any, body: dict[str, Any], height: int) -> None:
@@ -85,7 +110,7 @@ class _Governance:
             if row["ended_at"] is not None:
                 continue
             if aid in state.member_applications:
-                if height > row["applied_at"] + machine.params.application_notice:
+                if height > row["applied_at"] + machine.params_at(row["applied_at"]).application_notice:
                     row["status"], row["count"] = VOTING, machine.member_tally(state.member_applications[aid], counted, height)
                 continue
             row["ended_at"], row["count"] = height, decided.get(aid, row["count"])
@@ -98,6 +123,27 @@ class _Governance:
                 continue
             row["ended_at"], row["count"] = height, decided.get(rid, row["count"])
             row["status"] = REMOVED if rid in decided else EXPIRED if height == row["valid_until"] else DROPPED
+
+    def _changes(self, machine: Any, height: int) -> None:
+        """The count of a change is the one made at the end of its vote, or before that, as it stands now."""
+        for how, cid, found in machine.rule_events:
+            row = self.changes[cid]
+            if how == ACCEPTED:
+                row["count"] = found
+                continue
+            row["status"], row["ended_at"] = how, height
+            if how == REFUSED:
+                row["count"] = found
+            elif how == STOPPED:
+                row["stop_count"] = found
+            else:
+                row["why"] = found
+        for cid, now in dict(machine.state.rule_changes.items()).items():
+            row = self.changes[cid]
+            if now["accepted"]:
+                row["status"], row["stop_count"] = WAITING, machine.stop_tally(now, height)
+            elif height > now["opens"]:
+                row["status"], row["count"] = VOTING, machine.change_tally(now, height)
 
     def _current(self, op: str) -> dict[str, Any]:
         return next(m for m in reversed(self.members) if m["operator_id"] == op)
@@ -136,13 +182,15 @@ def _said(body: dict[str, Any], height: int) -> dict[str, Any]:
 
 
 def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """The report, as of the last block. Its flags: fewer members count than the network needs."""
+    """The report, as of the last block. Its flags: fewer members count than the network needs, and a
+    change waits to take effect."""
     book = _Governance()
     for height, _, machine in replay(genesis, blocks):
         book.block(machine, height)
     height, state = machine.state.height, machine.state
     report: dict[str, Any] = {"network_id": genesis.chain_id, "height": height, "flags": [],
-                              "member_criteria": None, "members": [], "applications": [], "removals": [], "voters": {}}
+                              "member_criteria": None, "members": [], "applications": [], "removals": [], "voters": {},
+                              "rules": {}, "changes": []}
     if genesis.governance is not None:
         standing = machine.member_standing(height)
         for m in book.members:
@@ -153,7 +201,9 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
         counted = [op for op, rests in standing.items() if rests is None]
         voters = book.voters()
         report |= {
-            "member_criteria": genesis.governance.member_criteria, "members": book.members,
+            "member_criteria": machine.member_criteria, "members": book.members, "changes": list(book.changes.values()),
+            "rules": {name: {"value": held[-1][1], "since": held[-1][0], "before": held[:-1]}
+                      for name, held in sorted(state.rules_in_force.items())},
             "applications": list(book.applications.values()), "removals": list(book.removals.values()), "voters": voters,
             "count": {"members": len(standing), "counting": len(counted), "needed": machine.params.min_members,
                       "from_the_genesis": sum(state.governance_members[op]["since"] == 0 for op in counted),
@@ -163,5 +213,9 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
                 v["vote"] for v in mine["on"] if v["ballot_id"] in book.applications]) and "yes" not in votes]}
         if machine.too_few(counted):
             report["flags"].append(f"{len(counted)} members count, fewer than the {machine.params.min_members} needed: the "
-                                   "validators decide who becomes one, and nobody is removed")
+                                   "validators decide who becomes one, nobody is removed, and no rule can change")
+        for row in book.changes.values():
+            if row["status"] == WAITING:
+                report["flags"].append(f"change {row['change_id']} of {', '.join(c['name'] for c in row['changes'])} takes effect "
+                                       f"at height {row['effective_at']}, unless more than half of a group stops it")
     return {**report, "report_hash": hash_value(report)}

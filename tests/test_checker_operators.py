@@ -46,7 +46,7 @@ def test_two_listed_operators_settle_and_an_unlisted_party_cannot_register_to_ti
     forged outcome (§23.4)."""
     flow = Flow(cfg, expression_task(), attest=False).contribute().reveal()
     for i in (1, 2):
-        with pytest.raises(RegistryError, match="not a checker operator of the genesis"):
+        with pytest.raises(RegistryError, match="is not a checker operator"):
             flow.add_checker(f"forger-{i}", f"forger-operator-{i}")
     (c1, k1), (c2, k2) = flow.checkers
     flow.attest(c1, k1)
@@ -67,7 +67,7 @@ def test_a_listed_operator_registers_only_under_the_key_the_genesis_gives_it(cfg
     operator id under another key first, and the operator itself registers under its own."""
     own = KeyPair.generate()
     flow = Flow(cfg, number_task(), checker_operators=listed(cfg, ("checker-operator-3", own.public)))
-    with pytest.raises(RegistryError, match="listed in the genesis with a different key"):
+    with pytest.raises(RegistryError, match="listed with a different key"):
         flow.add_checker("checker-3", "checker-operator-3", KeyPair.generate())
     assert "checker-operator-3" not in flow.reg.state.operators
     flow.add_checker("checker-3", "checker-operator-3", own)
@@ -83,7 +83,7 @@ def test_a_listed_operator_runs_no_nodes(cfg):
     node_spec = flow.fed.nodes[nc.spec.node_id].spec
     spec = replace(node_spec, node_id="node-of-a-checker-operator", operator_id="checker-operator-1")
     op_key = _key(cfg, None, "operator-checker-operator-1")
-    with pytest.raises(RegistryError, match="checker operator of the genesis: it runs no nodes"):
+    with pytest.raises(RegistryError, match="is a checker operator: it runs no nodes"):
         flow.reg.register_node(build_registration(flow.net, spec, op_key, KeyPair.generate()))
     # In the open mode the same registration is accepted (and §7.4 item 3 bars the operator's
     # checkers from the workflows its nodes solve).

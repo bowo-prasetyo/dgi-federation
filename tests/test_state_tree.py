@@ -100,6 +100,10 @@ def populated() -> RegistryState:
     s.member_supported["ma-1"] = None
     s.member_applicants["op-3"] = {"number": 1, "open": "ma-1"}
     s.member_removals["mr-1"] = {"operator_id": "op-2", "votes": {}}
+    s.rules_in_force["workflow_retention"] = [[0, 10000], [9, 5000]]
+    s.rule_changes["rc-1"] = {"proposer": "op-2", "changes": [{"name": "min_members", "from": 5, "to": 6}], "votes": {}, "stops": {}}
+    s.rule_proposers["op-2"] = {"number": 1, "open": "rc-1"}
+    s.rule_changes_objected["rc-1"] = None
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "dependencies": {}, "p2p_id": ""}
     s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
     s.gateways["gw-1"] = {"operator_id": "op-9", "public_key": "gk", "tls_public_key": "tk", "stopped_at": None,

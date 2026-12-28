@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/voteOnRuleChange.schema.json",
+  "title": "voteOnRuleChange",
+  "description": "A vote on a proposed change, or on stopping one that waits; the last one counts (ADR 0016 \u00a73.2 items 11 and 12).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "change_id",
+        "evidence_hash",
+        "network_id",
+        "number",
+        "operator_id",
+        "reason_code",
+        "vote"
+      ],
+      "properties": {
+        "change_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "evidence_hash": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "conflict_of_interest",
+            "harmful",
+            "mistake",
+            "other",
+            "premature",
+            "unclear",
+            "unconstitutional",
+            null
+          ]
+        },
+        "vote": {
+          "enum": [
+            "yes",
+            "no",
+            "abstain",
+            "stop",
+            "keep"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

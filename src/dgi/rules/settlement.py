@@ -53,6 +53,7 @@ class SettlementRules:
         """At ``height``, before any operation of its block: record the answers missed at their
         deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
         missed-reveal gate (§11.4 item 3). Neither needs an operation, and none can prevent it."""
+        self._change_rules(height)  # type: ignore[attr-defined]  (ADR 0016 §3.2 item 13: for the whole block)
         for kind, wid, *extra in self.state.schedule.pop(str(height), []):
             if kind == "calibration":  # its reveal window passed (Amendment 14, §31.3 item 5)
                 cset = self.state.calibration_sets[wid]
@@ -79,6 +80,8 @@ class SettlementRules:
                 self._expire_application(wid)
                 continue
             if self._member_schedule(kind, wid, height):  # a membership, or a vote about one, ends (ADR 0016)
+                continue
+            if self._rule_schedule(kind, wid, height):  # type: ignore[attr-defined]  (a vote on a change opens or is counted)
                 continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)

@@ -128,7 +128,7 @@ class AdmissionRules:
         return self.state.member_applications if aid in self.state.member_applications else self.state.validator_applications
 
     def _after_notice(self, aid: str, app: dict[str, Any], h: int, who: str) -> None:
-        opens = app["applied_at"] + self.params.application_notice
+        opens = app["applied_at"] + self.params_at(app["applied_at"]).application_notice  # type: ignore[attr-defined]
         if h <= opens:
             raise _error(f"the {who} vote on {aid} after height {opens}: until then there is time to look "
                          "(ADR 0015 §3.1 item 3)")
@@ -223,9 +223,9 @@ class AdmissionRules:
         """What is asked of a validator is fixed before anyone applies, and the applicant names it (ADR 0015 §12)."""
         published = self.validator_criteria  # type: ignore[attr-defined]
         if published is None:
-            raise _error("nobody can apply: the genesis names no validator_criteria (ADR 0015 §3.1 item 2)")
+            raise _error("nobody can apply: the network has no validator_criteria (ADR 0015 §3.1 item 2)")
         if criteria != published:
-            raise _error(f"criteria_hash is not the genesis's validator_criteria, {published}")
+            raise _error(f"criteria_hash is not that of the validator_criteria in force, {published}")
 
     def _applicant(self, op: Any, okey: Any, body: dict[str, Any], signature: Any, purpose: str, vkey: Any = None) -> None:
         """A registered operator, or a new one, which the application registers as a node's registration does."""
@@ -382,7 +382,8 @@ class AdmissionRules:
             return
         rec = self.state.validators[key]
         trial = rec["trial"]
-        if trial["blocks"] < self.params.validator_trial:
+        began = next(since for since, p in rec["powers"] if p > 0)
+        if trial["blocks"] < self.params_at(began).validator_trial:  # type: ignore[attr-defined]
             return
         result = PASSED if 2 * trial["signed"] > trial["blocks"] else FAILED
         if self.has_terms:  # type: ignore[attr-defined]

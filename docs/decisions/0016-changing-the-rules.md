@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10); steps 2 and 3 are not.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3 is not built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -87,7 +87,7 @@ A genesis turns this on by naming members (§3.1). Without them, a network works
 
 8. **Who may propose:** any member, and any operator with an active validator. An owner has one open proposal at a time. Others can ask a member to propose for them. There is no deposit.
 
-9. **What a proposal says:** its kind, each value as it is and as it should become, the hash of a document with the full text, the reasons and any interest that the proposer has in it, and its number. It is refused if a value is no longer what it says, or if another open or waiting proposal changes the same thing. So two votes never contradict each other.
+9. **What a proposal says:** its kind, each value as it is and as it should become, the hash of a document with the full text, the reasons and any interest that the proposer has in it, and its number. It is refused if a value is no longer what it says, or if another open or waiting proposal changes the same thing. So two votes never contradict each other. *(Changed in §11.2: only an accepted change that waits blocks another.)*
 
 10. **First, time to look.** Nobody can vote yet. For a rule, **two reviews** have to be on the ledger before the voting starts: hashes of written reviews by two members or validators of different owners, neither of them the proposer's. A review can be against the change. Without two, the proposal ends.
 
@@ -278,3 +278,69 @@ The tests are in `tests/test_members.py`, and one on real CometBFT nodes in `tes
 Three random runs of 400 blocks each mix all of it. After every block, who counts is worked out again from nothing.
 
 **The whole suite passes:** 2,239 tests, with 1 skipped, and 113 in the files that run on real CometBFT nodes. `ruff check` finds nothing new.
+
+## 11. Build record: step 2, proposals, votes and waits
+
+- **Status:** **Accepted** (2026-12-28), by the owner, with the change to the design in §11.2. Proposed on 2026-12-28, with its build.
+
+### 11.1 What was built
+
+| §3 | Where |
+|---|---|
+| §3.2, all items | new `rule_changes.py`, with the operations `proposeRuleChange`, `reviewRuleChange` and `voteOnRuleChange` |
+| Item 15, the rules in force | `rules_in_force` in the state: every parameter, the checker operators, both criteria and the constitution's hash, each with the heights at which it changed. A node takes its rules from there after a restart or a snapshot |
+| Item 16, what has a deadline keeps it | `registry.py`, `admission.py`, `rules/roles.py`: each looks up the parameters of the block in which something began |
+| §3.4, the genesis | the constitution's hash in `governance`, and six periods in the parameters |
+| §3.5, the report | `dgi governance` shows each rule with its earlier values, and each change with its reviews, votes, counts and reasons. It exits with 1 while an accepted change waits |
+
+**The network can now change its settings and rules by a vote.** A new version of the software still needs step 3. Without members in the genesis, the rules are fixed as before.
+
+### 11.2 One change to the accepted design
+
+§3.2 item 9 refuses a proposal if another **open or waiting** one changes the same value. As built, **only an accepted change that waits blocks a new proposal.** Several open ones may name the same value. The first to be accepted wins, and the others end when they are counted.
+
+The reason: as designed, a few hostile members could keep one hopeless proposal open on each value, all the time, and so stop every change without winning a vote. The purpose of item 9 is kept: two accepted changes never contradict each other. Check 10 of §6 changes in the same way.
+
+### 11.3 Choices made while building
+
+1. **Everybody signs with the operator's key**, validators too. The power of all validators of an operator counts together, those on trial included.
+2. **The count is made at the start of the block after the last block of the vote.** A change that takes effect does so before anything else in its block.
+3. **At least `min_members` of those who were members before the proposal must be left at the count.** Otherwise two or three could decide for all.
+4. **A vote goes with its owner.** If a member gets a validator during the vote, its vote counts among the validators.
+5. **An owner's one proposal is open until it is counted.** While it waits, the owner may make the next one.
+6. **A proposal that changes a setting and a rule is a rule.** Its periods are those in force when it was made.
+7. **Reviews are counted by owner when the vote opens.** Two reviewers who turn out to have one owner count once.
+8. **An objection in the wait can be taken back.** Objections are counted at the end of each block, with the groups as they are then.
+9. **A new checker operator must already be known to the ledger with its key, and run no node.** Otherwise somebody else could take its name first. If one is taken off the list, its checkers attest nothing new, and what they attested before still counts.
+10. **`min_members` can't be raised above the number of members that count.** Otherwise no rule could change any more.
+11. **`workflow_retention` can't go below what the gateways' policy promises**, and no new policy can ask for more than the ledger keeps.
+12. **The parameters that can't be voted on are in the state as well.** So a difference in any of them shows in the first block.
+
+### 11.4 What to know before using it
+
+- **A proposal can't be withdrawn.** It runs until its count. Whoever made a mistake can ask others to vote no.
+- **If too few members count, no rule can change** until enough have been admitted again. `dgi governance` says so.
+- **A change that waits can still fail**, if something else changed so that the values no longer fit together. The report says why.
+- **A shorter `application_life` or `member_term` applies to new applications and renewals only.** Terms that run keep their end.
+
+### 11.5 The checks of §6
+
+The tests are in `tests/test_rule_changes.py`, and one on real CometBFT nodes in `tests/test_cometbft_rule_changes.py`.
+
+| Check | Tests |
+|---|---|
+| 6. Every parameter through a vote, at its block, with work running | `test_a_change_takes_effect_in_its_block…` for each of them, and those named `…keeps…` |
+| 7. Exactly the share is not enough | `test_exactly_the_share_is_not_enough…`, `test_the_last_vote_counts…` |
+| 8. Who counts | `test_a_newcomer_has_no_vote…`, `test_who_leaves_lapses_or_comes_back…`, `test_a_vote_goes_with_its_owner…`, `test_power_is_what_it_is_at_the_end…` |
+| 9. Time to look, reviews, vote | `test_nobody_votes_before…`, `test_a_rule_needs_two_reviews…`, `test_who_reviews_and_when` |
+| 10. What is refused, also later | `test_what_a_proposal_needs`, `test_a_combination_that_a_genesis_could_not_have…`, `test_a_conflict_that_arises_later…`, `test_an_owner_has_one_proposal_open…` |
+| 11. Stopping in the wait | `test_more_than_half_of_one_group_stops…`, `test_an_objection_can_be_taken_back…` |
+| 12. Replay, snapshot and recovery | `test_a_node_that_replays_restores_or_recovers…`, `test_a_snapshot_without_whole_rules…` |
+| 13. A node with other parameters | `test_a_node_with_another_parameter_is_found_out…` |
+| 14. Four CometBFT nodes | `test_a_setting_and_a_rule_change_while_a_workflow_runs`, then replayed to the same hashes |
+| 15. The counting of §2.2 | `test_the_build_counts_as_the_comparison_did`: equal for every possible split of 7 validators and 24 members |
+| 16. Random runs | `test_a_random_run_keeps_every_count_right`: three runs of 300 blocks. Each decision is worked out again from the votes |
+| 20. Schemas, malformed and repeated copies | The suite checks them for every operation, the new ones included |
+| 21. Each rule taken out alone | 77 faults were put in, one at a time, and each made a test fail. Four did so only after the tests were improved |
+
+**The whole suite passes:** 2,324 tests, with 1 skipped, and 114 in the files that run on real CometBFT nodes. Two mock experiments, on networks without members, give the same results as before. `ruff check` finds nothing new.

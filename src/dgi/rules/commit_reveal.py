@@ -251,9 +251,9 @@ class CommitRevealRules:
         if self.state.operators.get(op, okey) != okey:
             raise RegistryError(f"operator {op} is bound to a different key")
         if self.checker_operators and op not in self.checker_operators:
-            raise RegistryError(f"operator {op} is not a checker operator of the genesis (Amendment 10)")
+            raise RegistryError(f"operator {op} is not a checker operator (Amendment 10)")
         if self.checker_operators and self.checker_operators[op] != okey:
-            raise RegistryError(f"operator {op} is listed in the genesis with a different key (Amendment 10)")
+            raise RegistryError(f"operator {op} is listed with a different key (Amendment 10)")
         env = body["environment"]
         if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
             raise RegistryError("a checker names its environment (software_hash, dependencies)")
@@ -302,6 +302,8 @@ class CommitRevealRules:
         checker = self.state.checkers.get(body["checker_id"]) if isinstance(body["checker_id"], str) else None
         if checker is None:
             raise RegistryError(f"checker {body['checker_id']} is not registered (Amendment 8)")
+        if self.checker_operators and checker["operator_id"] not in self.checker_operators:  # not any more (ADR 0016 §3.4)
+            raise RegistryError(f"operator {checker['operator_id']} is no longer a checker operator")
         if not verify(checker["public_key"], self.network_id, "attestChecks", body, payload["signature"]):
             raise RegistryError("invalid checker signature")
         if any(a["checker_id"] == body["checker_id"] for a in cr["attestations"]):
