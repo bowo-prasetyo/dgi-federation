@@ -58,6 +58,7 @@ import socket
 import stat
 import sys
 import threading
+import time
 import tomllib
 import traceback
 from dataclasses import fields, replace
@@ -95,7 +96,7 @@ from ..snapshot import (
     SnapshotStore,
     snapshot_hash,
 )
-from ..validators import validator_report
+from ..validators import UPDATE_DELAY, validator_report
 from .proto.tendermint.abci import types_pb2 as abci
 from .proto.tendermint.crypto import keys_pb2 as crypto
 
@@ -293,6 +294,8 @@ class AbciApplication:
         self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis,
                                snapshots=self.snapshots)
         self._crash: str | None = None
+        self._crash_on_change: str | None = None
+        self._linger = 0.0
         self.app.load()
         self.certificate: dict[str, Any] | None = None
         self.kept: list[str] = []
@@ -322,12 +325,15 @@ class AbciApplication:
     def _fault(self, point: str) -> None:
         if point == self._crash:
             self.log("crash", point=point)
+            time.sleep(self._linger)  # CometBFT goes on passing its votes to the others meanwhile
             os._exit(137)  # as SIGKILL would: nothing more is written
 
     def _arm(self, height: int) -> None:
         path = self.home / CRASH
         plan = json.loads(path.read_text()) if path.exists() else {}
         self._crash = plan["point"] if plan.get("height") == height else None
+        self._crash_on_change = plan["point"] if plan and plan["height"] is None else None
+        self._linger = plan.get("linger", 0.0)
 
     def _byzantine(self) -> dict[str, Any]:
         path = self.home / BYZANTINE
@@ -384,8 +390,9 @@ class AbciApplication:
             if r.initial_height != rec.height + 1:
                 raise GenesisMismatch(f"InitChain at height {r.initial_height}, not the restart's {rec.height + 1}")
             # CometBFT starts from the genesis file's validators unless the application names others:
-            # it names the set at H + 1 from its state, if a change made it differ (Amendment 17).
-            at = self.app.validator_set(rec.height + 1).validators
+            # it names them from its state, if a change made them differ (Amendment 17). CometBFT takes them for
+            # H + 1 and H + 2 alike, so they are those with every change made up to H (§45.2 item 1).
+            at = self.app.validator_set(rec.height + UPDATE_DELAY).validators
             named = [] if sorted((v.public_key, v.power) for v in at) == given else [_update(v.public_key, v.power)
                                                                                     for v in at]
             return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1]),
@@ -487,6 +494,7 @@ class AbciApplication:
         if updates:
             self.log("validator_updates", height=r.height,
                      updates=[{"public_key": k.hex(), "power": p} for k, p in updates])
+            self._crash = self._crash or self._crash_on_change
         return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
             tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
             validator_updates=[_update(k, p) for k, p in updates],

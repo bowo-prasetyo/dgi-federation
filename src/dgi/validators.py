@@ -602,6 +602,16 @@ class ValidatorRules:
             raise _error("invalid member signature")
 
     # -- at the end of a block ----------------------------------------------------------
+    def _bring_changes_forward(self, height: int) -> bool:
+        """``height`` is the first after a recovery. CometBFT started again with every change made up to the block
+        before in force from here on, so the last of them, due at the next height, are due now (ADR 0007 §45.2).
+        Whether there were any."""
+        found = {k: r for k, r in self.state.validators.items() if any(since == height + 1 for since, _ in r["powers"])}
+        for key, rec in found.items():
+            self.state.validators[key] = {**rec, "powers": [[height if since == height + 1 else since, p]
+                                                            for since, p in rec["powers"]]}
+        return bool(found)
+
     def _set_power(self, key: str, power: int, height: int) -> None:
         """A change applied at ``height`` takes effect at ``height + 2``. Entries no height still read
         are dropped: the last in effect at ``height``, and later ones, are kept."""
