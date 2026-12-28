@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
-  - §45, a fix: a recovery keeps a change of the validators made in the last block (accepted 2026-12-28, as a design; its build, §45.8, proposed). It closes §34.9 item 22;
+  - §45, a fix: a recovery keeps a change of the validators made in the last block (accepted 2026-12-28, as a design; its build, §45.8, accepted 2026-12-28). It closes §34.9 item 22;
   - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; its build, §36.9, accepted). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
   - §35, Amendment 18: state sync (accepted 2026-12-22, as a design; its build, §35.9, accepted, with a hardening addendum accepted 2026-12-23). Snapshots cut by the state tree's level-one subtrees and checked against the app hash; the last block's hash sealed into the app hash; a restored node keeps its snapshot as its store's base, with the trusted app hash;
   - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; its build, §34.9, accepted). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
@@ -3384,7 +3384,7 @@ Seven single changes to the rule, each undoing one part of it, each made a test 
 
 ## 45. Fix: a recovery keeps a change of the validators made in the last block
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answer to §45.7. Proposed 2026-12-28. Built, and its build record (§45.8) is **Proposed**. It closes §34.9 item 22, and changes §34.3 item 7 for the first block after a recovery.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answer to §45.7. Proposed 2026-12-28. Built, and its build record (§45.8) **Accepted** (2026-12-28). It closes §34.9 item 22, and changes §34.3 item 7 for the first block after a recovery.
 - **Depends on:** §16 and §21 (recovery), §34 (the validators in the state), [ADR 0015](0015-validator-admission-and-terms.md) §3.2 (seats and terms)
 
 ### 45.1 The fault
@@ -3455,7 +3455,7 @@ A prototype of items 1 and 2 of the rule, about ten lines, was run on both cases
 
 ### 45.8 Build record
 
-**Status: Proposed** (2026-12-28).
+**Status: Accepted** (2026-12-28), by the owner. Proposed 2026-12-28.
 
 **What is built**
 
