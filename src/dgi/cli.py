@@ -1,5 +1,4 @@
-"""Command line interface: ``dgi run``, ``dgi eval``, ``dgi experiment``, ``dgi record``, ``dgi reviews``, ``dgi gating``, ``dgi reparse``,
-``dgi verify-ledger``, ``dgi check-weights``."""
+"""The command line interface, ``dgi``. ``dgi --help`` lists the commands, and ``dgi <command> --help`` explains one."""
 
 from __future__ import annotations
 
@@ -763,7 +762,7 @@ def _cmd_validators(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation Phase 1 prototype")
+    parser = argparse.ArgumentParser(prog="dgi", description="DGI Federation: independent AI nodes that collaborate under shared rules, and the ledger that keeps them")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("run", help="run the workflow on tasks")

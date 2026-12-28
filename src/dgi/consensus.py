@@ -227,6 +227,9 @@ def check_seats(genesis: Genesis) -> None:
     if len({v.power for v in genesis.validators}) != 1 or genesis.validators[0].power < MIN_SEAT_POWER:
         raise GenesisError(f"with terms, all validators have the same power, at least {MIN_SEAT_POWER}: one on trial has 1 "
                            "(ADR 0015 §3.2 item 10)")
+    if genesis.validator_criteria is None:
+        raise GenesisError("with terms, a genesis names its validator_criteria: without them nobody can apply for a seat "
+                           "(ADR 0015 §12)")
 
 
 def check_params(params: ConsensusParams, validators: int) -> None:
@@ -386,7 +389,8 @@ class Genesis:
     validator_operators: tuple[tuple[str, str, str], ...] = ()
     # The beacon (ADR 0009 §3 item 1): a drand network's chain information, or None for the stand-in.
     beacon: DrandChain | None = None
-    # The hash of the document that says what is asked of a validator (ADR 0015 §3.1 item 2), or None.
+    # The hash of the document that says what is asked of a validator (ADR 0015 §3.1 item 2), or None:
+    # then nobody can apply. A network with terms needs it (§12).
     validator_criteria: str | None = None
 
     def __post_init__(self) -> None:

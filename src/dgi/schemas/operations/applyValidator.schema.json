@@ -15,6 +15,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "criteria_hash",
         "disclosure_hash",
         "network_id",
         "number",
@@ -27,6 +28,9 @@
       "properties": {
         "affiliation": {
           "$ref": "https://dgi-federation.invalid/schemas/operations/declareAffiliation.schema.json"
+        },
+        "criteria_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
         },
         "disclosure_hash": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"

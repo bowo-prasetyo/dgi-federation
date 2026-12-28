@@ -227,8 +227,8 @@ class RegistryState:
     validators: dict[str, dict[str, Any]] = field(default_factory=dict)
     # How one gets in (ADR 0015 §3.1). A validator that came by an application has "trial" in its record:
     # {"application_id", "power": the full one, "blocks", "signed", "result", "ended"}, the last two None until it is over.
-    # Open applications, by id -> {"operator_id", "validator_key", "power", "applied_at", "disclosure_hash", "valid_until",
-    # "answers", "votes": validator key -> its last vote {"number", "vote"}}; the validator keys they name -> their ids;
+    # Open applications, by id -> {"operator_id", "validator_key", "power", "applied_at", "criteria_hash",
+    # "disclosure_hash", "valid_until", "answers", "votes": validator key -> its last vote {"number", "vote"}}; the validator keys they name -> their ids;
     # those that have had a yes; operator_id -> {"number": of its last application, "open": the id of the one that is
     # open or on trial, or None}; and operator_id -> the applications it challenged, some of which may have ended.
     validator_applications: dict[str, dict[str, Any]] = field(default_factory=dict)

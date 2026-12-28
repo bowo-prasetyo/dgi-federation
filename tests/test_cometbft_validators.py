@@ -19,7 +19,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
-from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
+from test_cometbft import CRITERIA, Chain, cfg, tasks  # noqa: F401  (fixtures)
 
 from dgi.admission import application_id, build_application, build_vote
 from dgi.canonical import hash_value
@@ -45,7 +45,7 @@ def _apply(chain: Chain, i: int, vkey: KeyPair, power: int) -> tuple[str, int]:
     number = net.applications = getattr(net, "applications", 0) + 1
     payload = build_application(
         chain.net_id, operator_id=op, operator_key=net.operator_key(i), validator_key=vkey, power=power, number=number,
-        disclosure_hash=hash_value("disclosure"), valid_until=net.committed(0) + 5000,
+        criteria_hash=CRITERIA, disclosure_hash=hash_value("disclosure"), valid_until=net.committed(0) + 5000,
         affiliation=build_affiliation(chain.net_id, operator_id=op, operator_key=net.operator_key(i), group=None,
                                       version=number))
     return application_id(payload["body"]), _commit(chain, "applyValidator", payload)

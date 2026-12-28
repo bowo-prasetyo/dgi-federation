@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -76,7 +76,7 @@ It is a model, with made-up rates of mistakes. It compares rules, and predicts n
    - It carries the hash of a document with the rest: where it runs, how keys are kept, who is accountable, and conflicts of interest.
    - An owner has one open application at a time. It ends after `application_life`, and can be made again.
 
-2. **The criteria are published.** The genesis holds the hash of the document that says what is asked of a validator (spec §9.3).
+2. **The criteria are published.** The genesis holds the hash of the document that says what is asked of a validator (spec §9.3). *(Since §12, nobody can apply without it, and an application names it.)*
 
 3. **First, time to look.** For `application_notice` heights, nobody can vote. Any registered operator may put a challenge on the ledger, with a reason code and the hash of its evidence, and the applicant may answer. A challenge blocks nothing. It is there for those who vote, and for everyone later.
 
@@ -222,7 +222,7 @@ All five were decided as recommended (2026-12-28).
 | §3.1 item | Where |
 |---|---|
 | 1, 3 to 6. Applications, challenges, votes and the trial | new `admission.py`, with the operations `applyValidator`, `challengeApplication`, `answerChallenge`, `voteOnApplication` and `withdrawApplication` |
-| 2. The criteria | `validator_criteria` in the genesis |
+| 2. The criteria | `validator_criteria` in the genesis *(it could be left out until §12)* |
 | 7. Reasons, and one's own case | `validators.py`: `reason_code` and `evidence_hash` in `proposeValidatorRemoval`, and which approvals count |
 | 8. Missed blocks | `validators.py`, in the change of key and in the count |
 | 9. The report | new `admissions_report.py`, and `dgi admissions` |
@@ -359,3 +359,45 @@ Differences up to about 2 are what chance gives. In the model a genesis validato
 - **If nobody new is ever accepted, everybody stays.** The reports show it, and nothing more happens.
 - **On a network with drand, a draw waits until somebody brings the round.** The holder stays meanwhile. The validators bring rounds by themselves.
 - **The record of who served when is kept for good**, a line for each operator that ever had a seat.
+
+## 12. Fix: nobody applies without published criteria
+
+- **Status:** Decided by the owner on 2026-12-28, and built with it. The record of the build (§12.4) is **Accepted** (2026-12-28), by the owner.
+- **Changes:** §3.1 items 1 and 2, and §3.2 item 10
+
+### 12.1 The fault
+
+§3.1 item 2 says that the criteria are published: their hash is in the genesis. The build only made room for it. `validator_criteria` could be left out, and an application was then taken all the same. The build record (§10) listed the item as done. The owner found this.
+
+Nobody got in unseen by it: the validators still voted, and a trial still came first. But no document was fixed by which they judge, so nobody could say later if an applicant was judged by the agreed rules.
+
+### 12.2 The rule
+
+1. **Without `validator_criteria` in the genesis, `applyValidator` is refused.** Such a network runs with the validators it has. They can still leave, be removed, or change their power.
+2. **A genesis with terms must have it.** Otherwise nobody could apply for a seat, not even its holder for another term, and every seat would become overdue.
+3. **An application names the criteria**, in `criteria_hash`, and it must be the genesis's. Both of the applicant's signatures cover it. The ledger keeps it with the application, and `dgi admissions` shows it.
+
+A genesis without terms may still leave it out: a single validator, a test network, or a fixed set needs no criteria.
+
+### 12.3 What it doesn't do
+
+- **A hash names a document. It doesn't publish it.** The ledger can't tell if the document can be found, or if there is one.
+- **It doesn't check that an applicant meets the criteria.** The validators judge that, and say why when they refuse.
+- **The criteria can't change yet** (§7 item 2). Once they can, each application shows which version it was made under.
+- **The first validators of a genesis never applied**, so nothing says that they meet the criteria.
+
+**All validators must run this version**, since it refuses applications that the earlier one took. A ledger with an application in it doesn't replay under it. No such network is running.
+
+### 12.4 Build record
+
+| Rule | Where | Tests |
+|---|---|---|
+| 1 | `admission.py`, `_published` | `test_nobody_applies_where_no_criteria…` |
+| 2 | `consensus.py`, `check_seats` | `test_a_genesis_with_terms_has_equal_validators…` |
+| 3 | `admission.py`, `admissions_report.py`, the schema of `applyValidator` | `test_an_application_names_the_published_criteria…`, `test_the_report_lists_what_happened…` |
+
+The state machine didn't know the criteria before. It now gets them from the genesis wherever it is made. A node that restores a snapshot makes a second one, and would otherwise have refused what the others accept: `test_every_way_to_start_an_application…`. On CometBFT, the applications in the tests for admission, terms, state sync and recovery name the criteria.
+
+**Faults put in one at a time:** 8, all caught.
+
+**The suite:** 2,206 tests pass and 1 is skipped without a CometBFT binary, and 112 pass, none skipped, in the CometBFT test files. In the full run, one new test failed, because its example broke another rule (the cap on power). It was corrected and its file run again. The mock experiments give the same files as before.

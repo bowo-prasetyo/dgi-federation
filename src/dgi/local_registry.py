@@ -233,7 +233,8 @@ class LocalRegistry:
         """Re-validate the Phase 1 log from genesis. Raises RegistryError on any defect."""
         from .orderer import blocks_from_log, decode_operation
 
-        replica = StateMachine(self.network_id, self.machine.params, tuple(self.machine.checker_operators.items()))
+        replica = StateMachine(self.network_id, self.machine.params, tuple(self.machine.checker_operators.items()),
+                               validator_criteria=self.machine.validator_criteria)
         for height, txs in enumerate(blocks_from_log(self.network_id, self.entries), start=1):
             if not txs:
                 continue

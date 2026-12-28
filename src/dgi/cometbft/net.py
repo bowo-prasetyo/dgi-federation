@@ -210,6 +210,8 @@ class LocalNet(Rpc):
     snapshot_keep: int = 2
     # The genesis's drand beacon (ADR 0009 §3 item 1); None: the stand-in.
     beacon: DrandChain | None = None
+    # The genesis's hash of what is asked of a validator (ADR 0015 §12); None: nobody can apply.
+    validator_criteria: str | None = None
 
     def url(self, i: int) -> str:
         return f"http://127.0.0.1:{self.nodes[i].rpc}"
@@ -236,6 +238,8 @@ class LocalNet(Rpc):
         genesis["app_state"] = {"dgi": {"params": asdict(self.params), "environment": environment.pinned()}}
         if self.beacon is not None:
             genesis["app_state"]["dgi"]["beacon"] = {"source": "drand", **self.beacon.to_dict()}
+        if self.validator_criteria is not None:
+            genesis["app_state"]["dgi"]["validator_criteria"] = self.validator_criteria
         if self.checker_operators:
             genesis["app_state"]["dgi"]["checker_operators"] = [
                 {"operator_id": o, "public_key": k} for o, k in self.checker_operators]

@@ -17,7 +17,7 @@ from test_admissions import (
     replayed,
     signed,
 )
-from test_validators import NET, NOTICE, TRIAL, Chain, key
+from test_validators import CRITERIA, NET, NOTICE, TRIAL, Chain, key
 
 from dgi.admission import (
     APPLY,
@@ -161,7 +161,8 @@ def test_a_genesis_with_terms_has_equal_validators_on_operators_of_their_own():
     for change, match in (({"validators": (*v[:3], replace(v[3], power=11))}, "the same power"),
                           ({"validators": tuple(replace(x, power=9) for x in v)}, "at least 10"),
                           ({"validator_operators": (*ops[:3], (ops[3][0], *ops[0][1:]))}, "one seat at most"),
-                          ({"validator_operators": ()}, "names its validators' operators")):
+                          ({"validator_operators": ()}, "names its validators' operators"),
+                          ({"validator_criteria": None}, "names its validator_criteria")):
         with pytest.raises(GenesisError, match=match):
             replace(good, **change)
     with pytest.raises(GenesisError, match="no more validators than seats"):
@@ -840,7 +841,7 @@ def test_whatever_happens_the_rules_hold_and_a_restored_state_goes_on_alike(seed
         assert not owners or max(owners.values()) == 1
         if c.height >= 250 and twin is None:
             fields = RegistryState.__dataclass_fields__
-            twin = StateMachine(NET, c.params, (), c.genesis_records())
+            twin = StateMachine(NET, c.params, (), c.genesis_records(), validator_criteria=CRITERIA)
             twin.restore(RegistryState(**{k: copy.deepcopy(v) for k, v in vars(c.m.state).items() if k in fields}))
             since = len(c.blocks)
     from dgi.registry import Context
@@ -886,7 +887,7 @@ def test_on_a_drand_network_the_list_names_a_round_that_is_not_out_yet():
     tb = drand_like()
     good = Seats()
     genesis = replace(good.genesis, beacon=tb.chain)
-    m = StateMachine(NET, genesis.params, (), genesis_validators(genesis), tb.chain)
+    m = StateMachine(NET, genesis.params, (), genesis_validators(genesis), tb.chain, CRITERIA)
     c = Seats()
     c.m, c.beacons, now = m, False, [T0]
 

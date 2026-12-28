@@ -37,14 +37,15 @@ _HASH = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def build_application(network_id: str, *, operator_id: str, operator_key: KeyPair, validator_key: KeyPair, power: int,
-                      number: int, disclosure_hash: str, valid_until: int,
+                      number: int, criteria_hash: str, disclosure_hash: str, valid_until: int,
                       affiliation: dict[str, Any] | None = None) -> dict[str, Any]:
-    """``applyValidator``. ``number``: the next of the operator's applications. ``disclosure_hash``: of the document
+    """``applyValidator``. ``number``: the next of the operator's applications. ``criteria_hash``: the genesis's
+    ``validator_criteria``, which it applies under. ``disclosure_hash``: of the document
     that says where it runs, how keys are kept, who is accountable and what conflicts of interest there are.
     ``affiliation``: a ``declareAffiliation`` payload, for an operator that hasn't said who controls it."""
     body = {"network_id": network_id, "operator_id": operator_id, "operator_public_key": operator_key.public,
             "validator_key": validator_key.public, "power": power, "number": number,
-            "disclosure_hash": disclosure_hash, "valid_until": valid_until,
+            "criteria_hash": criteria_hash, "disclosure_hash": disclosure_hash, "valid_until": valid_until,
             **({} if affiliation is None else {"affiliation": affiliation})}
     return _signed(network_id, APPLY, body, operator_key, validator_signature=validator_key)
 
@@ -137,8 +138,9 @@ class AdmissionRules:
         asked = payload.get("body") if isinstance(payload, dict) else None
         says = {"affiliation"} if isinstance(asked, dict) and "affiliation" in asked else set()
         body = self._body(payload, {"network_id", "operator_id", "operator_public_key", "validator_key",  # type: ignore[attr-defined]
-                                    "power", "number", "disclosure_hash", "valid_until"} | says,
+                                    "power", "number", "criteria_hash", "disclosure_hash", "valid_until"} | says,
                           {"operator_signature", "validator_signature"}, "validator application")
+        self._published(body["criteria_hash"])
         op, okey, vkey = body["operator_id"], body["operator_public_key"], body["validator_key"]
         self._applicant(op, okey, vkey, body, payload["operator_signature"])
         again = self._asks_again(op, vkey)
@@ -182,11 +184,20 @@ class AdmissionRules:
                 said()
             self.state.validator_applications[aid] = {
                 "operator_id": op, "validator_key": vkey, "power": body["power"], "applied_at": h,
-                "disclosure_hash": body["disclosure_hash"], "valid_until": body["valid_until"], "answers": 0, "votes": {}}
+                "criteria_hash": body["criteria_hash"], "disclosure_hash": body["disclosure_hash"],
+                "valid_until": body["valid_until"], "answers": 0, "votes": {}}
             self.state.validator_applying[vkey] = aid
             self.state.validator_applicants[op] = {"number": body["number"], "open": aid}
             self._schedule(body["valid_until"], "validatorApplication", aid)  # type: ignore[attr-defined]
         return commit
+
+    def _published(self, criteria: Any) -> None:
+        """What is asked of a validator is fixed before anyone applies, and the applicant names it (ADR 0015 §12)."""
+        published = self.validator_criteria  # type: ignore[attr-defined]
+        if published is None:
+            raise _error("nobody can apply: the genesis names no validator_criteria (ADR 0015 §3.1 item 2)")
+        if criteria != published:
+            raise _error(f"criteria_hash is not the genesis's validator_criteria, {published}")
 
     def _applicant(self, op: Any, okey: Any, vkey: Any, body: dict[str, Any], signature: Any) -> None:
         """A registered operator, or a new one, which the application registers as a node's registration does."""

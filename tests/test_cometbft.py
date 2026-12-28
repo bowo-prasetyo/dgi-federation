@@ -26,6 +26,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
+from dgi.canonical import hash_value
 from dgi.cometbft.app import CRASH_POINTS
 from dgi.cometbft.net import LocalNet
 from dgi.config import build_federation, load_config
@@ -54,6 +55,9 @@ def tasks():
     return load_tasks(ROOT / "benchmarks" / "math-120.jsonl")
 
 
+CRITERIA = hash_value("what is asked of a validator")
+
+
 class Chain:
     """A federation's operations, ordered by four CometBFT validators."""
 
@@ -63,7 +67,7 @@ class Chain:
         self.wid = self.fed.workflow._workflow_id(task)
         self.fed.workflow._assign(task, self.wid)
         self.net_id = self.fed.registry.network_id
-        self.net = LocalNet(directory, self.net_id, **net).init()
+        self.net = LocalNet(directory, self.net_id, **{"validator_criteria": CRITERIA, **net}).init()
         self.net.start()
         self.net.wait_ready()
         # Block 1 carries no reports (``extensions_at``): an operation sent before it is committed can

@@ -5,34 +5,63 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 - Architecture spec: [`docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md`](docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md) (with the Phase 1 decisions; [v0.3](docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md) for history)
 - Phase 1 design: [`docs/phase1/PHASE1_DESIGN.md`](docs/phase1/PHASE1_DESIGN.md)
 - Phase 2: [`docs/phase2/START_HERE.md`](docs/phase2/START_HERE.md), the consensus boundary ([ADR 0007](docs/decisions/0007-consensus-boundary.md)), the randomness beacon ([ADR 0009](docs/decisions/0009-randomness-beacon.md)), and the operations' schemas ([OPERATION_SCHEMAS.md](docs/phase2/OPERATION_SCHEMAS.md))
+- Phases 3 to 5: the ADRs named under [Status](#status-phase-5-governance-in-progress)
 - Every decision: [`docs/decisions`](docs/decisions/README.md)
 
-## Status: Phase 2 (a minimal DGI blockchain), in progress
+## Status: Phase 5 (governance), in progress
 
-Phase 1, the three-node intelligence prototype, is complete. It tested one question before any chain, governance or token work:
+This is a prototype for research and testing. No network runs it.
+
+| Phase | What it is about | State |
+|---|---|---|
+| 1 | An intelligence prototype with three nodes | Complete |
+| 2 | A minimal DGI blockchain | Built |
+| 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
+| 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
+| 5 | Governance | First part built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md). Not yet designed: proposals, who votes on them, time-locks, amendments, forks and exit, and the Presidium |
+| 6, 7 | The economic layer, and a public federation | Not started |
+
+"Built" means built and tested on one machine. Each ADR says what it leaves open.
+
+### Phase 1
+
+Phase 1, the three-node intelligence prototype, tested one question before any chain, governance or token work:
 
 > Do diverse, independently operated AI nodes plus objective verification beat a single model given the same compute?
 
 Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.md).
 
-Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested so far, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
+### Phase 2
 
-- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 34 operations has a JSON Schema.
+Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
+
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 44 operations has a JSON Schema.
 - **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
-- **Validators.** A validator set that changes by approval of more than two thirds, with one key per validator and per-operator caps.
+- **Validators.** A validator set that the validators themselves can change, with one key per validator and per-operator caps. How one gets in is part of Phase 5.
 - **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.
 - **Recovery and state sync.** Recovery when validators lose their CometBFT store, and state sync from snapshots checked against the app hash.
 - **Randomness.** Role draws from drand `quicknet` on a network whose genesis names it. Each round is verified in the state machine and forced like any operation.
 
 All of this runs as local processes on one machine, in the tests and CI. It has not been run across machines, and no live `quicknet` round has been verified yet (ADR 0009 item 14). Who controls an operator is known only from what it declares and what the validators find ([ADR 0014](docs/decisions/0014-operator-dependencies.md)), and each result says which.
 
-Phase 3 (operational and constitutional integration) has its first part built, under [ADR 0010](docs/decisions/0010-authorization-gateways.md): an **authorization gateway**, off by default. It decides each model call, artifact read and artifact write from its own replica of the ledger. When the chain is down, work within fixed limits continues, reading another node's work waits, and an operator's signed suspension takes effect before the chain records it. Its signed log is reconciled with the ledger afterwards. See [An authorization gateway](#an-authorization-gateway).
+### Phase 3
 
-The second part is built, under [ADR 0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md): validators can approve the gateways and their limits on the ledger, each grant keeps the policy it was issued under, and gateways record their logs' heads there, so that a restored old log is found. Each gateway can run as its own process, reached over TLS pinned to its key on the ledger; it alone holds the artifacts, and nodes and requesters read them only through it.
+The first part is under [ADR 0010](docs/decisions/0010-authorization-gateways.md): an **authorization gateway**, off by default. It decides each model call, artifact read and artifact write from its own replica of the ledger. When the chain is down, work within fixed limits continues, reading another node's work waits, and an operator's signed suspension takes effect before the chain records it. Its signed log is reconciled with the ledger afterwards. See [An authorization gateway](#an-authorization-gateway).
 
-The third part is built, under [ADR 0012](docs/decisions/0012-incident-containment-and-discovery.md): the validators can bar nodes from single roles for a time and stop a workflow whose recorded work can't be trusted, a report shows each incident from the blocks and logs, and requesters and nodes reach each other through the gateways, so that a node can run as a process of its own with no port open.
+The second part is under [ADR 0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md): validators can approve the gateways and their limits on the ledger, each grant keeps the policy it was issued under, and gateways record their logs' heads there, so that a restored old log is found. Each gateway can run as its own process, reached over TLS pinned to its key on the ledger; it alone holds the artifacts, and nodes and requesters read them only through it.
 
-What Phase 1 built, and still runs:
+The third part is under [ADR 0012](docs/decisions/0012-incident-containment-and-discovery.md): the validators can bar nodes from single roles for a time and stop a workflow whose recorded work can't be trusted, a report shows each incident from the blocks and logs, and requesters and nodes reach each other through the gateways, so that a node can run as a process of its own with no port open.
+
+### Phase 4
+
+- **Copies of artifacts** ([ADR 0013](docs/decisions/0013-artifact-availability.md)). Gateways of different operators can keep copies of each artifact. A lost copy then doesn't stop a workflow, and nobody is blamed for what they couldn't read. `dgi availability` shows how many copies there are.
+- **What operators depend on** ([ADR 0014](docs/decisions/0014-operator-dependencies.md)). Operators declare who controls them and which providers they need, and the validators can record what they find. Operators with one owner count as one. `dgi dependencies` shows what would stop if a provider failed.
+
+### Phase 5
+
+The first part is under [ADR 0015](docs/decisions/0015-validator-admission-and-terms.md). Anyone may apply to become a validator, under criteria whose hash is in the genesis. Others may challenge the application, the validators vote in the open, and a trial comes before full power. A network can also give its validators terms: a random draw among the accepted applicants then fills each seat. `dgi admissions` shows all of it.
+
+### What Phase 1 built, and still runs
 
 - A pool of nodes, each with its own operator, model, Ed25519 key, provenance record and declared capabilities. For each task the protocol draws who contributes the hypothesis, the independent derivation and the adversarial review, under published independence constraints, and issues each a single-use capability grant ([ADR 0001](docs/decisions/0001-task-scoped-role-assignment.md)). No node holds a permanent role. By default a node whose record against its co-solvers shows it is the weaker solver is kept out of the solving roles (configuration F, [§14.8](docs/decisions/0001-task-scoped-role-assignment.md#148-adoption)); a new pool builds those records by running calibration tasks through the normal protocol with `dgi run --state-dir`. The original three-node setup with fixed roles still runs unchanged.
 - Synthesis as a deterministic computation that anyone can reproduce from the ledger and submit; identical submissions are recorded once.

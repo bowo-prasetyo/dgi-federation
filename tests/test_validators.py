@@ -61,6 +61,8 @@ def raw(k: KeyPair) -> bytes:
 
     return consensus_key_bytes(k.public)
 
+CRITERIA = hash_value("what is asked of a validator")
+
 
 class Chain:
     """A state machine with ``n`` genesis validators, validator i on operator ``op-i``."""
@@ -72,8 +74,9 @@ class Chain:
         self.okeys = [key(f"operator-{i}") for i in range(n)]
         self.genesis = Genesis(NET, tuple(Validator(raw(k), power) for k in self.vkeys), self.params,
                                validator_operators=tuple((raw(k).hex(), f"op-{i}", self.okeys[i].public)
-                                                         for i, k in enumerate(self.vkeys)))
-        self.m = StateMachine(NET, self.params, (), genesis_validators(self.genesis))
+                                                         for i, k in enumerate(self.vkeys)),
+                               validator_criteria=CRITERIA)
+        self.m = StateMachine(NET, self.params, (), genesis_validators(self.genesis), validator_criteria=CRITERIA)
         self.nodes = 0
 
     @property
@@ -118,7 +121,7 @@ class Chain:
     def application(self, operator: str, okey: KeyPair, vkey: KeyPair, power: int = 10, **kw) -> dict:
         """An operator that hasn't said who controls it says in its application that it stands alone."""
         kw = {"number": self.m.state.validator_applicants.get(operator, {"number": 0})["number"] + 1,
-              "valid_until": self.until(), "disclosure_hash": hash_value("disclosure"), **kw}
+              "valid_until": self.until(), "disclosure_hash": hash_value("disclosure"), "criteria_hash": CRITERIA, **kw}
         if "affiliation" not in kw and silent(self.m.state, operator):
             kw["affiliation"] = build_affiliation(NET, operator_id=operator, operator_key=okey, group=None, version=1)
         return build_application(NET, operator_id=operator, operator_key=okey, validator_key=vkey, power=power, **kw)

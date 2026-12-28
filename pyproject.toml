@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dgi-federation"
 version = "0.1.0.dev0"
-description = "Distributed General Intelligence Federation - Phase 1 three-node intelligence prototype"
+description = "Distributed General Intelligence Federation - independent AI nodes that collaborate under shared, verifiable rules: a prototype of the protocol and its ledger"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
