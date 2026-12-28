@@ -34,7 +34,8 @@ class Run:
         params = ConsensusParams(validator_seats=n, validator_term=n * SPACE, validator_terms_in_a_row=IN_A_ROW,
                                  validator_trial=1, block_interval_ms=0)
         genesis = Genesis(NET, vals, params, validator_operators=tuple(
-            (v.public_key.hex(), f"op-{i}", KeyPair.generate().public) for i, v in enumerate(vals)))
+            (v.public_key.hex(), f"op-{i}", KeyPair.generate().public) for i, v in enumerate(vals)),
+                          validator_criteria="sha256:" + "0" * 64)
         self.m = StateMachine(NET, params, (), genesis_validators(genesis))
         self.count = 0
 
@@ -55,7 +56,8 @@ class Run:
             fooled = not voter_bad and bad and (together if together is not None else self.rng.random() < self.mistake)
             votes[k] = {"number": 1, "vote": "yes" if voter_bad == bad or fooled else "no"}
         s.validator_applications[aid] = {"operator_id": op, "validator_key": key, "power": 10, "applied_at": s.height,
-                                         "disclosure_hash": "", "valid_until": 10**6, "answers": 0, "votes": votes}
+                                         "criteria_hash": "", "disclosure_hash": "", "valid_until": 10**6,
+                                         "answers": 0, "votes": votes}
         s.validator_applying[key] = aid
         s.validator_applicants[op] = {"number": 1, "open": aid}
         if any(v["vote"] == "yes" for v in votes.values()):

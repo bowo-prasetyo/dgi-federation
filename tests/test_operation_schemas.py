@@ -7,12 +7,23 @@ themselves.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from dgi import schemas
 from dgi.registry import CODE_APPLIED, CODE_REJECTED, StateMachine
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_there_is_one_schema_for_each_operation_and_no_other():
     assert schemas.operation_names() == tuple(sorted(StateMachine("schemas").handlers()))
+
+
+def test_the_documents_say_how_many_operations_there_are():
+    n = len(schemas.operation_names())
+    for path, text in (("README.md", f"each of its {n} operations"), ("docs/phase2/OPERATION_SCHEMAS.md", f"Each of the {n} operations"),
+                       ("docs/phase2/OPERATION_SCHEMAS.md", f"the {n} operations, sorted")):
+        assert text in (ROOT / path).read_text(encoding="utf-8"), path
 
 
 def test_each_schema_is_valid_draft_2020_12_and_named_for_its_operation():

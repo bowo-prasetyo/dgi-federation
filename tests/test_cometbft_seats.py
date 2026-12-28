@@ -19,7 +19,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
-from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
+from test_cometbft import CRITERIA, Chain, cfg, tasks  # noqa: F401  (fixtures)
 from test_cometbft_state_sync import _agree, _events
 
 from dgi import selection
@@ -69,7 +69,7 @@ class Seats:
         self.numbers[i] = number = self.numbers.get(i, 0) + 1
         body = build_application(
             self.id, operator_id=op, operator_key=net.operator_key(i), validator_key=vkey, power=10, number=number,
-            disclosure_hash=hash_value("disclosure"), valid_until=net.committed(0) + 400,
+            criteria_hash=CRITERIA, disclosure_hash=hash_value("disclosure"), valid_until=net.committed(0) + 400,
             affiliation=build_affiliation(self.id, operator_id=op, operator_key=net.operator_key(i), group=None,
                                           version=number))
         h, aid = self.commit("applyValidator", body), application_id(body["body"])

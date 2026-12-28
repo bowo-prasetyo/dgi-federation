@@ -7,7 +7,7 @@ from dataclasses import replace
 from itertools import pairwise
 
 import pytest
-from test_validators import NET, NOTICE, TRIAL, Chain, key
+from test_validators import CRITERIA, NET, NOTICE, TRIAL, Chain, key
 
 from dgi.admission import (
     ANSWER,
@@ -32,7 +32,9 @@ from dgi.consensus import (
     genesis_hash,
     genesis_validators,
 )
+from dgi.orderer import Application, Block, BlockStore
 from dgi.registry import BlockContext, Context, StateMachine
+from dgi.snapshot import encode_metadata
 from dgi.state import RegistryState
 from dgi.validators import (
     REMOVAL_CODES,
@@ -132,6 +134,44 @@ def test_an_operator_that_said_nothing_about_its_owner_is_refused():
     c.apply("quiet", op, V4)
 
 
+def test_nobody_applies_where_no_criteria_are_published():
+    c = Chain(5)
+    c.m = StateMachine(NET, c.params, (), genesis_validators(c.genesis))
+    for named in (CRITERIA, None, ""):
+        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=named), "the genesis names no validator_criteria")
+    c.ok(("exitValidator", build_exit(NET, operator_id="op-1", operator_key=c.okeys[1], validator_key=c.vkeys[1].public,
+                                      last_change=0)))  # the validators it has may still leave
+
+
+def test_an_application_names_the_published_criteria_and_the_record_keeps_them():
+    c = Chain()
+    for wrong in (PROOF, None, "", 7, [CRITERIA], CRITERIA + "\n"):
+        c.refused(APPLY, c.application("new", NEW, V4, criteria_hash=wrong), "criteria_hash is not the genesis's")
+    without = c.application("new", NEW, V4)
+    del without["body"]["criteria_hash"]
+    assert not c.m.check(APPLY, signed(without, NEW, V4), keep=False).applied
+    other = c.application("new", NEW, V4)  # the signature covers it
+    other["operator_signature"] = c.application("new", NEW, V4, criteria_hash=PROOF)["operator_signature"]
+    c.refused(APPLY, other, "invalid operator signature")
+    aid = c.apply("new", NEW, V4)
+    assert c.m.state.validator_applications[aid]["criteria_hash"] == CRITERIA
+
+
+def test_every_way_to_start_an_application_knows_the_criteria():
+    """A node that restored a snapshot has to judge the next application as those do that replayed every block."""
+    genesis = replace(Chain().genesis, params=ConsensusParams())
+    app = Application(NET, BlockStore(None, NET, "application"), None, genesis=genesis)
+    assert app.machine.validator_criteria == CRITERIA
+    app.finalize_block(Block(NET, 1, app.last_block_hash, app.info()[1], 0, ()))
+    app.commit()
+    (meta, chunks), (height, trusted) = app.take_snapshot(), app.info()
+    new = Application(NET, BlockStore(None, NET, "application"), None, genesis=genesis)
+    assert new.offer_snapshot(encode_metadata(meta), height, trusted) is None
+    for i, chunk in enumerate(chunks):
+        assert new.apply_snapshot_chunk(i, chunk, "peer")[0] == "accept"
+    assert new.info() == (height, trusted) and new.machine.validator_criteria == CRITERIA
+
+
 def signed(payload: dict, okey, vkey) -> dict:
     """The body signed again by both."""
     body = payload["body"]
@@ -200,7 +240,8 @@ def test_a_malformed_application_is_refused():
 
 def test_an_operator_of_the_genesiss_checkers_keeps_its_key():
     c = Chain()
-    c.m = StateMachine(NET, c.params, (("chk", key("chk").public),), genesis_validators(c.genesis))
+    c.m = StateMachine(NET, c.params, (("chk", key("chk").public),), genesis_validators(c.genesis),
+                       validator_criteria=CRITERIA)
     c.refused(APPLY, c.application("chk", NEW, V4), "bound to a different key by the genesis")
     c.apply("chk", key("chk"), V4)
 
@@ -608,7 +649,7 @@ def replayed(c: Chain, blocks: list) -> dict:
     from dgi import admissions_report
 
     def replay(genesis, records):
-        m = StateMachine(NET, c.params, (), c.genesis_records())
+        m = StateMachine(NET, c.params, (), c.genesis_records(), validator_criteria=CRITERIA)
         for ctx, ops in records:
             m.begin_block(ctx)
             for i, (op, payload) in enumerate(ops):
@@ -644,7 +685,7 @@ def test_the_report_lists_what_happened_and_nothing_else():
     c = Recorded(params=WIDE)
     c.ok()
     r = replayed(c, c.blocks)
-    assert r["applications"] == [] and r["voters"] == {} and r["criteria"] is None
+    assert r["applications"] == [] and r["voters"] == {} and r["criteria"] == CRITERIA
     other = c.new_operator("other")
     first = c.apply("new", NEW, V4, affiliation=build_affiliation(
         NET, operator_id="new", operator_key=NEW, group="acme", version=1, dependencies={"dns": [], "hosting": ["h"]}))
@@ -684,6 +725,7 @@ def test_the_report_lists_what_happened_and_nothing_else():
     assert [v["operator_id"] for v in one["count"]["not_voted"]] == ["op-3"]
     trial = record(c, V4)["trial"]
     assert one["trial"] == {k: trial[k] for k in ("blocks", "signed", "result", "ended")} and trial["result"] == "passed"
+    assert {a["criteria_hash"] for a in r["applications"]} == {CRITERIA}
     assert two["count"] is None and two["trial"] is None and two["ended_at"] == two["applied_at"] + 1
     assert three["count"]["power"] == 31  # op-1's own isn't counted, and the newcomer's is since it passed
     assert {v["operator_id"] for v in three["count"]["not_voted"]} == {"op-0", "op-2", "op-3", "new"}
@@ -722,9 +764,11 @@ def test_the_command_prints_the_report(tmp_path, capsys):
 
 def test_the_genesis_holds_the_hash_of_the_criteria():
     c = Chain()
-    assert "validator_criteria" not in c.genesis.to_dict()
+    without = replace(c.genesis, validator_criteria=None)  # its validators are fixed, and it needs none
+    assert "validator_criteria" not in without.to_dict()
     named = replace(c.genesis, validator_criteria=PROOF)
-    assert named.to_dict()["validator_criteria"] == PROOF and genesis_hash(named) != genesis_hash(c.genesis)
+    assert named.to_dict()["validator_criteria"] == PROOF
+    assert len({genesis_hash(g) for g in (named, without, c.genesis)}) == 3
     for bad in ("", "sha256:x", PROOF + "\n", 7):
         with pytest.raises(GenesisError, match="validator_criteria"):
             replace(c.genesis, validator_criteria=bad)

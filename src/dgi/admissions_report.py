@@ -75,7 +75,7 @@ class _Admissions:
         depends = dependencies_of(machine.state, op)
         self.rows[aid] = {
             "application_id": aid, **{k: body[k] for k in ("operator_id", "validator_key", "power", "number",
-                                                           "disclosure_hash", "valid_until")},
+                                                           "criteria_hash", "disclosure_hash", "valid_until")},
             "applied_at": height, "status": NOTICE, "ended_at": None, "challenges": [], "answers": [], "votes": [],
             "group": machine.state.validator_affiliations[op]["group"], "evidence": evidence_level(machine.state, [op]),
             "dependencies": depends, "undisclosed": [k for k in KINDS if k not in depends],

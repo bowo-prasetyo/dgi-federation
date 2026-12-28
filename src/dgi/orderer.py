@@ -475,7 +475,7 @@ class Application:
             raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
         self.params = self.genesis.params
         self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators,
-                                    genesis_validators(self.genesis), self.genesis.beacon)
+                                    genesis_validators(self.genesis), self.genesis.beacon, self.genesis.validator_criteria)
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -915,7 +915,7 @@ class Application:
         be the one its metadata seals to, and its indexes must hold."""
         state = restore_state(leaves, meta["scalars"])
         machine = StateMachine(self.network_id, self.params, self.genesis.checker_operators,
-                               genesis_validators(self.genesis), self.genesis.beacon)
+                               genesis_validators(self.genesis), self.genesis.beacon, self.genesis.validator_criteria)
         machine.restore(state)
         hasher = StateHasher()
         app_hash = hasher.app_hash(machine, meta["block_hash"])

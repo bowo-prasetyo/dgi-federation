@@ -311,11 +311,13 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
     def __init__(self, network_id: str, params: ConsensusParams | None = None,
                  checker_operators: tuple[tuple[str, str], ...] = (),
                  validators: tuple[tuple[bytes, int, str, str], ...] = (),
-                 beacon: DrandChain | None = None) -> None:
+                 beacon: DrandChain | None = None, validator_criteria: str | None = None) -> None:
         self.network_id = network_id
         self.params = params or ConsensusParams()
         # The genesis's drand beacon, or None for the stand-in (ADR 0009 §3 items 1 and 9).
         self.beacon = beacon
+        # The genesis's hash of what is asked of a validator, or None: then nobody can apply (ADR 0015 §12).
+        self.validator_criteria = validator_criteria
         # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
         # may attest. Empty: the open mode, in which any operator may (Amendment 8).
         self.checker_operators: dict[str, str] = dict(checker_operators)
