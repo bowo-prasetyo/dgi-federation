@@ -60,7 +60,13 @@ from . import selection
 from .admission import AdmissionRules
 from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
-from .consensus import ConsensusParams, answer_role_key, beacon_round_key, role_key
+from .consensus import (
+    ConsensusParams,
+    answer_role_key,
+    beacon_round_key,
+    is_certificate,
+    role_key,
+)
 from .gateways import GatewayRules
 from .incidents import IncidentRules
 from .nodes import NodeRules
@@ -573,7 +579,7 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
         if self._block is None or context.block != self._block:
             raise RuntimeError("apply outside its block")
         if operation == INCLUSION_REPORTS:
-            return self._apply_reports(context)
+            return self._apply_reports(context, payload)
         op_id, used = operation_id(operation, payload), used_id(operation, payload)
         # A copy of a request applied earlier in this block is a duplicate (§3.4). A copy of one
         # applied in an earlier block is refused by the one-time key it used up (Amendment 13).
@@ -610,15 +616,17 @@ class StateMachine(ValidatorRules, AdmissionRules, SeatRules, NodeRules, Inciden
         self.entries.append(entry)
         return Result(CODE_APPLIED, entry=entry)
 
-    def _apply_reports(self, context: Context) -> Result:
+    def _apply_reports(self, context: Context, payload: Any) -> Result:
         """``inclusionReports`` (§10.6.3 item 7): first in a block that carries them, and valid by the
-        application's check. Applied, it changes no state, and it is not in the Phase 1 log; the
-        block keeps it. A failed check rejects it and forces nothing (§10.6.6 item 7)."""
+        application's check. Applied, it changes no state, unless it is a recovery's certificate
+        (§45.2), and it is not in the Phase 1 log; the block keeps it. A failed check rejects it and forces nothing (§10.6.6 item 7)."""
         if self._reports is None or context.position != 0:
             return Result(CODE_REJECTED, "inclusion reports come first, in a block with vote extensions after "
                                          "the first height (ADR 0007 §10.6.3 items 3 and 10)")
         if self._reports:
             return Result(CODE_REJECTED, self._reports)
+        if is_certificate(payload) and self._bring_changes_forward(self._block.height):
+            self._checked.clear()  # check() made them against the validators as they were before
         return Result(CODE_APPLIED)
 
     def check(self, operation: str, payload: Any, *, keep: bool = True) -> Result:

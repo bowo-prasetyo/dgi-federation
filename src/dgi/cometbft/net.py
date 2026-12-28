@@ -400,11 +400,12 @@ class LocalNet(Rpc):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"insert": txs}))
 
-    def crash(self, i: int, point: str, height: int) -> None:
-        """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3)."""
+    def crash(self, i: int, point: str, height: int, linger: float = 0.0) -> None:
+        """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3), ``linger`` seconds
+        after it: so that the others get its votes for that block, and a whole network stops at one height."""
         path = self.nodes[i].app_home / "crash.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"point": point, "height": height}))
+        path.write_text(json.dumps({"point": point, "height": height, "linger": linger}))
 
     def close(self) -> None:
         self.stop()

@@ -79,11 +79,13 @@ class Seats:
             self.commit("voteOnApplication", build_vote(self.id, application_id=aid, number=1,
                                                         validator_key=net.consensus_key(v)))
 
-    def draw(self, seat: int) -> None:
+    def draw(self, seat: int, *, wait: bool = True) -> None:
         """Wait until the seat is up and its list fixed, and give the round that draws from it."""
-        self.net.wait(lambda: self.rows()[seat]["changing"], timeout=120, what=f"seat {seat} to come up")
+        if wait:
+            self.net.wait(lambda: self.rows()[seat]["changing"], timeout=120, what=f"seat {seat} to come up")
         self.rounds += 1
-        self.commit("beaconRound", {"beacon_seed": self.seed, "network_id": self.id, "round": self.rounds,
+        give = self.commit if wait else lambda op, payload: self.net.submit(encode_operation(self.id, op, payload), *self.up)
+        give("beaconRound", {"beacon_seed": self.seed, "network_id": self.id, "round": self.rounds,
                                     "source": selection.RANDOMNESS_SOURCE,
                                     "value": beacon_value(self.id, self.seed, self.rounds)})
 

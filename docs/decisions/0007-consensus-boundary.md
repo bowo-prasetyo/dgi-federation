@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Amended by:**
   - §10, Amendment 1: application lifecycle and crash recovery (accepted 2026-12-17); its §10.6, deadlines and the proposer, revised five times (Revision 1: forced inclusion; Revision 2: verifying the reports, §10.6.6; Revision 3: capacity, §10.6.3 items 2, 6 and 11; Revision 4: one forced operation per role, §10.6.3 items 2 to 6; Revision 5: a forced operation is applied, not only included, and the last extended commit is recovered after a restart, §10.3, §10.4, §10.6.3, §10.6.4, §10.6.7 and §10.8);
-  - §45, a fix: a recovery keeps a change of the validators made in the last block (accepted 2026-12-28, as a design; not built yet). It closes §34.9 item 22;
+  - §45, a fix: a recovery keeps a change of the validators made in the last block (accepted 2026-12-28, as a design; its build, §45.8, proposed). It closes §34.9 item 22;
   - §36, Amendment 19: the node lifecycle, and finality on the record (accepted 2026-12-23, as a design; its build, §36.9, accepted). Key rotation signed by the operator; suspension by the operator, or by the validators with more than two thirds of the power and an expiry; revocation of one role grant; voluntary exit; draws skip nodes that are not Active; checkpoints state `finalized` and name only committed heights;
   - §35, Amendment 18: state sync (accepted 2026-12-22, as a design; its build, §35.9, accepted, with a hardening addendum accepted 2026-12-23). Snapshots cut by the state tree's level-one subtrees and checked against the app hash; the last block's hash sealed into the app hash; a restored node keeps its snapshot as its store's base, with the trusted app hash;
   - §34, Amendment 17: the validator set (accepted 2026-12-22, as a design; its build, §34.9, accepted). Validators in the state, tied to operators; admission, power changes and removal approved by more than two thirds of the power; a cap on any one operator's power; suspension on evidence; key rotation; a diversity report; forcing and recovery read the set that signed;
@@ -2755,7 +2755,7 @@ The owner took the recommended answer to each, on 2026-12-22.
 19. **`declareAffiliation` carries an optional CometBFT node id** (`p2p_id`), so the report can map the peers a node sees to validators. Region and provider are free text of at most 200 characters.
 20. **Checking that a new consensus key is no other kind of key reads every registered key.** That is linear in nodes, checkers, operators, requesters and suppliers, which Amendment 12 avoids for operations. The operations are rare and signed by a registered operator, who has one open proposal at a time; an index of keys would remove the scan.
 21. **Only `DUPLICATE_VOTE` evidence suspends.** CometBFT's `LIGHT_CLIENT_ATTACK` evidence is ignored for now.
-22. **A recovery whose stop point changed the set.** At a restart, `InitChain` answers with the set at H + 1 from the state when it differs from the genesis file's. A change applied in block H itself, due at H + 2, is not returned to CometBFT again after the restart: it stays in the state and not in CometBFT's set. The build does not handle that case; it is open. *(§45 decides the fix.)*
+22. **A recovery whose stop point changed the set.** At a restart, `InitChain` answers with the set at H + 1 from the state when it differs from the genesis file's *(since §45, the set at H + 2)*. A change applied in block H itself, due at H + 2, is not returned to CometBFT again after the restart: it stays in the state and not in CometBFT's set. The build did not handle that case. *(§45 fixes it.)*
 
 **Tests changed.**
 - `test_state_tree`'s populated state fills the three new collections.
@@ -3384,7 +3384,7 @@ Seven single changes to the rule, each undoing one part of it, each made a test 
 
 ## 45. Fix: a recovery keeps a change of the validators made in the last block
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answer to §45.7. Proposed 2026-12-28. Not built yet. It closes §34.9 item 22, and changes §34.3 item 7 for the first block after a recovery.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answer to §45.7. Proposed 2026-12-28. Built, and its build record (§45.8) is **Proposed**. It closes §34.9 item 22, and changes §34.3 item 7 for the first block after a recovery.
 - **Depends on:** §16 and §21 (recovery), §34 (the validators in the state), [ADR 0015](0015-validator-admission-and-terms.md) §3.2 (seats and terms)
 
 ### 45.1 The fault
@@ -3452,3 +3452,42 @@ A prototype of items 1 and 2 of the rule, about ten lines, was run on both cases
 *Decided 2026-12-28: at once, as recommended.*
 
 **When does a change made in the last block take effect after a recovery?** Recommended: **at once, from the first block** (§45.2). The alternative is to give it to CometBFT again, one block later than normal (§45.5).
+
+### 45.8 Build record
+
+**Status: Proposed** (2026-12-28).
+
+**What is built**
+
+| Item of §45.2 | Where |
+|---|---|
+| 1. The answer to `InitChain` | `cometbft/app.py`, `init_chain`: the validators at H + 2 |
+| 2. The ledger | `registry.py`, `_apply_reports`: a certificate that passed and comes first calls `_bring_changes_forward` in `validators.py` |
+| 3, 4. The votes for the recovery, and later changes | as they were |
+
+**Choices made while building**
+
+1. **Checks made before the first block are thrown away.** A validator keeps a check of an operation for the next block. If a change comes into force in between, one that had checked and one that hadn't could disagree. No operation today can cause that, but one added later could. A change that is due by the schedule already does the same.
+2. **A trial that begins in the last block is one height shorter in time.** It has the same number of blocks.
+
+**The checks of §45.4**
+
+The tests are in `tests/test_recovery_validators.py`, which models what CometBFT keeps, and in `tests/test_cometbft_recovery_validators.py`, on real nodes.
+
+| Check | Tests |
+|---|---|
+| 1. Each block of a seat's change | on real nodes: one chain stopped in all three, one after the other. At each height for which CometBFT was asked, its validators and their power are the ledger's. With the model: a stop at each of 20 heights around the change |
+| 2. An exit and a double sign, without terms | `test_an_exit_and_a_double_sign…`, with the model. The exit also on real nodes, on the chain with seats. **The double sign isn't tested on real nodes**: its block can't be known before, and the test has to stop the chain in it |
+| 3. Two changes for one validator | `test_of_two_changes…` |
+| 4. A second recovery right after the first | on real nodes, with the old holder leaving in the only block between them, and with the model at each of the 20 heights |
+| 5. No change in the last block | `test_a_recovery_without_a_change…`: the same state, bit for bit |
+| 6. Replay and state sync | on real nodes: a replay of all blocks gives each app hash again, and a node joins by state sync after four recoveries |
+| 7. A certificate that fails or isn't first | `test_only_a_certificate_that_passes…` |
+| 8. Faults put in one at a time | 10, all caught. With the old answer to `InitChain`, the chain on real nodes gets stuck |
+
+**The suite:** 2,202 passed and 1 skipped without a CometBFT binary, and 112 passed, none skipped, in the CometBFT test files. The mock experiments give the same files as before.
+
+**Found on the way, and not changed**
+
+- **A new node can join a chain that has recovered only with the chain's first genesis**, by state sync. Under a restart configuration, a node without the blocks up to the stop refuses to start (§21.2 item 2). This was so before.
+- **In tests, stopping all nodes at one height could leave one behind** without the last votes. The test hook can now wait a moment before it stops a node. It does nothing unless a test asks for it.
