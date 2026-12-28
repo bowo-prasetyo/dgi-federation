@@ -18,11 +18,13 @@ The steps, each a command of ``python -m dgi.cometbft.recovery``, run on stopped
    (Revision 1, step 0). The operations the vote reports are kept with it, and the validator
    proposes them at H + 1, as mempools were lost.
 4. ``certificate``: the votes assembled and checked (§16.2 item 5), as the recovery package,
-   ``{"config_hash", "certificate"}``.
+   ``{"config_hash", "certificate"}``. The votes that count are those of the validators at the
+   stop point: give it ``--stop-point`` if they are no longer the genesis's (ADR 0015 §3.2).
 
 Each validator then installs the package as ``recovery.json`` in its application's directory,
 replaces its ``genesis.json`` with the restart configuration, clears CometBFT's store and its
-signer's state (``cometbft unsafe-reset-all``) and starts. The application refuses a package for
+signer's state (``cometbft unsafe-reset-all``) and starts. One that joined by state sync turns
+``statesync`` off in ``config.toml`` first: with its store cleared, CometBFT would sync again. The application refuses a package for
 another configuration, and puts the certificate first in its proposal for H + 1.
 """
 
@@ -43,6 +45,7 @@ from ..consensus import (
     Recovery,
     ReportsError,
     Validator,
+    ValidatorSet,
     certificate,
     genesis_hash,
     hash_bytes,
@@ -76,10 +79,17 @@ def _application(app_home: Path, genesis: Genesis) -> Application:
 
 
 def stop_point(app_home: Path, genesis: Genesis) -> dict[str, Any]:
-    """The last block the validator's application committed: height, block hash and app hash."""
+    """The last block the validator's application committed: height, block hash and app hash; and the validators at that
+    height, whose votes a recovery needs (ADR 0007 §34.3 item 7)."""
     app = _application(app_home, genesis)
     height, app_hash = app.info()
-    return {"height": height, "block_hash": app.last_block_hash, "app_hash": app_hash}
+    return {"height": height, "block_hash": app.last_block_hash, "app_hash": app_hash,
+            "validators": [{"public_key": v.public_key.hex(), "power": v.power} for v in app.validator_set(height).validators]}
+
+
+def set_at(point: dict[str, Any]) -> ValidatorSet:
+    """The validators at a stop point, as :func:`stop_point` gives it."""
+    return ValidatorSet(tuple(Validator(bytes.fromhex(v["public_key"]), v["power"]) for v in point["validators"]))
 
 
 def restart_genesis(cmt_genesis: dict[str, Any], point: dict[str, Any]) -> dict[str, Any]:
@@ -122,13 +132,13 @@ def recovery_vote(cmt_home: Path, app_home: Path, restart: Genesis, operations: 
                               f"{rec.height}, the chain continues from it without a recovery (ADR 0007 §16.7); "
                               "a validator signs only once its store is lost")
     key = consensus_key(cmt_home)
-    if restart.validator(Validator(public_bytes(key), 1).address) is None:
-        raise RecoveryRefused("this key is not a validator's of the restart configuration")
     app = _application(app_home, replace(restart, recoveries=restart.recoveries[:-1]))
     height, app_hash = app.info()
     if (height, app.last_block_hash, app_hash) != (rec.height, rec.block_hash, rec.app_hash):
         raise RecoveryRefused(f"this validator committed block {app.last_block_hash} at height {height}, app hash "
                               f"{app_hash}: not the restart's stop point")
+    if app.validator_set(height).validator(Validator(public_bytes(key), 1).address) is None:
+        raise RecoveryRefused(f"this key was not a validator's at the stop point, height {height}")
     pool = Mempool(MAX_MEMPOOL_TXS, MAX_MEMPOOL_BYTES)
     for tx in operations:  # the operations clients sent again before the cutoff
         submit_to(app, pool, tx)
@@ -153,15 +163,16 @@ def kept_operations(app_home: Path, restart: Genesis) -> list[str]:
     return list(entry.get("operations", []))
 
 
-def package(restart: Genesis, votes: list[dict[str, str]]) -> dict[str, Any]:
-    """The recovery package: the certificate, checked, with the configuration's hash."""
+def package(restart: Genesis, votes: list[dict[str, str]], validators: ValidatorSet | None = None) -> dict[str, Any]:
+    """The recovery package: the certificate, checked, with the configuration's hash. ``validators``: those at the stop
+    point; by default the genesis's."""
     cert = certificate(restart, votes)
-    verify_certificate(restart, cert)
+    verify_certificate(restart, cert, validators=validators)
     return {"config_hash": genesis_hash(restart), "certificate": cert}
 
 
-def load_package(app_home: Path, restart: Genesis) -> dict[str, Any] | None:
-    """The certificate of the package installed for ``restart``, or None if none is installed.
+def load_package(app_home: Path, restart: Genesis, validators: ValidatorSet | None = None) -> dict[str, Any] | None:
+    """The certificate of the package installed for ``restart``, or None if none is installed. ``validators`` as above.
     A package for another configuration is refused: the operator installed the wrong one."""
     path = app_home / PACKAGE
     if not path.exists():
@@ -169,7 +180,7 @@ def load_package(app_home: Path, restart: Genesis) -> dict[str, Any] | None:
     doc = json.loads(path.read_text())
     if doc.get("config_hash") != genesis_hash(restart):
         raise ReportsError("the recovery package is for another restart configuration")
-    verify_certificate(restart, doc["certificate"])
+    verify_certificate(restart, doc["certificate"], validators=validators)
     return doc["certificate"]
 
 
@@ -192,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--operations", type=Path, help="operations clients sent again before the cutoff, one a line")
     p = sub.add_parser("certificate", help="the recovery package, from the votes")
     p.add_argument("--restart", type=Path, required=True)
+    p.add_argument("--stop-point", type=Path, help="the stop point, as stop-point prints it: needed if the validators "
+                   "were no longer the genesis's")
     p.add_argument("votes", type=Path, nargs="+")
     args = parser.parse_args(argv)
     try:
@@ -205,7 +218,8 @@ def main(argv: list[str] | None = None) -> int:
             ops = [line for line in args.operations.read_text().splitlines() if line.strip()] if args.operations else []
             out = recovery_vote(args.home, args.app_home, load_genesis(args.restart), ops)
         else:
-            out = package(load_genesis(args.restart), [json.loads(p.read_text()) for p in args.votes])
+            out = package(load_genesis(args.restart), [json.loads(p.read_text()) for p in args.votes],
+                          set_at(json.loads(args.stop_point.read_text())) if args.stop_point else None)
     except (RecoveryRefused, ReportsError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
@@ -213,8 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["PACKAGE", "SIGNED", "RecoveryRefused", "consensus_key", "kept_operations", "load_package", "package", "recovery_vote",
-           "restart_genesis", "stop_point"]
+__all__ = ["PACKAGE", "SIGNED", "RecoveryRefused", "consensus_key", "kept_operations", "load_package", "package",
+           "recovery_vote", "restart_genesis", "set_at", "stop_point"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

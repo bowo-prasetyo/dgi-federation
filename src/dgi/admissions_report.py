@@ -1,5 +1,6 @@
 """The admissions report (ADR 0015 §3.1 item 9): who applied to become a validator, what was said about it, who voted
-how and who didn't, and how each trial ended. A pure computation from the blocks.
+how and who didn't, and how each trial ended. Where validators have terms, also every draw and every seat (§3.2 item 16).
+A pure computation from the blocks.
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ from .gateway.reconcile import replay
 
 # How an application stands, or ended. After ACCEPTED, "trial" says how it went on.
 NOTICE, VOTING, ACCEPTED, WITHDRAWN, EXPIRED = "notice", "voting", "accepted", "withdrawn", "expired"
+# One for another term: it was drawn again, or its validator left its seat.
+RENEWED, LEFT = "renewed", "left"
 
 
 class _Admissions:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.entries = 0
+        self.draws: list[dict[str, Any]] = []
 
     def block(self, machine: Any, height: int) -> None:
         withdrawn = set()
@@ -53,8 +57,18 @@ class _Admissions:
                 row["status"] = NOTICE if height <= opens else VOTING
                 continue
             row["ended_at"] = height
-            trial = machine.state.validators.get(row["validator_key"])
-            row["status"] = WITHDRAWN if aid in withdrawn else ACCEPTED if trial is not None else EXPIRED
+            draw = machine.state.validator_draw
+            row["status"] = WITHDRAWN if aid in withdrawn else ACCEPTED if self._trial(machine, aid) is not None else \
+                RENEWED if draw is not None and draw["winner"] == aid else EXPIRED if height >= row["valid_until"] else LEFT
+        draw = machine.state.validator_draw
+        if draw is not None:
+            if not self.draws or self.draws[-1]["number"] != draw["number"]:
+                self.draws.append(draw)
+            self.draws[-1] = draw
+
+    @staticmethod
+    def _trial(machine: Any, aid: str) -> dict[str, Any] | None:
+        return next((t for r in machine.state.validators.values() if (t := r.get("trial")) and t["application_id"] == aid), None)
 
     def _applied(self, machine: Any, body: dict[str, Any], height: int) -> None:
         op, aid = body["operator_id"], application_id(body)
@@ -66,6 +80,8 @@ class _Admissions:
             "group": machine.state.validator_affiliations[op]["group"], "evidence": evidence_level(machine.state, [op]),
             "dependencies": depends, "undisclosed": [k for k in KINDS if k not in depends],
             "count": None, "trial": None}
+        if machine.has_terms:  # an applicant that has the seat asks for another term
+            self.rows[aid]["renewal"] = body["validator_key"] in machine.state.validators
 
     @staticmethod
     def _count(machine: Any, row: dict[str, Any], height: int) -> None:
@@ -75,11 +91,12 @@ class _Admissions:
             "power": sum(power.values()), **{x: sum(p for k, p in power.items() if last.get(k) == x) for x in ("yes", "no")},
             "not_voted": [{"validator_key": k, "operator_id": machine.state.validators[k]["operator_id"]}
                           for k in sorted(power) if k not in last]}
+        row["count"]["enough"] = machine.enough(row["count"]["yes"], row["count"]["power"])
 
     def finish(self, machine: Any) -> None:
         for row in self.rows.values():
             if row["status"] == ACCEPTED:
-                trial = machine.state.validators[row["validator_key"]]["trial"]
+                trial = self._trial(machine, row["application_id"])
                 row["trial"] = {k: trial[k] for k in ("blocks", "signed", "result", "ended")}
 
     def voters(self) -> dict[str, dict[str, Any]]:
@@ -97,6 +114,20 @@ class _Admissions:
         return dict(sorted(out.items()))
 
 
+def _seats(genesis: Genesis, machine: Any, book: _Admissions) -> dict[str, Any]:
+    """What the spec worries about (§3.2 item 16)."""
+    seats = machine.seat_report()
+    holders = {s["operator_id"] for s in seats}
+    newcomers = {aid for aid, row in book.rows.items() if not row["renewal"]}
+    asked = {op: [v["vote"] for v in mine["on"] if v["application_id"] in newcomers] for op, mine in book.voters().items()}
+    return {"seats": seats, "draws": book.draws,
+            "genesis_operators": {"at_first": len(genesis.validator_operators),
+                                  "still_there": sorted(o for _, o, _ in genesis.validator_operators if o in holders)},
+            "never_accepted_a_newcomer": [op for op, votes in asked.items() if votes and "yes" not in votes],
+            "flags": [f"seat {s['seat']} is overdue since height {s['overdue_since']}, and {s['operator_id']} still has it"
+                      for s in seats if s["overdue_since"] is not None and not s["changing"]]}
+
+
 def admissions(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """The report, as of the last block."""
     book = _Admissions()
@@ -105,4 +136,6 @@ def admissions(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
     book.finish(machine)
     report = {"network_id": genesis.chain_id, "height": machine.state.height, "criteria": genesis.validator_criteria,
               "applications": list(book.rows.values()), "voters": book.voters()}
+    if machine.has_terms:
+        report |= _seats(genesis, machine, book)
     return {**report, "report_hash": hash_value(report)}

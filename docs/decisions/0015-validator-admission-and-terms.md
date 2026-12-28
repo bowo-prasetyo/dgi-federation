@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is not built yet.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is **Proposed**.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -275,3 +275,87 @@ On CometBFT, an application for a validator that never starts was accepted among
 - **Without terms, a third of the power can still keep everyone out.** That changes with step 2. Until then, the report shows who does.
 - **A genesis is not checked for room for one more validator.** An application is refused if the block-size rule would fail with it.
 - **A network whose ledger has a `proposeValidator` can't be replayed with this step.** No such network is running.
+
+## 11. Build record of step 2: seats, terms and the draw
+
+**Status: Proposed** (2026-12-28).
+
+### 11.1 What is built
+
+| Item | Where |
+|---|---|
+| 10 to 15. Seats, terms, the draw, the change of a seat | new `src/dgi/seats.py`: `SeatRules`, run at the end of each block, after the trial is judged |
+| 12. The beacon round | `beacon.py` as it was, with a new kind of use, `seat`. On a network with the stand-in beacon, the first round recorded after the list is fixed |
+| Accepted by more than half | `admission.py` |
+| 15. Bringing back a suspended validator | `validators.py`, still with `proposeValidatorRemoval` |
+| 16. The reports | `dgi admissions`: seats, draws, the genesis's validators still there, who never accepted a newcomer. The validators' report of a running node lists the seats too |
+| §3.3 | `validator_seats`, `validator_term` and `validator_terms_in_a_row` in the genesis's parameters |
+| Check 17 | [`spikes/validator_terms/build.py`](../../spikes/validator_terms/build.py) |
+
+No operation is new. A network without `validator_term` works as before.
+
+### 11.2 What the build found
+
+**A network whose seats had all changed hands could not recover.** When every validator loses its last commit, the chain restarts from votes on where it stopped (ADR 0007 §16). The ledger counted those votes against the validators at that height. But the tools that sign, collect and load them took the genesis's validators. So once those were gone, nobody could sign. This was so for any change of the set, and with terms it would have been certain to happen. Now all of them use the validators at the stop point. `stop-point` prints these, and `certificate` takes that file as `--stop-point`.
+
+A node that had joined by state sync has to turn that off before such a restart. The steps in `cometbft/recovery.py` say so.
+
+### 11.3 Choices made while building
+
+1. **A holder asks for another term with the key it has, and needs no trial.** It has shown that it works. If it is drawn, only the end of its term changes.
+2. **The change takes three steps in different blocks.** The new one gets 1 of power for its trial, then full power, and then the old one leaves. So with four seats, no block changes more than a third. In a very small set, power comes in several parts.
+3. **A seat keeps its place in the order.** After a late change, its next end is where it would have been. The new holder's first term is then shorter.
+4. **What is left of a term counts as a term if it is at least half of one.** Otherwise a seat taken over late would use up one of the two terms.
+5. **"In a row" ends only after a full term outside**, whichever of its owner's operators had the seat, and whichever seat it was.
+6. **Votes changed after the list is fixed don't count for that draw.** By then a voter could know who would be drawn. A candidate that has withdrawn, whose application has run out, or whose owner got a seat meanwhile is passed over, and the next one in the draw's order gets the seat.
+7. **If nobody accepted may take the longest overdue seat, the next one is looked at.** This happens when the only one accepted is the holder of another seat.
+8. **A suspended validator that comes back goes on with the term it had**, in the free seat whose end is nearest. It can't come back for a third term. If a draw for the only free seat is open, it is too late.
+9. **A seat isn't reported as overdue while it is changing.** An empty seat is shown with the height since when, but isn't flagged: a small start may have empty seats for long.
+10. **A seat needs a power of at least 10**, so that a trial with 1 is small beside it. The time for a change, checked in the genesis, is the trial, the wait for the beacon and 12 blocks.
+11. **With terms, the cap on an operator's power is checked once, in the genesis**: one seat may not be above it. If validators leave, the others' shares grow, as before.
+
+### 11.4 The checks of §6
+
+The tests are in `tests/test_seats.py`, and the one on real nodes in `tests/test_cometbft_seats.py`. In all of them, every block is checked for how much power it changes.
+
+| Check | Tests |
+|---|---|
+| 4. Exactly half | `test_more_than_half_accept…` |
+| 10. Each seat once a term | `test_every_seat_comes_up_once…`, `test_a_seat_filled_after_a_whole_term…` |
+| 11. The draw | `test_the_list_is_fixed_before…`, `test_each_owner_is_drawn_equally_often…`, `test_on_a_drand_network…` |
+| 12. The old holder stays until the new one has passed | `test_the_old_holder_keeps_its_power…`, `test_a_failed_trial…` |
+| 13. Two terms in a row | `test_two_terms_in_a_row…`, `test_leaving_early_a_new_key…` |
+| 14. No candidate | `test_with_no_candidate…` |
+| 15. Leaving at any point | `test_whoever_leaves_whenever…`: the old holder, the new one or another, by exit, evidence or removal, at four points of a change. Also `test_a_network_that_is_down_to_one…`, `test_a_suspended_validator…` |
+| 16. On CometBFT | `test_four_seats_change_hands…` |
+| 17. The model | below |
+| Both steps | `test_whatever_happens_the_rules_hold…`: 500 blocks of random events, four times, and a restored state goes on alike |
+
+On CometBFT, a newcomer that never started was drawn first. It failed its trial, and the holder stayed. Then all four seats changed hands, one after another, with a workflow running. An operation that every proposer left out was forced in during a change, and the last newcomer joined by state sync across the earlier ones. The first four were then stopped, the new four lost their last commit, and they recovered.
+
+**Check 17.** 200 runs for each case, with the build's own counting, draws, trials and changes of power. Signatures are left out for speed. The share is of runs in which hostile validators ended with more than two thirds:
+
+| Seats | Hostile at first | Mistakes | The build | The model | Standard errors apart |
+|---|---|---|---|---|---|
+| 7 | 2 | 20%, all at once | 27% | 32% | 1.4 |
+| 7 | 2 | 20%, each for itself | 34% | 29% | 1.8 |
+| 7 | 3 | 5%, each for itself | 10% | 13% | 1.1 |
+| 7 | 3 | 20%, all at once | 40% | 41% | 0.2 |
+| 7 | 3 | 20%, each for itself | 52% | 54% | 0.5 |
+| 7 | 4 | none | 100% | 100% | 0.0 |
+| 13 | 4 | 20%, each for itself | 12% | 8% | 1.8 |
+| 13 | 5 | 20%, all at once | 5% | 6% | 0.5 |
+
+Differences up to about 2 are what chance gives. In the model a genesis validator's first term always counts as one, and in the build only if it is at least half a term.
+
+**Faults put into the code one at a time:** 81. 66 were caught at once. For 15, a test was missing or too weak. Those were added, and catch them.
+
+**The whole suite:** 2,172 tests pass (1 skipped), and 111 pass with real CometBFT processes (0 skipped). Both mock experiments give the same reports as before, byte for byte.
+
+### 11.5 Limits
+
+- **An owner that hides its second operator gets around "two terms in a row"**, and can have two seats. The ledger only knows what was declared, or found by the validators (ADR 0014 §3.1). They judge it when they vote.
+- **A stop in the very block that changes the set is still not handled by a recovery** (ADR 0007 §34.9 item 22). CometBFT would then keep the old power. A change of a seat has three such blocks, so with terms this matters more than before. It needs a fix of its own.
+- **If nobody new is ever accepted, everybody stays.** The reports show it, and nothing more happens.
+- **On a network with drand, a draw waits until somebody brings the round.** The holder stays meanwhile. The validators bring rounds by themselves.
+- **The record of who served when is kept for good**, a line for each operator that ever had a seat.

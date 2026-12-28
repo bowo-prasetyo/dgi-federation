@@ -26,6 +26,7 @@ from dgi.cometbft.recovery import (
     load_package,
     package,
     restart_genesis,
+    set_at,
 )
 from dgi.consensus import (
     ConsensusParams,
@@ -163,3 +164,21 @@ def test_a_malformed_list_of_checker_operators_is_refused(tmp_path, listed, erro
     doc["app_state"]["dgi"]["checker_operators"] = listed
     with pytest.raises(error):
         _load(tmp_path, doc)
+
+
+def test_a_recovery_counts_the_votes_of_the_validators_at_the_stop_point(tmp_path):
+    """Not the genesis's: with terms, those may all be gone (ADR 0015 §3.2, check 16)."""
+    restart = _load(tmp_path, restart_genesis(_doc(), POINT), "restart.json")
+    ext = encode_extension(POINT["block_hash"], [])
+    now = [Ed25519PrivateKey.from_private_bytes(bytes([i + 50]) * 32) for i in range(4)]
+    point = {**POINT, "validators": [{"public_key": public_bytes(k).hex(), "power": 10} for k in now]}
+    assert restart_genesis(_doc(), point) == restart_genesis(_doc(), POINT)  # the configuration doesn't name them
+    votes = [make_recovery_vote(k, restart, ext) for k in now[:3]]
+    pkg = package(restart, votes, set_at(point))
+    (tmp_path / PACKAGE).write_text(json.dumps(pkg))
+    assert load_package(tmp_path, restart, set_at(point)) == pkg["certificate"]
+    for refused in (lambda: package(restart, votes), lambda: load_package(tmp_path, restart),
+                    lambda: package(restart, votes[:2], set_at(point)),
+                    lambda: package(restart, [make_recovery_vote(k, restart, ext) for k in KEYS], set_at(point))):
+        with pytest.raises(ReportsError):
+            refused()
