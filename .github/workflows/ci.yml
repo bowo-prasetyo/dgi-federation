@@ -9,7 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # A pull request that changes only documents runs no other job. A push to main always runs everything.
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.paths.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # a pull request is checked out as its merge into the base, whose first parent is the base
+      - id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          tests=true
+          if [ "$EVENT" = pull_request ]; then
+            git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            tests=$(bash .github/scripts/needs-tests.sh < "$RUNNER_TEMP/changed")
+          fi
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -31,17 +53,20 @@ jobs:
       - name: Unit and integration tests
         env:
           DGI_REQUIRE_SANDBOX: "1"
-        run: python -m pytest
+        # A file's tests stay in one process: they share what they set up.
+        run: python -m pytest -n 4 --dist loadfile --durations=15
       - name: Mock evaluation smoke run
         run: |
+          # Four at a time, each line on its own; it fails if any of them does.
+          xargs -d '\n' -n 1 -P 4 bash -euc <<'EOF'
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/mock
           dgi eval --config configs/correlated-mock.toml --tasks benchmarks/phase1-smoke.jsonl --out eval-results/correlated
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/math-120-mock
           dgi eval --config configs/genesis-mock.toml --tasks benchmarks/hard-60.jsonl --out eval-results/hard-60-mock
           dgi eval --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --out eval-results/pool-mock
           dgi experiment --config configs/pool-mock.toml --tasks benchmarks/math-120.jsonl --seeds 3 --out eval-results/experiment-mock > /dev/null
-          dgi record --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --cache .pool-cache > /dev/null 2>&1
-          dgi experiment --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --replay .pool-cache --seeds 3 --out eval-results/experiment-replay-mock > /dev/null
+          dgi record --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --cache .pool-cache > /dev/null 2>&1; dgi experiment --config configs/pool-mock.toml --tasks benchmarks/hard-60.jsonl --replay .pool-cache --seeds 3 --out eval-results/experiment-replay-mock > /dev/null
+          EOF
       - name: Code tasks recorded without running code, then checked in the sandbox
         run: |
           mkdir -p .split/fetched

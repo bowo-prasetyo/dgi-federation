@@ -25,7 +25,8 @@ anthropic = ["anthropic>=0.70"]
 # The state machine behind CometBFT (ADR 0007 §17): the protobuf runtime for the generated ABCI classes.
 cometbft = ["protobuf>=7.35.1,<8"]
 # The tests: an independent BLS12-381 implementation, to check the beacon's (ADR 0009 §3 item 11).
-test = ["py_ecc==8.0.0"]
+# pytest-xdist: CI runs the tests on every core.
+test = ["py_ecc==8.0.0", "pytest-xdist>=3.6"]
 
 [project.scripts]
 dgi = "dgi.cli:main"
