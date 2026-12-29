@@ -1,6 +1,6 @@
 # ADR 0017: Leaving, and going on separately
 
-- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Step 1 is built, and its record proposed (§10).
+- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Step 1 is built, and its record accepted (2026-12-29, §10).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (§16 and §21 on restarts, §34 on validators, §35 on snapshots, §36 on nodes), [ADR 0012](0012-incident-containment-and-discovery.md) (what an operator's own suspension does to its work), [ADR 0016](0016-changing-the-rules.md), whose §7 item 1 left this open
 - **Date:** 2026-12-29
 - **Spec sections:** §13 (Constitutional Fork and Exit Protocol), §8.10, §18.2; the third part of Phase 5
@@ -172,7 +172,7 @@ All six were decided as recommended (2026-12-29).
 
 ## 10. Build record: step 1, leaving and coming back
 
-- **Status:** **Proposed** (2026-12-29), with its build.
+- **Status:** **Accepted** (2026-12-29), by the owner. Proposed on 2026-12-29, with its build.
 
 ### 10.1 What was built
 

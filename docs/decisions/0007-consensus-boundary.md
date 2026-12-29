@@ -3495,7 +3495,7 @@ The tests are in `tests/test_recovery_validators.py`, which models what CometBFT
 
 ## 46. Fix: each block tells CometBFT a validator's change once, and only if it has it
 
-**Status: Proposed** (2026-12-29), built, on the owner's acceptance. Found while building [ADR 0017](0017-leaving-and-branching.md) step 1. Fixes the build of Amendment 17 (§34.3 item 7).
+**Status: Accepted** (2026-12-29), by the owner, and built. Proposed 2026-12-29. Found while building [ADR 0017](0017-leaving-and-branching.md) step 1. Fixes the build of Amendment 17 (§34.3 item 7).
 
 ### 46.1 The fault
 
