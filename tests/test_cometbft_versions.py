@@ -46,13 +46,15 @@ LATE = 4  # a node that joins from a snapshot
 EVERY = 20  # heights between two snapshots
 
 
-def second_release(directory: Path) -> dict[str, str]:
-    """The environment variables of a process that runs the second release."""
+def second_release(directory: Path, voted: str | None = None, mark: str = "since version 2") -> dict[str, str]:
+    """The environment variables of a process that runs the second release; or a later one, that names the one ``voted``
+    on; or, with another ``mark``, a build that calls itself version 2 too and gives other results."""
     shutil.copytree(Path(dgi.__file__).parent, directory / "dgi", ignore=shutil.ignore_patterns("__pycache__"))
-    known, settle = "KNOWN: tuple[int, ...] = (1,)", "        self._settle(self._block.height)\n"
+    known, settle = "KNOWN: dict[int, tuple[str, ...]] = {1: ()}", "        self._settle(self._block.height)\n"
     marks = ("        if self.version >= 2:\n"
-             "            self.state.rule_proposers['since version 2'] = {'number': self._block.height, 'open': None}\n")
-    for name, old, new in (("versions.py", known, known.replace("(1,)", "(1, 2)")), ("registry.py", settle, settle + marks)):
+             f"            self.state.rule_proposers[{mark!r}] = {{'number': self._block.height, 'open': None}}\n")
+    knows = known.replace("}", f", 2: {(voted,) if voted else ()}}}")
+    for name, old, new in (("versions.py", known, knows), ("registry.py", settle, settle + marks)):
         text = (directory / "dgi" / name).read_text()
         assert text.count(old) == 1
         (directory / "dgi" / name).write_text(text.replace(old, new))
@@ -74,7 +76,10 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
     signers: dict[str, KeyPair] = {**KEYS, **{net.validator_operator(i): net.operator_key(i) for i in range(4)}}
     release = second_release(tmp_path / "release-2")
     said = json.loads(ask(release, "version").stdout)
-    assert said["knows"] == [1, 2]
+    assert said["knows"] == {"1": [], "2": []}
+    another = second_release(tmp_path / "another", mark="something else")
+    later = second_release(tmp_path / "later", voted=said["source_hash"])
+    assert len({json.loads(ask(r, "version").stdout)["source_hash"] for r in (release, another, later)}) == 3
 
     def follower() -> FullNodeSource:
         return FullNodeSource(NetworkOrderer(net, chain.genesis()), lambda: 0)
@@ -99,13 +104,21 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
             net.start(i)
             net.wait(lambda i=i: not net.rpc(i, "status")["sync_info"]["catching_up"], timeout=60, what="validator back")
             op = net.validator_operator(i)
-            body = {"network_id": net_id, "operator_id": op, "change_id": cid, "number": 1, "version": 2, "ready": True}
+            body = {"network_id": net_id, "operator_id": op, "change_id": cid, "number": 1, "version": 2,
+                    "source_hash": said["source_hash"], "ready": True}
             _commit(chain, READY, _signed(net_id, READY, body, signers[op]))
         assert net.committed(0) < at - 1  # all of it during the wait
         assert net.commit(chain.checkpoint("hypothesis"))[2] == CODE_APPLIED  # a workflow is half done
 
-        # The old release stops before the version's first block, with the reason, and the others go on.
-        net.wait(lambda: net.nodes[3].app.poll() is not None, timeout=90, what="the old release to stop")
+        # Another build that calls itself version 2 says at once that it is the wrong one, and goes on until then.
+        net.stop(3)
+        net.app_env[3] = another
+        net.start(3)
+        warning = f"a new version of the software is accepted (change {cid}), and this node can't run it yet"
+        net.wait(lambda: warning in (net.nodes[3].home / "app.out").read_text(), timeout=30, what="the warning")
+
+        # It stops before the version's first block, with the reason, and the others go on.
+        net.wait(lambda: net.nodes[3].app.poll() is not None, timeout=90, what="the other build to stop")
         assert net.nodes[3].app.returncode == EXIT_UNKNOWN
         assert f"block {at} is the first that this node can't judge" in (net.nodes[3].home / "app.out").read_text()
         net.stop(3)
@@ -119,8 +132,12 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
             source.sync()
             source.read(lambda *found: found)
         assert source.orderer.app.info()[0] == at - 1
-        with pytest.raises(RuntimeError, match=f"exited with {EXIT_UNKNOWN}"):
-            net.start(3)  # it says so at once when it is started again
+        for env in (another, {}):  # started again, it says so at once; and so does the old release
+            net.app_env[3] = env
+            with pytest.raises(RuntimeError, match=f"exited with {EXIT_UNKNOWN}"):
+                net.start(3)
+            why = (net.nodes[3].home / "app.out").read_text().splitlines()[-1]
+            assert ("calls itself version 2 too" in why) == bool(env) and said["source_hash"] in why
         blocks = net.nodes[3].app_home / "application.sqlite"
         genesis = net.nodes[3].home / "config" / "genesis.json"
         capsys.readouterr()
@@ -128,8 +145,8 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
         report = json.loads(capsys.readouterr().out)
         assert report["height"] == at - 1 and report["changes"][0]["ready_count"]["not_ready"] == [net.validator_operator(3)]
 
-        # With the new release it goes on where it stopped; and a new node starts from a snapshot of after the change.
-        net.app_env[3] = net.app_env[LATE] = release
+        # With a later release that names the one voted on it goes on where it stopped; and a new node starts from a snapshot of after the change.
+        net.app_env[3], net.app_env[LATE] = later, release
         net.start(3)
         net.wait_height(at + 2 * EVERY, 0)
         net.state_sync(LATE, servers=(0, 1), trust_height=net.committed(0) - EVERY)
@@ -149,5 +166,6 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
     report = json.loads(got.stdout)
     assert got.returncode == 0 and report["rules"]["version"]["since"] == at and report["height"] > at + 2 * EVERY
     assert [(c["status"], c["ended_at"]) for c in report["changes"]] == [("in_force", at)]
+    assert ask(later, "governance", "--genesis", str(genesis), "--blocks", str(blocks)).stdout == got.stdout
     old = ask({}, "governance", "--genesis", str(genesis), "--blocks", str(blocks))
     assert old.returncode != 0 and f"block {at} is the first that this node can't judge" in old.stdout + old.stderr

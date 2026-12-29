@@ -456,8 +456,8 @@ def _cmd_version(args: argparse.Namespace) -> int:
     """What a proposal of a new version names, for this release (ADR 0016 §3.3 item 18)."""
     from . import __version__, environment, versions
 
-    print(json.dumps({"release": __version__, "knows": list(versions.KNOWN), "source_hash": versions.source_hash(),
-                      "environment": environment.pinned()}, indent=2, sort_keys=True))
+    print(json.dumps({"release": __version__, "knows": {n: list(hashes) for n, hashes in versions.KNOWN.items()},
+                      "source_hash": versions.RUNNING, "environment": environment.pinned()}, indent=2, sort_keys=True))
     return 0
 
 

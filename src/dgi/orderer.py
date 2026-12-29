@@ -104,6 +104,7 @@ from .snapshot import (
 from .statetree import StateTree, canonical, full_root
 
 BACKLOG_LOG = logging.getLogger("dgi.beacon")
+VERSION_LOG = logging.getLogger("dgi.versions")
 
 APP_VERSION = 1
 # Size limits that ProcessProposal checks (§10.3 item 3). The block size limit and the largest
@@ -497,6 +498,7 @@ class Application:
         # the next block, if it can't (ADR 0016 §3.3 item 20): then it does nothing more.
         self.environment: dict[str, str] | None = None
         self.needs: str | None = None
+        self._version_warned: str | None = None  # the change that this process has warned of
 
     # -- Info, Query, InitChain, CheckTx -------------------------------------------
     def info(self) -> tuple[int, str]:
@@ -525,6 +527,18 @@ class Application:
         environment of its time, is only compared with what was recorded."""
         height = self._committed[0] + 1
         self.needs = versions.unfit(self.machine.version_next(height), height, None if replaying else self.environment)
+        if not replaying and self.needs is None:
+            self._warn_version()
+
+    def _warn_version(self) -> None:
+        """Log once, as soon as a new version is accepted, that this process won't be able to run it (ADR 0016 §13)."""
+        accepted = self.machine.version_accepted()
+        if accepted is None or accepted[0] == self._version_warned:
+            return
+        self._version_warned, version, height = accepted
+        if reason := versions.unfit(version, max(height, self._committed[0] + 1), self.environment):
+            VERSION_LOG.warning("a new version of the software is accepted (change %s), and this node can't run it yet. As it is "
+                                "now: %s", accepted[0], reason)
 
     def init_chain(self, chain_id: str) -> str:
         if chain_id != self.network_id:

@@ -234,7 +234,7 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
                 report["flags"].append(
                     f"change {row['change_id']}: version {new['number']} of the rules starts from height {row['effective_at']} on, "
                     f"once more than two thirds of the validators' power is ready ({n['ready']} of {n['of']} now), and not after "
-                    f"height {row['ready_by']}. A node that doesn't know it stops there")
+                    f"height {row['ready_by']}. A node that can't run it stops there")
             elif row["status"] == WAITING:
                 report["flags"].append(f"change {row['change_id']} of {', '.join(c['name'] for c in row['changes'])} takes effect "
                                        f"at height {row['effective_at']}, unless more than half of a group stops it")
