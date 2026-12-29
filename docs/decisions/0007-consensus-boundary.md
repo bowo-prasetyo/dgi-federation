@@ -3501,7 +3501,7 @@ The tests are in `tests/test_recovery_validators.py`, which models what CometBFT
 
 The state machine gave CometBFT one update for each time a block changed a validator's power, whatever it was before. CometBFT v0.40.1 fails to apply a block with either of these, on every node at once:
 
-1. **The removal of a validator that it doesn't have.** A validator suspended for a double sign has been taken out of CometBFT's set. If it then exited, or the others removed it for good, it was taken out a second time. **On four real nodes, every node stopped**: `CONSENSUS FAILURE!!! … failed to find validator … to remove`. Starting them again runs the same block and stops them again.
+1. **The removal of a validator that it doesn't have.** A validator suspended for a double sign has been taken out of CometBFT's set. If it then exited, or the others removed it for good, it was taken out a second time. **On real nodes, the three other validators all stopped** (four in all): `CONSENSUS FAILURE!!! … failed to find validator … to remove`. Starting them again runs the same block and stops them again.
 2. **Two updates for one key.** An operator that changed its validator's key and then exited with the new key, or changed it again, in the same block. An honest node's mempool doesn't hold the second operation before the first is in a block, but a hostile proposer can put both in its own block.
 
 So one validator could stop the chain for good, at no cost and without holding any other power. No such network is running.

@@ -214,12 +214,12 @@ The tests are in `tests/test_leaving.py`, and one on real CometBFT nodes in `tes
 | 5. On CometBFT | 3 of 7 validators leave in one block, one of them with a key changed in that block; the four left go on, and the workflow's roles are done |
 | 6. The cost | `test_leaving_touches_no_node…` |
 | 17. Schemas, malformed and repeated copies | the standing checks of the suite, over both operations |
-| 18. No difference where nobody leaves | @@CMP@@ |
+| 18. No difference where nobody leaves | the mock experiments give the same files as before, and the standing tests pass unchanged, but for three that had to learn of the new mark or of §46 |
 | 19. Faults put in one at a time | 34, all caught |
 
 `test_whoever_comes_and_goes…` runs 300 blocks of random events with each of three seeds, and a node restored in the middle goes on alike.
 
-**The suite:** @@SUITE@@
+**The suite:** 2,396 passed and 1 skipped without a CometBFT binary, and 117 passed, none skipped, in the CometBFT test files. Two of the 2,396 failed in the full run, since they ask for an example of every kind of record in the state. They passed once they had one for the mark; only those two files were run again.
 
 ### 10.6 What to know before using it
 
