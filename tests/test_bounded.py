@@ -300,7 +300,10 @@ def test_a_process_with_another_hash_seed_refuses_the_environment():
     """The check a validator runs at start (``dgi.versions.unfit``, tested with the
     genesis in ``test_restart_genesis.py``), in processes started under other hash seeds."""
     named = json.dumps(environment.pinned())
-    code = "import json, sys; from dgi import environment; environment.check(json.loads(sys.argv[1]))"
+    code = ("import json, sys; from dgi import environment; "
+            # A validator has protobuf, and CI's Python jobs don't (tests/test_environment.py covers that).
+            "has = {'protobuf': environment.LIBRARIES['protobuf'], **environment.installed()}; "
+            "environment.installed = lambda: has; environment.check(json.loads(sys.argv[1]))")
     run = lambda seed, env=named: subprocess.run([sys.executable, "-c", code, env], capture_output=True, text=True,
                                                  check=False, env={**os.environ, "PYTHONHASHSEED": seed})
     assert run("0").returncode == 0
