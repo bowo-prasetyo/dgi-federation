@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29). A second one, the exact libraries (§14), is accepted (2026-12-29). A third one, what checkers run tests with (§15), is accepted (2026-12-29).
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29). A second one, the exact libraries (§14), is accepted (2026-12-29). A third one, what checkers run tests with (§15), is accepted (2026-12-29). A correction to both, that a missing library is refused too (§16), is accepted (2026-12-29).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -465,7 +465,7 @@ ADR 0007 says that Ed25519 libraries differ on some signatures, and that every v
 1. **One list, `src/dgi/libraries.json`,** has the exact version of each of these libraries and of what they need, and the OpenSSL that `cryptography` was built with. It is part of the source, so its hash is what a vote on a release names (§13).
 2. **`pyproject.toml` requires exactly those versions.** Tests check that the two agree, that the source imports no other library that could matter, and that no listed library needs one that is left out.
 3. **The environment names them.** It is now `{python, pythonhashseed, libraries}`, in the genesis and in a proposal of a new version. The ledger checks only the form of the list. So a later release can need other libraries, and today's nodes still accept its proposal.
-4. **A validator refuses to start** if a library in its process isn't the one its release is made for, or if its release is made for other libraries than those the network named. It reads what is installed once, when it starts. `build_ready` refuses for the same reasons.
+4. **A validator refuses to start** if a library in its process isn't the one its release is made for, or if its release is made for other libraries than those the network named. It reads what is installed once, when it starts. `build_ready` refuses for the same reasons. (A missing library was passed over until §16.)
 5. **A correction can change a library without a vote.** Its list names the libraries it replaces, under `replaces`. It then runs on a network that named those. The validators can update one at a time.
 6. **`dgi version` shows the list**, and under `installed_otherwise` what is installed in another version.
 
@@ -516,7 +516,7 @@ A checker's registration names its pytest version. Nothing compared it with the 
 1. **No installed plugin is loaded** when a solution's tests run, with the sandbox and without it.
 2. **No configuration from outside is used.** An empty `pytest.ini` lies beside the tests, and pytest takes the nearest.
 3. **`libraries.json` has a second list, `checkers`:** pytest and the four packages it needs. `pyproject.toml` requires exactly those versions. The list is under the source's hash, as the first is.
-4. **A checker signs nothing with other versions.** `build_attestation` refuses if a package of that list is missing or in another version, or if one of the libraries of §14 is: `sympy` decides the formulas that are left to checkers. A federation with checkers refuses before it registers anything.
+4. **A checker signs nothing with other versions.** `build_attestation` refuses if a package of that list is missing or in another version, or if one of the libraries of §14 is (missing ones only since §16): `sympy` decides the formulas that are left to checkers. A federation with checkers refuses before it registers anything.
 5. **`dgi version` shows the second list**, and what differs from it.
 
 The two lists do different things:
@@ -547,3 +547,30 @@ A validator doesn't look at the second list, and the environment in a genesis or
 | The lists agree, and leave out nothing that pytest needs | `test_the_package_requires_exactly_the_listed_versions`, `test_nothing_that_runs_the_tests_is_left_out` |
 
 13 faults were put in, one at a time, and each made a test fail; one did so only after a test was improved. The full suite passes (2,367 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.
+
+## 16. Correction: a missing library is refused too
+
+- **Status:** **Accepted** (2026-12-29), by the owner, with its build. It corrects §14.2 item 4 and §15.2 item 4.
+
+### 16.1 The gap
+
+The owner found it. A library that was missing altogether was passed over, by the check of a validator's start, by `build_ready` and by a checker. The reason given was that what needs a library can't run without it. That is not so in two cases, tried with each of the 11 packages in turn:
+
+- **Only its installation record is missing**, for example because it was copied in by hand. It works, nothing says which version it is, and every check passed. This was so for all 11.
+- **The library itself is missing, and nothing has needed it yet.** For seven of them, `jsonschema` and `py-arkworks-bls12381` among them, a checker still signed and a validator's check passed. The other four stop the program as it loads.
+
+No way was found for this to make two validators disagree on a block: from the code, one without such a library stops with an error when it needs it. But §15.2 already said that a checker with a missing library signs nothing, and that wasn't true.
+
+### 16.2 What was built
+
+1. **A missing library counts as a different one**, for a validator that starts, for `build_ready` and for a checker. The message says that it isn't installed, and which version it must be.
+2. **One exception, for checkers only: `protobuf`.** It only carries CometBFT's messages, and it comes with the extra `cometbft`. A checker that does have it needs the exact version. A validator can't do without it.
+3. **`dgi version` lists missing libraries** under `installed_otherwise`. Where the extra `cometbft` isn't installed, it says so of `protobuf`: that process can't be a validator.
+
+**What to know:** `build_ready` now refuses where `protobuf` is missing. So an operator declares readiness in the environment that the validator runs in, and not in one without the extra `cometbft`.
+
+### 16.3 Tests
+
+All in `tests/test_environment.py`: each library, missing, stops a validator (`test_a_process_with_another_version_of_any_library_is_refused`), a declaration (`test_only_the_libraries_voted_on_are_ready`) and, but for `protobuf`, a checker (`test_a_checker_with_another_version_of_anything_signs_nothing`).
+
+Six faults were put in, one at a time, and each made a test fail. The full suite passes (2,367 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.

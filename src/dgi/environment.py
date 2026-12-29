@@ -28,6 +28,8 @@ from typing import Any
 KEYS = ("libraries", "python", "pythonhashseed")
 HASH_SEED = "0"
 OPENSSL = "openssl"
+# Only carries CometBFT's messages, so a checker can do without it. A validator can't.
+NOT_FOR_CHECKERS = ("protobuf",)
 MAX_LIBRARIES = 64
 _FILE = json.loads((Path(__file__).parent / "libraries.json").read_text(encoding="utf-8"))
 LIBRARIES: dict[str, str] = _FILE["libraries"]
@@ -41,8 +43,8 @@ class EnvironmentMismatch(RuntimeError):
 
 @cache
 def installed() -> dict[str, str]:
-    """The version of each of this release's libraries in this process, read once. One that isn't installed is left out:
-    what needs it can't run at all (only ``protobuf`` is optional, for a process that isn't a validator)."""
+    """The version of each of this release's libraries in this process, read once. One that isn't installed is left out, and
+    so is one without its installation record, which may still be there to import: nothing says which version it is."""
     out = {}
     for name in LIBRARIES:
         if name == OPENSSL:
@@ -84,25 +86,27 @@ def describe(env: dict[str, Any]) -> str:
     return ", ".join(f"{k} {named[k]}" for k in sorted(named))
 
 
+def _differs(wanted: dict[str, str], here: dict[str, str]) -> list[str]:
+    return [f"{k}: {here[k]!r}, not {v!r}" if k in here else f"{k} isn't installed, and must be {v!r}"
+            for k, v in sorted(wanted.items()) if here.get(k) != v]
+
+
 def not_as_made_for() -> list[str]:
-    """Which libraries of this process aren't those that this release is made for."""
-    here = current()["libraries"]
-    return [f"{k}: {here[k]!r}, not {v!r}" for k, v in sorted(LIBRARIES.items()) if k in here and here[k] != v]
+    """Which libraries of this process aren't those that this release is made for, the missing ones too."""
+    return _differs(LIBRARIES, current()["libraries"])
 
 
 def checker_not_as_made_for() -> list[str]:
     """Why this process can't attest what it checked: a library, or a package that runs the tests, isn't the one that this
     release is made for. The packages are looked up each time: every test run is a new process, which takes what is there."""
-    out = not_as_made_for()
-    for name, version in sorted(CHECKERS.items()):
+    libraries, packages = current()["libraries"], {}
+    for name in CHECKERS:
         try:
-            here = metadata.version(name)
+            packages[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
-            out.append(f"{name} isn't installed, and must be {version!r}")
             continue
-        if here != version:
-            out.append(f"{name}: {here!r}, not {version!r}")
-    return out
+    needed = {k: v for k, v in LIBRARIES.items() if k in libraries or k not in NOT_FOR_CHECKERS}
+    return _differs(needed, libraries) + _differs(CHECKERS, packages)
 
 
 def check_checker() -> None:
