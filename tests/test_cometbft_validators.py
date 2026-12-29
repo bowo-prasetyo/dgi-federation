@@ -166,3 +166,10 @@ def test_a_double_sign_suspends_the_validator_in_the_block_that_carries_the_evid
     _checkpoint(chain, "hypothesis")  # the three left go on
     assert address_of(rec["validator_key"]) == address
     assert net.block(h)["misbehaviour"] == [address]  # as a follower reads it from the block
+    # It exits. CometBFT has it no more, so it must not be told to remove it: every node stopped here before §46.
+    gone = _commit(chain, "exitValidator", build_exit(
+        chain.net_id, operator_id=net.validator_operator(signer), operator_key=net.operator_key(signer),
+        validator_key=rec["validator_key"], last_change=rec["last_change"]))
+    net.wait_height(gone + 3, 0)
+    assert next(r for r in net.report()["validators"] if r["address"] == address)["status"] == "exited"
+    _checkpoint(chain, "derivation")

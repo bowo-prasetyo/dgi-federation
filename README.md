@@ -35,7 +35,7 @@ Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.
 
 Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
 
-- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 53 operations has a JSON Schema.
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 55 operations has a JSON Schema.
 - **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
 - **Validators.** A validator set that the validators themselves can change, with one key per validator and per-operator caps. How one gets in is part of Phase 5.
 - **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.
@@ -62,6 +62,8 @@ The third part is under [ADR 0012](docs/decisions/0012-incident-containment-and-
 The first part is under [ADR 0015](docs/decisions/0015-validator-admission-and-terms.md). Anyone may apply to become a validator, under criteria whose hash is in the genesis. Others may challenge the application, the validators vote in the open, and a trial comes before full power. A network can also give its validators terms: a random draw among the accepted applicants then fills each seat. `dgi admissions` shows all of it.
 
 The second part is under [ADR 0016](docs/decisions/0016-changing-the-rules.md): how the network changes its own rules. A change needs two groups, the validators and separately admitted members. It is open to view first, then voted on, and takes effect after a wait. `dgi governance` shows the members, the rules in force and every vote. A new version of the software also waits until enough validators are ready, and only for the release whose source hash was voted on. A node with any other build stops before its first block, unless that build names the voted one. `dgi version` prints what a proposal of the installed release names.
+
+The third part is under [ADR 0017](docs/decisions/0017-leaving-and-branching.md): leaving the network, and going on separately. An operator can leave with everything it runs in one operation, and come back later with its old record. Branches aren't built yet.
 
 ### What Phase 1 built, and still runs
 

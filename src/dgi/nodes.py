@@ -135,7 +135,9 @@ class NodeRules:
         rec = self.state.nodes.get(node_id)
         if rec is None:
             return None
-        return node_status(rec, self._exec_height() if height is None else height)  # type: ignore[attr-defined]
+        status = node_status(rec, self._exec_height() if height is None else height)  # type: ignore[attr-defined]
+        # One whose operator has left the network does nothing until it is back (ADR 0017 §3.1 item 1).
+        return "Suspended" if status == "Active" and self.is_away(rec.operator_id) else status  # type: ignore[attr-defined]
 
     def stopped_nodes(self, pool: list[dict[str, Any]]) -> frozenset[str]:
         """The nodes of a frozen pool that no draw takes: those the validators suspend at the executing height.

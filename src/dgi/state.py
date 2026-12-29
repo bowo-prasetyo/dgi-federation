@@ -275,6 +275,9 @@ class RegistryState:
     # validators have made about it, "evidence_hash": of the last one about its group while it stands, else None,
     # "found": None, or {"dependencies", "evidence_hash"} of the last one about those}.
     validator_affiliations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Operators that have left the network at some time (ADR 0017 §3.1): operator_id -> {"number": of its last leaving or
+    # return, "away_since": the height at which it left, or None once it is back}.
+    operator_presence: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Gateways (ADR 0011 §3.1): gateway_id -> {"operator_id", "public_key", "tls_public_key", "stopped_at",
     # "anchor": None or {"seq", "head", "height"}}, never removed; every key one has held -> its gateway.
     gateways: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -344,7 +347,7 @@ COLLECTIONS = (
     "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
     "validator_challenges", "validator_seats", "validator_served", "governance_members", "member_applications",
     "member_supported", "member_applicants", "member_removals", "rules_in_force", "rule_changes", "rule_proposers",
-    "rule_changes_objected",
+    "rule_changes_objected", "operator_presence",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

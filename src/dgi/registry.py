@@ -102,6 +102,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     rounded_register_by,
     task_key,
 )
+from .presence import PresenceRules
 from .rule_changes import ChangeRules
 from .rules import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _IDENTIFIER,
@@ -232,6 +233,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "proposeGatewayPolicy": "the policy's version, which must be the next; and valid_until",
     "exitGateway": "the gateway's stop, one way",
     "anchorGatewayLog": "the event's number, above the gateway's last anchor",
+    "leaveNetwork": "the number of the operator's leavings and returns, of which it must be the next",
+    "joinNetwork": "as leaveNetwork",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -309,7 +312,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
+                   PresenceRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -367,6 +370,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         # The validator set (Amendment 17): the updates the open block returns to consensus, as (key, power);
         # the power changed so far in the block, and the set's power when it opened. Not state.
         self.validator_updates: list[tuple[bytes, int]] = []
+        self._power_before: dict[str, int] = {}
         self._admitting: dict[str, str] = {}
         self._declaring: dict[str, str | None] = {}
         self._block_power_changed: dict[str, int] = {}
@@ -415,7 +419,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._ending = {}
         self._attested = set()
         self._block_ids = set()
-        self.validator_updates = []
+        self.validator_updates, self._power_before = [], {}
         self.member_events, self.rule_events = [], []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
         if str(block.height) in self.state.schedule:
@@ -703,7 +707,9 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         handler = self._handler(operation)
         if not isinstance(payload, dict):
             raise RegistryError(f"the payload of {operation} is not an object")
-        return handler(payload)
+        commit = handler(payload)
+        self.not_away(operation, payload)
+        return commit
 
     def _handler(self, operation: Any):
         handler = self.handlers().get(operation) if isinstance(operation, str) else None
@@ -742,6 +748,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._node_handlers(),
             **self._gateway_handlers(),
             **self._incident_handlers(),
+            **self._presence_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -971,6 +978,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_rules()
         self.check_seats()
         self.check_nodes()  # Amendment 19
+        self.check_presence()  # ADR 0017
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.

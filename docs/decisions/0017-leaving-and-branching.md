@@ -1,6 +1,6 @@
 # ADR 0017: Leaving, and going on separately
 
-- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Nothing is built.
+- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Step 1 is built, and its record proposed (§10).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (§16 and §21 on restarts, §34 on validators, §35 on snapshots, §36 on nodes), [ADR 0012](0012-incident-containment-and-discovery.md) (what an operator's own suspension does to its work), [ADR 0016](0016-changing-the-rules.md), whose §7 item 1 left this open
 - **Date:** 2026-12-29
 - **Spec sections:** §13 (Constitutional Fork and Exit Protocol), §8.10, §18.2; the third part of Phase 5
@@ -169,3 +169,59 @@ All six were decided as recommended (2026-12-29).
 - **Starting the branch at height 1.** Every height in the state would have to be moved, and one that is forgotten would end a suspension early or never.
 - **Keeping the ancestor's validators until they are replaced.** The spec forbids it (§13.4), and those who didn't come would stop the branch at once.
 - **Ending the old network when most have left.** Those who stay have the same right to go on.
+
+## 10. Build record: step 1, leaving and coming back
+
+- **Status:** **Proposed** (2026-12-29), with its build.
+
+### 10.1 What was built
+
+| §3.1 | Where |
+|---|---|
+| Items 1 to 5 | new `presence.py`, with the operations `leaveNetwork` and `joinNetwork` |
+| The mark (item 5) | `operator_presence` in the state: for each operator that has ever left, how often it left or came back, and since when it is away |
+| Its nodes | `nodes.py`: a node of an operator that is away counts as suspended |
+| Its votes on changes of the rules | `rule_changes.py`: not counted, also in the two blocks in which its validator still has power |
+| No gateway for an operator that is away | `gateways.py` |
+| On CometBFT | the `/node` query gives `operator_away_since` |
+
+### 10.2 Choices made while building
+
+1. **An operation is refused unless it is on a short list.** Whatever comes from an operator that is away, or from something it runs, is refused after its own checks. Five operations are exempt: `joinNetwork`, `recordWithdrawal`, `revealCalibration`, `suspendNode` and `exitNode`. One added later is refused until somebody decides otherwise. Operations that anybody may send aren't affected, such as a reveal of the tests or an answer.
+2. **It can still suspend or take out its own nodes**, though §3.1 item 5 names only what finishes something. Suppose a node's key leaks while its operator is away. The operator suspends the node, comes back, changes the key, and then lifts the suspension.
+3. **Each leaving and each return has the next number**, so nobody can send an old one again.
+4. **A change of the rules that is still open ends as `withdrawn` when its proposer leaves.** One that is accepted goes on: it is no longer its proposer's.
+5. **An operator that is away can still sign for another one that joins its group** (ADR 0014 §3.1 item 2). It starts nothing with that.
+
+### 10.3 Where the build differs from §6
+
+- **Check 1 says that no draw takes a node of an operator that has left.** That holds for each workflow registered after it. In a workflow registered before, a draw can still name the node, and its role then moves on at once. This is the rule for an operator's own suspension (ADR 0012 §3.1 item 2): otherwise it could wait until the randomness is known, and leave to change the draw.
+
+### 10.4 Found on the way
+
+**A suspended validator that exited stopped the whole chain**, before this change and without it. Item 2 relies on that case, so it is fixed here: ADR 0007 §46.
+
+### 10.5 The checks of §6
+
+The tests are in `tests/test_leaving.py`, and one on real CometBFT nodes in `tests/test_cometbft_leaving.py`.
+
+| Check | Tests |
+|---|---|
+| 1. All in one block | one test for each kind: a validator with nodes, a member, an applicant, a gateway; `test_its_roles_move_on_at_once…`, `test_what_it_said_about_a_change…` |
+| 2. A table of every operation | `test_every_operation_is_in_the_table…` (all 55), `test_an_operator_that_is_away_starts_nothing…`, `test_a_deadline_that_passes_is_recorded…` |
+| 3. Coming back | `test_leaving_and_coming_back_changes_nothing_but_the_mark`: after five rounds the whole state is the same, but for the mark. `test_terms_in_a_row…`, `test_a_validator_and_a_member_start_again…`, `test_the_validators_suspend_a_node…` |
+| 4. Whoever it is | `test_a_suspended_validator_and_one_on_trial…`, `test_the_last_validator…` and the two after it. A seat, a gate and votes are in the tests above |
+| 5. On CometBFT | 3 of 7 validators leave in one block, one of them with a key changed in that block; the four left go on, and the workflow's roles are done |
+| 6. The cost | `test_leaving_touches_no_node…` |
+| 17. Schemas, malformed and repeated copies | the standing checks of the suite, over both operations |
+| 18. No difference where nobody leaves | @@CMP@@ |
+| 19. Faults put in one at a time | 34, all caught |
+
+`test_whoever_comes_and_goes…` runs 300 blocks of random events with each of three seeds, and a node restored in the middle goes on alike.
+
+**The suite:** @@SUITE@@
+
+### 10.6 What to know before using it
+
+- **A chain that runs already needs a new version for this** (ADR 0016 §3.3): nodes without it refuse the two operations. No network is running, so they are part of version 1.
+- **There is no command that signs them.** As for the other operations of an operator, `presence.py` has a function for each.

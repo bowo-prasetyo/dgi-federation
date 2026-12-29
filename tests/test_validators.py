@@ -21,6 +21,7 @@ from dgi.consensus import (
     ReportsError,
     Validator,
     check_params,
+    consensus_key_bytes,
     genesis_validators,
     verify_reports,
 )
@@ -43,6 +44,7 @@ from dgi.validators import (
     build_power_proposal,
     build_removal_proposal,
     build_rotation,
+    latest_power,
     proposal_id,
     validator_report,
 )
@@ -57,8 +59,6 @@ def key(name: str) -> KeyPair:
 
 
 def raw(k: KeyPair) -> bytes:
-    from dgi.consensus import consensus_key_bytes
-
     return consensus_key_bytes(k.public)
 
 CRITERIA = hash_value("what is asked of a validator")
@@ -87,11 +87,27 @@ class Chain:
         h = self.height + 1
         ctx = BlockContext(height=h, network_id=NET, block_hash=f"b{h}", last_commit_round=0,
                            misbehaviour=misbehaviour, signers=signers)
+        before = self.powers()
         self.m.begin_block(ctx)
         results = [self.m.apply(op, payload, Context(ctx, i)) for i, (op, payload) in enumerate(ops)]
         self.m.end_block()
         self.m.check_indexes()
+        self.consensus_takes(before)
         return results
+
+    def consensus_takes(self, before: dict[bytes, int]) -> None:
+        """The block's updates, as CometBFT applies them (ADR 0007 §46): it stops on two for one key, and on the
+        removal of one it doesn't have. What it then has is what the state says."""
+        now = dict(before)
+        updates = self.m.validator_updates
+        assert len({k for k, _ in updates}) == len(updates), updates
+        for k, p in updates:
+            assert p or k in before, "the removal of a validator that consensus doesn't have"
+            now[k] = p
+        assert {k: p for k, p in now.items() if p} == self.powers()
+
+    def powers(self) -> dict[bytes, int]:
+        return {consensus_key_bytes(k): p for k, r in self.m.state.validators.items() if (p := latest_power(r))}
 
     def ok(self, *ops: tuple[str, dict]) -> None:
         results = self.block(*ops)
@@ -403,6 +419,46 @@ def test_double_sign_evidence_suspends_the_validator_and_missed_blocks_are_count
     c.approve(proposal_id("proposeValidatorRemoval", reinstate["body"]), 0, 1, 3)  # 30 of 30 active
     assert c.m.state.validators[c.vkeys[2].public]["status"] == "active"
     assert c.power(c.vkeys[2], c.height + 2) == 10
+
+
+# -- what CometBFT is told of a block (ADR 0007 §46): ``consensus_takes`` checks every block of these tests --------------
+
+def exits(c: Chain, op: int, k: KeyPair, last_change: int) -> tuple[str, dict]:
+    return "exitValidator", build_exit(NET, operator_id=f"op-{op}", operator_key=c.okeys[op], validator_key=k.public,
+                                       last_change=last_change)
+
+
+def rotates(c: Chain, op: int, old: KeyPair, new: KeyPair, last_change: int) -> tuple[str, dict]:
+    return "rotateValidatorKey", build_rotation(NET, operator_id=f"op-{op}", operator_key=c.okeys[op], validator_key=old.public,
+                                                new_key=new, last_change=last_change)
+
+
+def test_a_suspended_validator_that_exits_is_not_removed_a_second_time():
+    """Before §46 it was, and every node stopped: CometBFT had removed it when it was suspended."""
+    for how in ("exit", "removal"):
+        c = Chain()
+        c.block(misbehaviour=(address_of(c.vkeys[2].public),))
+        h = c.height
+        if how == "exit":
+            c.ok(exits(c, 2, c.vkeys[2], h))
+        else:
+            p = build_removal_proposal(NET, operator_id="op-0", operator_key=c.okeys[0], validator_key=c.vkeys[2].public,
+                                       action="remove", last_change=h, valid_until=c.until(), **WHY)
+            c.ok(("proposeValidatorRemoval", p))
+            c.approve(proposal_id("proposeValidatorRemoval", p["body"]), 0, 1, 3)
+        assert c.m.state.validators[c.vkeys[2].public]["status"] == "exited" and c.m.validator_updates == []
+
+
+def test_a_new_key_that_exits_or_changes_again_in_its_block_is_one_change():
+    """Before §46 the block named that key twice, which CometBFT refuses as well."""
+    c = Chain()
+    old, new, newer = c.vkeys[2], key("validator-2b"), key("validator-2c")
+    c.ok(rotates(c, 2, old, new, 0), exits(c, 2, new, 1))
+    assert c.m.validator_updates == [(raw(old), 0)]
+    c = Chain()
+    c.ok(rotates(c, 2, old, new, 0), rotates(c, 2, new, newer, 1))
+    assert c.m.validator_updates == [(raw(old), 0), (raw(newer), 10)]
+    assert [c.power(k, 3) for k in (old, new, newer)] == [0, 0, 10]
 
 
 # -- check 1 of §34.3 item 1, and the fixed set -------------------------------------------------------------
