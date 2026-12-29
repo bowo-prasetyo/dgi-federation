@@ -196,7 +196,7 @@ A genesis is refused if it names fewer than `min_members` members, if one of the
 
 ## 7. What it does not settle
 
-1. **Forks and exit** (the next part of Phase 5): what a branch takes with it, and how those who leave are recognised.
+1. **Forks and exit** (the next part of Phase 5): what a branch takes with it, and how those who leave are recognised. ([ADR 0017](0017-leaving-and-branching.md), proposed.)
 2. **The Presidium and its portfolios.** It would propose and coordinate, and get no vote of its own from this ADR.
 3. **What the constitution and the criteria say.** The ledger holds their hashes. The texts are for the federation to write.
 4. **Switching terms on, or changing the number of seats**, in a running network. It needs a version of its own.
