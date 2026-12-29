@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29).
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is proposed.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -376,7 +376,7 @@ There is no version 2 yet: this release knows version 1 only. The tests build a 
 
 - **A version with another environment makes every validator restart at the same moment**, since one process can't be in two environments. The chain pauses until more than two thirds of the power is back. A version that keeps the environment starts without a pause.
 - **A new node that starts from the genesis needs the first version's environment**, and changes it where the version did. A node that starts from a snapshot needs only the current one.
-- **A release is known by its number, not by its source hash.** The ledger names the hash that was voted on, but a node can't tell whether another release that also calls itself version 2 does the same. If it doesn't, the app hashes part, and that node stops. Compare `dgi version` with `dgi governance` before installing.
+- **A release is known by its number, not by its source hash** (changed by §13). The ledger names the hash that was voted on, but a node can't tell whether another release that also calls itself version 2 does the same. If it doesn't, the app hashes part, and that node stops. Compare `dgi version` with `dgi governance` before installing.
 - **A version that adds a parameter or an operation still has to say what holds in the blocks before it.** `versions.py` says how a version is added. The first real one will show what else is needed.
 - **Networks without members stay at version 1.**
 
@@ -397,3 +397,48 @@ The full suite passes (2,344 tests; one skipped), and so do the test files that 
 ### 12.5 A fault found on the way
 
 CometBFT executes a block first and commits it a moment later. A question to a validator between the two got the new block's state, labelled with the height before. This was so before this step; CI showed it in a test of the seats. Such a question now waits for the commit, at most 5 seconds, and is then told to ask again. `dgi beacon-relay` does so. The test is `test_a_query_never_shows_a_block_before_it_is_committed`.
+
+## 13. Amendment: the source hash is checked
+
+- **Status:** **Proposed** (2026-12-29), with its build. It changes §12.2 items 8 and 5, and the third point of §12.3.
+
+### 13.1 The gap
+
+The owner found it: a vote names the hash of a release's source, but only the version's number was checked, by the declaration of readiness and by the nodes. Another build that also called itself version 2 could be declared ready and run. If its results differ, what happens depends on how much power runs it:
+
+| Power on the other build | What happens |
+|---|---|
+| Less than one third | Those validators drop out, and the chain goes on |
+| One third or more, up to two thirds | No block gets enough votes, and the chain stops |
+| More than two thirds | The chain goes on under code that nobody voted for |
+
+§12.3 only told operators to compare the hashes themselves.
+
+### 13.2 What was built
+
+1. **The declaration names the hash.** `declareReady` has a new field `source_hash`, signed by the operator. The ledger refuses a declaration whose number or hash isn't that of the accepted version, so the two thirds count only declarations for that release.
+2. **`build_ready` compares the hash of its own release** with the one voted on, and its versions of Python, sympy and mpmath with the version's environment. If any differs, it refuses. It doesn't compare the hash seed, which is a setting of the validator's own process; that process checks it (§12.2 item 7).
+3. **A node runs a version only if it is the release voted on, or names it.** `versions.KNOWN` now gives, for each version, the hashes of the voted releases that this one stands in for. A correction of version 2, or the release of version 3, lists the hash that was voted on for version 2. It then runs and replays that version's blocks. Any other build stops before the version's first block, as one that doesn't know the number does. This also holds for followers, gateways, reports, recovery and snapshots.
+4. **A node says at once that it won't be able to go on**: when the change is accepted, and each time it is started after that. Before, it said so only when it stopped.
+5. **A process takes its own hash once, when it starts.** Files changed under it don't change what it says it runs.
+
+`dgi version` shows the hashes that a release stands in for, under `knows`.
+
+### 13.3 What to know
+
+- **This catches mistakes, not lies.** Anyone can change their own build so that it gives any hash. A false declaration is then signed and on the ledger, but nothing shows by itself that it is false.
+- **A later release that stands in for a voted one can't be declared ready.** Only the release voted on can. A correction made during the wait therefore doesn't count, though it can run once the version has started. If the correction matters, stop the change and propose the corrected release.
+- **That a later release gives the same results is its authors' word**, and only its tests support it. If it is wrong, the app hashes differ, and that node stops.
+- **Every edit changes the hash**, a comment included: it covers every `.py` and `.json` file of the package.
+- **The format of `declareReady` changed.** No version 2 exists, so no declaration was ever needed.
+
+### 13.4 Tests
+
+| What | Test |
+|---|---|
+| The owner's scenario: another build with the same number and other results | `test_a_version_starts_everywhere_at_once…` on CometBFT nodes: it warns once the change is accepted, stops one block before the change, and stops again when restarted. The validator then goes on with a later release that names the voted one |
+| It can't be declared ready, and the ledger doesn't count its hash | `test_another_build_with_the_same_number_is_not_ready`, `test_a_release_in_another_environment_is_not_ready` |
+| It stops as a node, in a replay and on a snapshot; a later release goes on, to the same app hashes | `test_another_build_with_the_same_number_stops_and_a_later_release_goes_on` |
+| The early warning, once, and only when it is true | `test_a_node_that_will_not_run_it_says_so_as_soon_as_it_is_accepted`, `test_a_node_that_has_stopped_says_only_that` |
+
+20 faults were put in, one at a time, and each made a test fail; five did so only after the tests were improved. The full suite passes (2,349 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.

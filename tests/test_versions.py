@@ -34,18 +34,20 @@ from dgi.orderer import (
 )
 from dgi.rule_changes import PROPOSE, READY, VERSION, build_ready, change_id
 from dgi.snapshot import encode_metadata
+from dgi.validators import _signed
 from dgi.versions import FIRST, UnknownVersion
 
-SOURCE, ENV = hash_value("the source of a release"), environment.pinned()
+SOURCE, OTHER, ENV = hash_value("the source of a release"), hash_value("the source of another"), environment.pinned()
 TWO = {"number": 2, "source_hash": SOURCE, "environment": ENV}
 WAIT = TIMES["rule_wait"]
 
 
 @pytest.fixture
 def knows(monkeypatch):
-    """Make this process a release that knows these versions."""
-    def set_to(*numbers: int) -> None:
-        monkeypatch.setattr(versions, "KNOWN", numbers)
+    """Make this process a release that knows these versions: the one that ``TWO`` names, unless ``running`` says another."""
+    def set_to(*numbers: int, running: str = SOURCE, stands_for: tuple[str, ...] = ()) -> None:
+        monkeypatch.setattr(versions, "RUNNING", running)
+        monkeypatch.setattr(versions, "KNOWN", {n: stands_for if n > 1 else () for n in numbers})
     set_to(1, 2)
     return set_to
 
@@ -62,13 +64,14 @@ class Versions(Voting):
         self.accept(cid)
         return cid
 
-    def says_ready(self, cid: str, op: str, ready: bool = True, number: int | None = None, version: int = 2) -> tuple[str, dict]:
+    def says_ready(self, cid: str, op: str, ready: bool = True, number: int | None = None,
+                   version: dict = TWO) -> tuple[str, dict]:
         number = self.open[cid]["ready"].get(op, {"number": 0})["number"] + 1 if number is None else number
         return READY, build_ready(NET, operator_id=op, operator_key=self.okey(op), change_id=cid, number=number, version=version,
                                   ready=ready)
 
-    def ready(self, cid: str, *ops: str, ready: bool = True) -> None:
-        self.ok(*[self.says_ready(cid, op, ready) for op in ops])
+    def ready(self, cid: str, *ops: str, ready: bool = True, version: dict = TWO) -> None:
+        self.ok(*[self.says_ready(cid, op, ready, version=version) for op in ops])
 
 
 # -- how it is proposed --------------------------------------------------------------------------------------------------------
@@ -175,27 +178,142 @@ def test_who_says_that_it_is_ready_and_when(knows):
     c.refused(*c.says_ready(cid, "op-0"), "once it is accepted")
     c.accept(cid)
     setting = c.moves("m-3", workflow_retention=5000)
-    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-0"), change_id=setting, number=1, version=2),
+    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-0"), change_id=setting, number=1, version=TWO),
               "for a new version")
     c.to_vote(setting)
     c.votes(setting, *ALL_V, *ALL_M)
     c.count(setting)
     assert c.open[setting]["accepted"]
-    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-0"), change_id=setting, number=1, version=2),
+    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-0"), change_id=setting, number=1, version=TWO),
               "for a new version")
     c.refused(*c.says_ready(cid, "m-0"), "a validator that has power")
-    c.refused(*c.says_ready(cid, "op-0", version=1), "is about version 2")
-    c.refused(*c.says_ready(cid, "op-0", version=True), "is about version 2")
+    for number in (1, True):
+        c.refused(*c.says_ready(cid, "op-0", version={**TWO, "number": number}), "is about version 2")
     for bad in (1, None, "yes"):
         c.refused(*c.says_ready(cid, "op-0", ready=bad), "true or false")
     c.refused(*c.says_ready(cid, "op-0", number=2), "number is 1")
     c.ready(cid, "op-0")
     c.refused(*c.says_ready(cid, "op-0", number=1), "number is 2")
-    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-1"), change_id=cid, number=2, version=2), "")
+    c.refused(READY, build_ready(NET, operator_id="op-0", operator_key=c.okey("op-1"), change_id=cid, number=2, version=TWO), "")
     knows(1)
     with pytest.raises(ValueError, match="isn't ready for it"):
         c.says_ready(cid, "op-1")
     c.ok(c.says_ready(cid, "op-0", ready=False))  # which an old release may say
+
+
+# -- the source hash (§13) ------------------------------------------------------------------------------------------------------------
+
+def test_another_build_with_the_same_number_is_not_ready(knows):
+    c = Versions()
+    cid = c.accepted()
+    knows(1, 2, running=OTHER)
+    with pytest.raises(ValueError, match=f"source hash {SOURCE}. This one has {OTHER} .*isn't ready"):
+        c.says_ready(cid, "op-0")
+    # It says what it runs: the ledger doesn't count that either, nor something that is no hash.
+    for named in (OTHER, None, SOURCE.upper()):
+        body = {"network_id": NET, "operator_id": "op-0", "change_id": cid, "number": 1, "version": 2, "source_hash": named,
+                "ready": True}
+        c.refused(READY, _signed(NET, READY, body, c.okey("op-0")), f"about version 2 with source hash {SOURCE}")
+    # Nor is a later release ready that stands in for it: this was not what the vote was about.
+    knows(1, 2, running=OTHER, stands_for=(SOURCE,))
+    with pytest.raises(ValueError, match="isn't ready"):
+        c.says_ready(cid, "op-0")
+    assert c.m.ready_tally(c.open[cid], c.height)["ready"] == 0
+
+
+def test_a_release_in_another_environment_is_not_ready(knows):
+    c = Versions()
+    env = {**ENV, "sympy": "9.9"}
+    cid = c.accepted(environment=env)
+    with pytest.raises(ValueError, match="another environment: sympy: .*not '9.9'"):
+        c.says_ready(cid, "op-0", version={**TWO, "environment": env})
+
+
+def test_another_build_with_the_same_number_stops_and_a_later_release_goes_on(changed, knows, tmp_path):
+    c, at = changed
+    full = application(c)
+    feed(full, c.blocks, at + 1)
+    (meta, chunks), app_hash = full.take_snapshot(), full.info()[1]
+    want = feed(full, c.blocks)
+
+    def restore() -> Application:
+        app = application(c)
+        assert app.offer_snapshot(encode_metadata(meta), at + 1, app_hash, len(chunks)) is None
+        assert {app.apply_snapshot_chunk(i, chunk)[0] for i, chunk in enumerate(chunks)} == {"accept"}
+        return app
+
+    knows(1, 2, running=OTHER)
+    node = application(c, tmp_path / "n.sqlite")
+    feed(node, c.blocks, at - 1)
+    says = f"block {at} .*calls itself version 2 too, but its source hash is {OTHER}.*with source hash {SOURCE}"
+    with pytest.raises(UnknownVersion, match=says):
+        node.check_tx("")
+    with pytest.raises(UnknownVersion, match=says):
+        go_on(c.machine(), c.blocks)
+    with pytest.raises(UnknownVersion, match="calls itself version 2 too"):
+        restore()
+    knows(1, 2, running=OTHER, stands_for=(hash_value("a third"),))
+    assert application(c, tmp_path / "n.sqlite").needs is not None
+    # A correction of the release, or the next version, names the one that was voted on.
+    knows(1, 2, 3, running=OTHER, stands_for=(hash_value("a third"), SOURCE))
+    later = application(c, tmp_path / "n.sqlite")
+    assert feed(later, c.blocks) == want == feed(restore(), c.blocks)
+
+
+def test_a_node_that_will_not_run_it_says_so_as_soon_as_it_is_accepted(knows, monkeypatch, caplog, tmp_path):
+    c = Versions()
+    cid = c.accepted()
+    accepted, at = c.height, c.open[cid]["effective_at"]
+    c.pass_until(accepted + 3)
+
+    def warned(app: Application, until: int) -> list[str]:
+        caplog.clear()
+        feed(app, c.blocks, until)
+        return [r.getMessage() for r in caplog.records if r.name == "dgi.versions"]
+
+    knows(1, 2, running=OTHER)
+    node = application(c, tmp_path / "n.sqlite")
+    assert warned(node, accepted - 1) == []
+    said = warned(node, accepted)
+    assert len(said) == 1 and cid in said[0] and f"block {at} is the first" in said[0] and SOURCE in said[0]
+    assert warned(node, accepted + 1) == [] and node.needs is None  # once, and it goes on
+    caplog.clear()
+    again = application(c, tmp_path / "n.sqlite")  # and once more when it is started again
+    assert [cid in r.getMessage() for r in caplog.records] == [True]
+    assert warned(again, accepted + 3) == []
+    knows(1, 2)
+    assert warned(application(c), accepted + 3) == []
+    elsewhere = application(c)
+    elsewhere.environment = {**ENV, "sympy": "9.9"}  # the genesis's; this process isn't in the version's either
+    monkeypatch.setattr(environment, "current", lambda: elsewhere.environment)
+    assert ["another environment" in x for x in warned(elsewhere, accepted + 3)] == [True]
+    monkeypatch.undo()
+
+    # While it waits for validators after its time, the next block is the first that may be under it.
+    knows(1, 2, running=OTHER)
+    c.pass_until(at + 2)
+    feed(again, c.blocks)
+    caplog.clear()
+    application(c, tmp_path / "n.sqlite")
+    assert [f"block {at + 3} is the first" in r.getMessage() for r in caplog.records] == [True]
+    # A change that has ended isn't warned of, though the blocks in which it was open are read again; nor is a setting.
+    c.votes(cid, *ALL_M[:4], vote="stop")
+    setting = c.moves("m-3", workflow_retention=5000)
+    c.to_vote(setting)
+    c.votes(setting, *ALL_V, *ALL_M)
+    c.count(setting)
+    assert c.open[setting]["accepted"]
+    assert warned(again, c.height) == []
+    application(c, tmp_path / "n.sqlite")
+    assert not caplog.records
+
+
+def test_a_node_that_has_stopped_says_only_that(changed, knows, caplog, tmp_path):
+    c, at = changed
+    knows(1, 2, running=OTHER)
+    feed(application(c, tmp_path / "n.sqlite"), c.blocks, at - 1)
+    caplog.clear()
+    assert application(c, tmp_path / "n.sqlite").needs is not None and not caplog.records
 
 
 def test_it_can_be_stopped_as_long_as_it_waits_for_validators(knows):
@@ -362,7 +480,8 @@ def test_a_version_can_need_another_environment(knows, monkeypatch, tmp_path):
     c = Versions()
     other = {**ENV, "python": "9.9"}
     cid = c.accepted(environment=other)
-    c.ready(cid, *ALL_V)
+    monkeypatch.setattr(environment, "current", lambda: other)
+    c.ready(cid, *ALL_V, version={**TWO, "environment": other})
     at = c.open[cid]["effective_at"]
     c.pass_until(at + 2)
     monkeypatch.setattr(environment, "current", lambda: ENV)
@@ -431,7 +550,7 @@ def test_the_hash_of_the_source_is_of_every_file(tmp_path, monkeypatch, capsys):
     assert same == versions.source_hash()
     assert main(["version"]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "release": "0.1.0.dev0", "knows": [1], "source_hash": same, "environment": ENV}
+        "release": "0.1.0.dev0", "knows": {"1": []}, "source_hash": same, "environment": ENV}
     monkeypatch.setattr(versions, "__file__", str(tmp_path / "dgi" / "versions.py"))
     for name in ("rules/roles.py", "schemas/operations/declareReady.schema.json"):
         path = tmp_path / "dgi" / name
@@ -464,7 +583,7 @@ def test_the_report_says_who_is_ready(knows):
         "operator_id": "op-3", "height": c.height, "ready": False}
     assert row["ready_count"] == {"ready": 30, "of": 60, "enough": False, "not_ready": ["op-3", "op-4", "op-5"]}
     flag = (f"change {cid}: version 2 of the rules starts from height {at} on, once more than two thirds of the validators' "
-            f"power is ready (30 of 60 now), and not after height {by}. A node that doesn't know it stops there")
+            f"power is ready (30 of 60 now), and not after height {by}. A node that can't run it stops there")
     assert r["flags"] == [flag]
     c.pass_until(at)
     r = c.report()

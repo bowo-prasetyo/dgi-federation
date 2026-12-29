@@ -96,14 +96,23 @@ def build_change_vote(network_id: str, *, operator_id: str, operator_key: KeyPai
                                       "evidence_hash": evidence_hash}, operator_key)
 
 
-def build_ready(network_id: str, *, operator_id: str, operator_key: KeyPair, change_id: str, number: int, version: int,
+def build_ready(network_id: str, *, operator_id: str, operator_key: KeyPair, change_id: str, number: int,
+                version: dict[str, Any],
                 ready: bool = True) -> dict[str, Any]:
-    """``declareReady``: all validators of this operator run a release that knows ``version``, or no longer do. To be built
-    with that release: another one refuses to say it. ``number``: the next of the operator's declarations on the change."""
-    if ready and version not in versions.KNOWN:
-        raise ValueError(f"this release knows versions {versions.KNOWN}, not {version}: it isn't ready for it")
+    """``declareReady``: all validators of this operator run the release of ``version`` (as the proposal names it), in its
+    environment, or no longer do. To be built with that release, in that environment: any other refuses to say that it is
+    ready, a later release that stands in for it included. ``number``: the next of the operator's declarations on it."""
+    if ready:
+        if version["number"] not in versions.KNOWN or version["source_hash"] != versions.RUNNING:
+            raise ValueError(f"version {version['number']} is the release with source hash {version['source_hash']}. This one "
+                             f"has {versions.RUNNING} and knows {', '.join(map(str, versions.KNOWN))}: it isn't ready for it")
+        # Not the hash seed: that is a setting of the validator's process, which checks it, and this may be another one.
+        here = {"pythonhashseed": environment.current()["pythonhashseed"]}
+        if differ := environment.differences({**version["environment"], **here}):
+            raise ValueError(f"version {version['number']} needs another environment: {'; '.join(differ)}")
     return _signed(network_id, READY, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
-                                       "number": number, "version": version, "ready": ready}, operator_key)
+                                       "number": number, "version": version["number"],
+                                       "source_hash": version["source_hash"], "ready": ready}, operator_key)
 
 
 def change_id(body: dict[str, Any]) -> str:
@@ -240,6 +249,13 @@ class ChangeRules:
             stop = sum(p for op, p in voters.items() if change["stops"].get(op, {}).get("vote") == STOP)
             out[group] = {STOP: stop, "of": sum(voters.values()), "enough": 2 * stop > sum(voters.values())}
         return out
+
+    def version_accepted(self) -> tuple[str, dict[str, Any], int] | None:
+        """An accepted new version that hasn't started: the change, the version, and the first block that may be under it."""
+        for cid, change in self.state.rule_changes.items():
+            if change["accepted"] and _of_version(change):
+                return cid, change["changes"][0]["to"], change["effective_at"]
+        return None
 
     def ready_tally(self, change: dict[str, Any], height: int) -> dict[str, Any]:
         """The power that is ready for a new version: more than two thirds of all is needed (item 19)."""
@@ -425,15 +441,16 @@ class ChangeRules:
         return commit
 
     def _validate_ready(self, payload: Any):
-        body = self._member_body(payload, {"change_id", "number", "version", "ready"}, "declaration")  # type: ignore[attr-defined]
+        body = self._member_body(payload, {"change_id", "number", "version", "source_hash", "ready"}, "declaration")  # type: ignore[attr-defined]
         op, h = self._operator_signed(body, payload, READY), self._exec_height()  # type: ignore[attr-defined]
         cid, change = body["change_id"], self._change(body["change_id"])
         if not _of_version(change) or not change["accepted"]:
             raise _error("validators say that they are ready for a new version once it is accepted")
         if op not in self.electorate(h, change["proposed_at"])[VALIDATORS]:
             raise _error("only an operator with a validator that has power says that it is ready")
-        if not _same(body["version"], number := change["changes"][0]["to"]["number"]):
-            raise _error(f"{cid} is about version {number}")
+        to = change["changes"][0]["to"]
+        if not _same([body["version"], body["source_hash"]], [to["number"], to["source_hash"]]):
+            raise _error(f"{cid} is about version {to['number']} with source hash {to['source_hash']}")
         if not isinstance(body["ready"], bool):
             raise _error("ready is true or false")
         self._next(body["number"], change["ready"].get(op, {"number": 0})["number"], "this operator's declarations on it")  # type: ignore[attr-defined]

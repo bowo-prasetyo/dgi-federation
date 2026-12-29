@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dgi-federation.invalid/schemas/operations/declareReady.schema.json",
   "title": "declareReady",
-  "description": "An operator says that all its validators run a release that knows an accepted new version, or no longer do (ADR 0016 \u00a73.3 item 19).",
+  "description": "An operator says that all its validators run the release of an accepted new version, or no longer do (ADR 0016 \u00a73.3 item 19, \u00a713).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,6 +19,7 @@
         "number",
         "operator_id",
         "ready",
+        "source_hash",
         "version"
       ],
       "properties": {
@@ -36,6 +37,9 @@
         },
         "ready": {
           "type": "boolean"
+        },
+        "source_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
         },
         "version": {
           "type": "integer"

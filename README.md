@@ -61,7 +61,7 @@ The third part is under [ADR 0012](docs/decisions/0012-incident-containment-and-
 
 The first part is under [ADR 0015](docs/decisions/0015-validator-admission-and-terms.md). Anyone may apply to become a validator, under criteria whose hash is in the genesis. Others may challenge the application, the validators vote in the open, and a trial comes before full power. A network can also give its validators terms: a random draw among the accepted applicants then fills each seat. `dgi admissions` shows all of it.
 
-The second part is under [ADR 0016](docs/decisions/0016-changing-the-rules.md): how the network changes its own rules. A change needs two groups, the validators and separately admitted members. It is open to view first, then voted on, and takes effect after a wait. `dgi governance` shows the members, the rules in force and every vote. A new version of the software also waits until enough validators are ready, and a node that doesn't know it stops before its first block. `dgi version` prints what a proposal of the installed release names.
+The second part is under [ADR 0016](docs/decisions/0016-changing-the-rules.md): how the network changes its own rules. A change needs two groups, the validators and separately admitted members. It is open to view first, then voted on, and takes effect after a wait. `dgi governance` shows the members, the rules in force and every vote. A new version of the software also waits until enough validators are ready, and only for the release whose source hash was voted on. A node with any other build stops before its first block, unless that build names the voted one. `dgi version` prints what a proposal of the installed release names.
 
 ### What Phase 1 built, and still runs
 
