@@ -33,6 +33,12 @@ def pinned() -> dict[str, str]:
     return {**current(), "pythonhashseed": HASH_SEED}
 
 
+def differences(named: dict[str, str]) -> list[str]:
+    """What of this process's environment isn't as ``named``."""
+    here = current()
+    return [f"{k}: {here[k]!r}, not {named[k]!r}" for k in KEYS if here[k] != named[k]]
+
+
 def check(named: Any) -> None:
     """Refuse to run unless this process's environment is exactly ``named``."""
     if not isinstance(named, dict) or set(named) != set(KEYS):
@@ -41,8 +47,6 @@ def check(named: Any) -> None:
     if named["pythonhashseed"] != HASH_SEED:
         raise EnvironmentMismatch(f"the genesis names PYTHONHASHSEED={named['pythonhashseed']!r}; it must be "
                                   f"{HASH_SEED!r}")
-    here = current()
-    differ = [f"{k}: {here[k]!r}, not {named[k]!r}" for k in KEYS if here[k] != named[k]]
-    if differ:
+    if differ := differences(named):
         raise EnvironmentMismatch("this process's environment is not the one the genesis names (ADR 0007 §11.5 "
                                   "item 3): " + "; ".join(differ))

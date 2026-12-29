@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import versions
 from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, lowest_relayable
 from .canonical import canonical_bytes, hash_value, parse_json
 from .consensus import (
@@ -492,6 +493,10 @@ class Application:
         # State sync (Amendment 18): the snapshots this node offers, and the one being restored.
         self.snapshots = snapshots
         self._restoring: _Restoring | None = None
+        # The genesis's environment, if this process has to keep to one (ADR 0007 §11.5 item 3); and why it can't run
+        # the next block, if it can't (ADR 0016 §3.3 item 20): then it does nothing more.
+        self.environment: dict[str, str] | None = None
+        self.needs: str | None = None
 
     # -- Info, Query, InitChain, CheckTx -------------------------------------------
     def info(self) -> tuple[int, str]:
@@ -508,6 +513,18 @@ class Application:
         with self.lock:
             self._running()
             return fn(self.machine)
+
+    @property
+    def next_version(self) -> int:
+        """The version of the rules that the next block is under (ADR 0016 §3.3)."""
+        with self.lock:
+            return self.machine.version_next(self.machine.state.height + 1)["number"]
+
+    def look_ahead(self, replaying: bool = False) -> None:
+        """Find out whether this process can run the next block. ``replaying``: a block that was judged before, in the
+        environment of its time, is only compared with what was recorded."""
+        height = self._committed[0] + 1
+        self.needs = versions.unfit(self.machine.version_next(height), height, None if replaying else self.environment)
 
     def init_chain(self, chain_id: str) -> str:
         if chain_id != self.network_id:
@@ -819,6 +836,7 @@ class Application:
                 self._append_view(self.machine.entries[first_entry:])
 
             self._stop_on_error(run)
+            self.look_ahead()
             self._warn_backlog()
             if self.snapshots is not None and self.snapshots.due(block.height):
                 self.take_snapshot()
@@ -862,7 +880,7 @@ class Application:
         and only one whose metadata seals to ``app_hash``, the app hash the light client verified.
         ``chunks``, the chunk count the snapshot was offered with, must be the metadata's."""
         with self.lock:
-            self._running()
+            self._not_stopped()
             self._restoring = None
             if self._committed[0] != 0 or self.store.last_height() or self.store.base() is not None:
                 return "the node already holds state"
@@ -886,7 +904,7 @@ class Application:
         fetch again, senders to reject)`` when a subtree is wrong; or ``("reject", [], [])`` when
         the whole snapshot must be dropped. The last chunk restores the state (item 6)."""
         with self.lock:
-            self._running()
+            self._not_stopped()
             r = self._restoring
             if r is None:
                 return "reject", [], []
@@ -910,6 +928,7 @@ class Application:
             except SnapshotError:
                 return "reject", [], []
             self.store.set_base(r.raw, r.chunks, r.trusted)
+            self.look_ahead()
             return "accept", [], []
 
     def _install(self, meta: dict[str, Any], leaves: list[tuple[str, Any, Any]]) -> None:
@@ -928,6 +947,9 @@ class Application:
         want = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
         if app_hash != want or StateHasher.full(machine, meta["block_hash"]) != want:
             raise SnapshotError("the restored state does not have the snapshot's app hash")
+        # The state is the chain's, so another snapshot wouldn't help: this node needs another release.
+        if reason := versions.unfit(machine.version_now(), state.height):
+            raise versions.UnknownVersion(reason)
         try:
             machine.check_indexes()
         except Exception as e:  # noqa: BLE001 (any failed check refuses the snapshot)
@@ -979,6 +1001,8 @@ class Application:
                 raise RecoveryError(f"block {block.height} replays to a different app hash than was recorded")
             self._committed = (block.height, app_hash, block.hash)
             self._pending = None
+            self.look_ahead(replaying=True)
+        self.look_ahead()
 
     def sync_view(self) -> None:
         """The Phase 1 log is derived from the blocks (§3.5). A log that is behind them (the process
@@ -1024,6 +1048,11 @@ class Application:
             self.fault(point)
 
     def _running(self) -> None:
+        self._not_stopped()
+        if self.needs is not None:
+            raise versions.UnknownVersion(self.needs)
+
+    def _not_stopped(self) -> None:
         if self.stopped:
             raise NodeStopped("the node stopped after an unexpected error; restart it from disk")
 
@@ -1143,6 +1172,8 @@ def submit_to(app: Application, pool: Mempool, tx: str) -> Result:
 
 def recheck(app: Application, pool: Mempool, block: Block) -> None:
     """After a block: drop what it included and what no longer passes CheckTx."""
+    if app.needs is not None:
+        return  # this node judges nothing more
     included = set(block.txs)
     pool.replace([(tx, len(tx.encode("utf-8")), app.role_key(tx)) for tx in pool.txs()
                   if tx not in included and app.check_tx(tx).applied])

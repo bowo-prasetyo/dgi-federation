@@ -51,6 +51,7 @@ from dgi.rule_changes import (
     SETTING,
     SETTINGS,
     VALIDATOR_CRITERIA,
+    VERSION,
     VOTE,
     ChangeRules,
     build_change_vote,
@@ -1137,7 +1138,7 @@ def test_the_report_shows_the_rules_and_every_change():
     c = Voting()
     c.ok()
     r = c.report()
-    assert r["changes"] == [] and r["flags"] == [] and set(r["rules"]) == {f.name for f in fields(ConsensusParams)} | set(OTHERS)
+    assert r["changes"] == [] and r["flags"] == [] and set(r["rules"]) == {f.name for f in fields(ConsensusParams)} | {*OTHERS, VERSION}
     assert r["rules"]["workflow_retention"] == {"value": 10000, "since": 0, "before": []}
     cid = c.moves(node_suspension_max=90000)
     c.ok(c.review(cid, "m-1"), c.review(cid, "op-0"))

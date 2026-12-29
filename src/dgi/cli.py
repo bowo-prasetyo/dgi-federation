@@ -452,6 +452,15 @@ def _cmd_admissions(args: argparse.Namespace) -> int:
     return _report(args, lambda genesis, blocks, policy, logs: admissions(genesis, blocks))
 
 
+def _cmd_version(args: argparse.Namespace) -> int:
+    """What a proposal of a new version names, for this release (ADR 0016 §3.3 item 18)."""
+    from . import __version__, environment, versions
+
+    print(json.dumps({"release": __version__, "knows": list(versions.KNOWN), "source_hash": versions.source_hash(),
+                      "environment": environment.pinned()}, indent=2, sort_keys=True))
+    return 0
+
+
 def _cmd_governance(args: argparse.Namespace) -> int:
     """Who takes part in governance, the rules in force and the changes proposed, and how everybody voted (ADR 0016 §3.5)."""
     from .governance_report import governance
@@ -684,7 +693,10 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     submitted: set[int] = set()
     while True:
         try:
-            value = get("abci_query", path='"/beacon"')["response"].get("value")
+            answer = get("abci_query", path='"/beacon"')["response"]
+            if answer.get("code"):  # no answer, not that there is no chain
+                raise RuntimeError(answer.get("log"))
+            value = answer.get("value")
         except (OSError, ValueError, RuntimeError) as e:
             if not args.every:
                 raise
@@ -932,6 +944,10 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--log", action="append", metavar="GATEWAY=FILE",
                            help="with --genesis: a gateway's log; repeat it")
         p.set_defaults(func=func)
+
+    p = sub.add_parser("version", help="the versions of the rules that this release knows, the hash of its source, and its "
+                                       "environment: what a proposal of a new version names (ADR 0016)")
+    p.set_defaults(func=_cmd_version)
 
     p = sub.add_parser("gateway", help="an authorization gateway of the ledger, as a process of its own (ADR 0011)")
     p = p.add_subparsers(dest="gateway_command", required=True).add_parser(

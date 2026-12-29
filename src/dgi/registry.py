@@ -210,6 +210,7 @@ ONE_TIME_KEYS: dict[str, str] = {
     "proposeMemberRemoval": "the open proposal and valid_until, and the membership it names",
     "proposeRuleChange": "the number of the operator's proposals, of which it must be the next",
     "reviewRuleChange": "the (operator, change) pair, once while the change is open",
+    "declareReady": "the number of the operator's declarations on the change, of which it must be the next",
     "voteOnRuleChange": "the number of the operator's votes on the change, of which it must be the next",
     "proposeValidatorPower": "the validator's last change, and valid_until",
     "proposeValidatorRemoval": "the validator's last change, and valid_until",

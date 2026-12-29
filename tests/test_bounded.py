@@ -297,7 +297,7 @@ def test_selective_reveal_the_bound_holds_whatever_the_requester_decides():
 # -- the environment (§11.5 item 3) ---------------------------------------------------------
 
 def test_a_process_with_another_hash_seed_refuses_the_environment():
-    """The check a validator runs at start (``dgi.cometbft.app.check_environment``, tested with the
+    """The check a validator runs at start (``dgi.versions.unfit``, tested with the
     genesis in ``test_restart_genesis.py``), in processes started under other hash seeds."""
     named = json.dumps(environment.pinned())
     code = "import json, sys; from dgi import environment; environment.check(json.loads(sys.argv[1]))"

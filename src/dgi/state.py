@@ -258,10 +258,11 @@ class RegistryState:
     member_applicants: dict[str, dict[str, Any]] = field(default_factory=dict)
     member_removals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The rules in force (ADR 0016 §3.2 item 15), where they can change: each parameter, and the checker operators, the two
-    # criteria and the constitution -> [[the first height, the value from then on], ...], the oldest first. Open changes, by
+    # criteria, the constitution and the software's version (§3.3) -> [[the first height, the value from then on], ...], the oldest first. Open changes, by
     # id -> {"proposer", "kind", "changes": [{"name", "from", "to"}], "document_hash", "proposed_at", "opens": the last
     # height without a vote, "closes": the last with one, "effective_at", "accepted", "reviews": operator_id -> hash,
-    # "votes" and, while it waits, "stops": operator_id -> its last {"number", "vote"}}; operator_id -> {"number": of its
+    # "votes" and, while it waits, "stops": operator_id -> its last {"number", "vote"}, and of a new version
+    # "ready": operator_id -> its last {"number", "ready"}, and "ready_by"}; operator_id -> {"number": of its
     # last proposal, "open": its id until the count, or None}; and the waiting changes that somebody wants stopped.
     rules_in_force: dict[str, list[list[Any]]] = field(default_factory=dict)
     rule_changes: dict[str, dict[str, Any]] = field(default_factory=dict)

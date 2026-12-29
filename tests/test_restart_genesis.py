@@ -10,6 +10,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -20,7 +24,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from dgi import environment
-from dgi.cometbft.app import GenesisMismatch, load_genesis
+from dgi.cometbft import app as abci_app
+from dgi.cometbft.app import AbciApplication, GenesisMismatch, load_genesis
+from dgi.cometbft.proto.tendermint.abci import types_pb2 as abci
 from dgi.cometbft.recovery import (
     PACKAGE,
     load_package,
@@ -38,6 +44,7 @@ from dgi.consensus import (
     public_bytes,
 )
 from dgi.keys import KeyPair
+from dgi.versions import EXIT_UNKNOWN
 
 KEYS = [Ed25519PrivateKey.from_private_bytes(bytes([i + 1]) * 32) for i in range(4)]
 POINT = {"height": 41, "block_hash": "sha256:" + "ab" * 32, "app_hash": "sha256:" + "cd" * 32}
@@ -114,23 +121,69 @@ def test_a_package_is_installed_only_for_its_configuration(tmp_path):
         package(restart, [make_recovery_vote(k, restart, ext) for k in KEYS[:2]])
 
 
-def test_a_validator_with_another_hash_seed_refuses_to_start(tmp_path):
+def test_a_validator_in_another_environment_refuses_to_start(tmp_path):
     """ADR 0007 §11.7 item 7 (§24.1 item 9): the application refuses to start in an environment other
-    than the one its genesis names."""
-    genesis = tmp_path / "genesis.json"
-    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": environment.pinned()}}}))
-    code = "import sys; from pathlib import Path; from dgi.cometbft.app import check_environment; " \
-           "check_environment(Path(sys.argv[1]))"
-    run = lambda seed: subprocess.run([sys.executable, "-c", code, str(genesis)], capture_output=True, text=True, check=False,
-                                      env={**os.environ, "PYTHONHASHSEED": seed})
-    assert run("0").returncode == 0
-    refused = run("1")
-    assert refused.returncode != 0 and "GenesisMismatch" in refused.stderr and "pythonhashseed" in refused.stderr
-    other = {**environment.pinned(), "sympy": "0.0.1"}
-    genesis.write_text(json.dumps({"app_state": {"dgi": {"environment": other}}}))
-    assert "sympy" in run("0").stderr
-    genesis.write_text(json.dumps({"app_state": {"dgi": {}}}))
-    assert run("0").returncode != 0  # a genesis that names no environment
+    than the one its genesis names. One that will start from a snapshot is asked once it has it (ADR 0016 §3.3)."""
+    def start(named, seed: str = "0", sync: bool = False) -> str | None:
+        """Why the application doesn't start; None if it listens."""
+        home = Path(tempfile.mkdtemp(dir=tmp_path))
+        doc = _doc()
+        if named is not None:
+            doc["app_state"]["dgi"]["environment"] = named
+        (home / "genesis.json").write_text(json.dumps(doc))
+        with tempfile.TemporaryDirectory() as at:  # a short path, for a socket
+            (home / "config.toml").write_text(f'proxy_app = "unix://{at}/s"\n[consensus]\ntimeout_commit = '
+                                              f'"{ConsensusParams().block_interval_ms}ms"\n[statesync]\nenable = {str(sync).lower()}\n')
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "dgi.cometbft.app", "--home", str(home), "--genesis", str(home / "genesis.json"),
+                 "--socket", f"{at}/s", "--config", str(home / "config.toml")],
+                stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONHASHSEED": seed})
+            try:
+                while proc.poll() is None:
+                    if os.path.exists(f"{at}/s"):
+                        return None
+                    time.sleep(0.05)
+                assert proc.returncode == EXIT_UNKNOWN
+                return proc.stderr.read()
+            finally:
+                proc.kill()
+                proc.communicate()
+
+    named = environment.pinned()
+    other = {**named, "sympy": "0.0.1"}
+    assert start(named) is None
+    assert "not the one the genesis names" in (why := start(named, seed="1")) and "pythonhashseed" in why
+    assert "sympy: " in start(other)
+    assert start(other, sync=True) is None
+    assert "must name the environment" in start(None)
+
+
+def test_a_query_never_shows_a_block_before_it_is_committed(tmp_path, monkeypatch):
+    """CometBFT may ask between ``FinalizeBlock`` and ``Commit``, when the state is already that of the new block."""
+    app = AbciApplication(tmp_path / "app", _load(tmp_path, _doc()))
+    asked = threading.Event()
+
+    def ask() -> dict:
+        asked.set()
+        r = app.handle(abci.Request(query=abci.RequestQuery(path="/state"))).query
+        return {"code": r.code, "log": r.log, **(json.loads(r.value) if r.value else {})}
+
+    before = ask()
+    block = abci.RequestFinalizeBlock(height=1, hash=b"h" * 32, proposer_address=b"p" * 20)
+    block.time.seconds = 1_700_000_000
+    app.handle(abci.Request(finalize_block=block))
+    monkeypatch.setattr(abci_app, "COMMIT_WAIT_S", 0.05)
+    assert ask() == {"code": 1, "log": "a block is being committed: ask again"}  # no commit comes: it doesn't wait for ever
+    monkeypatch.setattr(abci_app, "COMMIT_WAIT_S", 30)
+    got, asked = [], threading.Event()
+    waiting = threading.Thread(target=lambda: got.append(ask()))
+    waiting.start()
+    assert asked.wait(10)
+    time.sleep(0.2)
+    assert not got
+    app.handle(abci.Request(commit=abci.RequestCommit()))
+    waiting.join(10)
+    assert before["height"] == 0 and got[0]["height"] == 1 and got == [ask()]
 
 
 # Real keys: the genesis takes an operator key only in its canonical text (ADR 0007 §39).
