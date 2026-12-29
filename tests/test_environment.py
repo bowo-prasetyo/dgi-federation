@@ -62,8 +62,9 @@ def test_the_package_requires_exactly_the_listed_versions():
 
 
 def test_this_process_has_the_listed_versions():
-    assert environment.not_as_made_for() == environment.checker_not_as_made_for() == []
-    assert set(LIBRARIES) - set(environment.installed()) <= {"protobuf"}  # which only a validator needs
+    assert environment.checker_not_as_made_for() == []
+    missing = [] if "protobuf" in environment.installed() else ["protobuf"]  # as in CI's Python jobs; only a validator needs it
+    assert environment.not_as_made_for() == [f"{k} isn't installed, and must be {LIBRARIES[k]!r}" for k in missing]
 
 
 def test_no_library_that_the_source_uses_is_left_out():
@@ -100,8 +101,9 @@ def test_a_process_with_another_version_of_any_library_is_refused(here):
         here(**{name: "0.0.1"})
         with pytest.raises(EnvironmentMismatch, match=f"{re.escape(name)}: '0.0.1', not '{re.escape(version)}'"):
             check(pinned())
-    here(protobuf=None)  # what isn't installed isn't used: a gateway has no protobuf
-    check(pinned())
+        here(**{name: None})  # or its installation record is gone, and nothing says which version it is
+        with pytest.raises(EnvironmentMismatch, match=f"{re.escape(name)} isn't installed, and must be '{re.escape(version)}'"):
+            check(pinned())
 
 
 def test_a_genesis_names_what_the_release_is_made_for_not_what_is_here(monkeypatch):
@@ -159,6 +161,10 @@ def test_only_the_libraries_voted_on_are_ready(here, monkeypatch):
     here(cryptography="42.0.0")
     with pytest.raises(ValueError, match="another environment: cryptography: '42.0.0', not"):
         ready()
+    for name in LIBRARIES:
+        here(**{name: None})
+        with pytest.raises(ValueError, match=f"another environment: {re.escape(name)} isn't installed"):
+            ready()
     here()
     old = {**LIBRARIES, "cryptography": "42.0.0"}
     monkeypatch.setattr(environment, "REPLACES", [old])
@@ -200,6 +206,12 @@ def test_a_checker_with_another_version_of_anything_signs_nothing(here, packages
     for name in LIBRARIES:  # sympy decides the formulas that are left to checkers
         here(**{name: "0.0.1"})
         with pytest.raises(EnvironmentMismatch, match=f"{re.escape(name)}: '0.0.1', not"):
+            attest()
+        here(**{name: None})
+        if name == "protobuf":  # it only carries CometBFT's messages
+            assert attest()["signature"]
+            continue
+        with pytest.raises(EnvironmentMismatch, match=f"{re.escape(name)} isn't installed"):
             attest()
 
 

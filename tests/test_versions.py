@@ -38,6 +38,17 @@ from dgi.validators import _signed
 from dgi.versions import FIRST, UnknownVersion
 
 SOURCE, OTHER, ENV = hash_value("the source of a release"), hash_value("the source of another"), environment.pinned()
+
+
+@pytest.fixture(autouse=True)
+def as_a_validator():
+    """These tests are validators, which need protobuf; CI's Python jobs don't have it (``tests/test_environment.py`` covers that)."""
+    has = {"protobuf": environment.LIBRARIES["protobuf"], **environment.installed()}
+    with pytest.MonkeyPatch.context() as m:  # its own: a test may undo its patches
+        m.setattr(environment, "installed", lambda: has)
+        yield
+
+
 TWO = {"number": 2, "source_hash": SOURCE, "environment": ENV}
 WAIT = TIMES["rule_wait"]
 
