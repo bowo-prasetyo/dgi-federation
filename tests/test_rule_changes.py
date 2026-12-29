@@ -1027,6 +1027,9 @@ def test_the_build_counts_as_the_comparison_did():
         def electorate(self, height, proposed_at):
             return self.groups
 
+        def is_away(self, operator_id):
+            return False
+
     def built(kind: str, group: str):
         def rule(yes: int, no: int, n: int) -> bool:
             stub = Stub(n, n)

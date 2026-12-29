@@ -178,6 +178,7 @@ class ValidatorRules:
     params: ConsensusParams
     network_id: str
     validator_updates: list[tuple[bytes, int]]
+    _power_before: dict[str, int]  # the block's changed validators -> what each had when it began
     _declaring: dict[str, str | None]  # operator -> the group it declares in the application being checked
     _block_power_changed: dict[str, int]  # operator -> net power change in the open block
 
@@ -529,12 +530,14 @@ class ValidatorRules:
             raise _error("the last validator cannot exit: the chain would stop")
 
         def commit() -> None:  # always accepted, whatever the rules (§34.3 item 5)
-            h = self._exec_height()  # type: ignore[attr-defined]
-            self._trial_cut_short(body["validator_key"], "left", h)
-            self.state.validators[body["validator_key"]]["status"] = "exited"
-            self._set_power(body["validator_key"], 0, h)
-            self._seat_vacated(body["validator_key"], h)  # type: ignore[attr-defined]
+            self._exit_validator(body["validator_key"], self._exec_height())  # type: ignore[attr-defined]
         return commit
+
+    def _exit_validator(self, key: str, height: int) -> None:
+        self._trial_cut_short(key, "left", height)
+        self.state.validators[key]["status"] = "exited"
+        self._set_power(key, 0, height)
+        self._seat_vacated(key, height)  # type: ignore[attr-defined]
 
     def _past_trial(self, key: str) -> None:
         if key == self.state.validator_on_trial:
@@ -623,7 +626,7 @@ class ValidatorRules:
         keep = max((i for i, (since, _) in enumerate(powers) if since <= height), default=0)
         rec["powers"] = powers[keep:] + [[height + UPDATE_DELAY, power]]
         rec["last_change"] = height
-        self.validator_updates.append((consensus_key_bytes(key), power))
+        self._power_before.setdefault(key, before)
 
     def _end_validators(self, height: int, misbehaviour: tuple[str, ...], signers: tuple[str, ...] | None) -> None:
         """Suspensions on evidence (§34.3 item 8), missed blocks, then the proposals that passed."""
@@ -662,6 +665,10 @@ class ValidatorRules:
             self._run_seats(height)  # type: ignore[attr-defined]
         else:
             self._start_trial(height)  # type: ignore[attr-defined]
+        # One update for each key, whatever the block did to it, and none for one that consensus doesn't have and
+        # won't: CometBFT fails on either, on every node, and so stops the chain (ADR 0007 §46).
+        self.validator_updates = [(consensus_key_bytes(k), now) for k, before in self._power_before.items()
+                                  if (now := latest_power(state.validators[k])) or before]
 
     def _counted(self, prop: dict[str, Any]) -> list[str]:
         """The approvals that count: nobody approves its own power or return (ADR 0015 §3.1 item 7)."""

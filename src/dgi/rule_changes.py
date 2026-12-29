@@ -232,7 +232,8 @@ class ChangeRules:
         """How the vote stands, in each group. All who may vote are counted, so silence and ``abstain`` are not yes."""
         out: dict[str, Any] = {}
         for group, voters in self.electorate(height, change["proposed_at"]).items():
-            said = {op: change["votes"].get(op, {}).get("vote") for op in voters}
+            # What an operator said counts no more once it has left the network, also while its validator still has power.
+            said = {op: None if self.is_away(op) else change["votes"].get(op, {}).get("vote") for op in voters}  # type: ignore[attr-defined]
             count = {v: sum(voters[op] for op in voters if said[op] == v) for v in (YES, NO, ABSTAIN)}
             all_ = sum(voters.values())
             enough = 2 * count[YES] > all_ if change["kind"] == SETTING else 3 * count[YES] > 2 * all_
@@ -245,7 +246,8 @@ class ChangeRules:
         """Who wants an accepted change stopped: more than half of either group is enough (item 12)."""
         out: dict[str, Any] = {}
         for group, voters in self.electorate(height, change["proposed_at"]).items():
-            stop = sum(p for op, p in voters.items() if change["stops"].get(op, {}).get("vote") == STOP)
+            stop = sum(p for op, p in voters.items() if change["stops"].get(op, {}).get("vote") == STOP
+                       and not self.is_away(op))  # type: ignore[attr-defined]
             out[group] = {STOP: stop, "of": sum(voters.values()), "enough": 2 * stop > sum(voters.values())}
         return out
 
@@ -259,7 +261,7 @@ class ChangeRules:
     def ready_tally(self, change: dict[str, Any], height: int) -> dict[str, Any]:
         """The power that is ready for a new version: more than two thirds of all is needed (item 19)."""
         voters = self.electorate(height, change["proposed_at"])[VALIDATORS]
-        said = {op for op in voters if change["ready"].get(op, {}).get("ready")}
+        said = {op for op in voters if change["ready"].get(op, {}).get("ready") and not self.is_away(op)}  # type: ignore[attr-defined]
         ready, all_ = sum(voters[op] for op in said), sum(voters.values())
         return {"ready": ready, "of": all_, "enough": 3 * ready > 2 * all_, "not_ready": sorted(set(voters) - said)}
 

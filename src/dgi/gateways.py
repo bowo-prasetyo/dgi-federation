@@ -251,6 +251,8 @@ class GatewayRules:
                 raise _error(f"operator {op} is bound to a different key")
             if okey in state.gateway_keys:
                 raise _error("an operator's key is a gateway's key (ADR 0011 §3.1 item 1)")
+            if self.is_away(op):  # type: ignore[attr-defined]
+                raise _error(f"operator {op} has left the network: it runs no gateway (ADR 0017 §3.1 item 1)")
         if new:
             taken = self._other_keys()  # type: ignore[attr-defined]  (every other kind, gateways' too)
             for g in new:

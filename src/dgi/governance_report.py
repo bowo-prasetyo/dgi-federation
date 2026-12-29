@@ -122,7 +122,7 @@ class _Governance:
                     row["status"], row["count"] = VOTING, machine.member_tally(state.member_applications[aid], counted, height)
                 continue
             row["ended_at"], row["count"] = height, decided.get(aid, row["count"])
-            row["status"] = ADMITTED if aid in decided else WITHDRAWN if aid in withdrawn else EXPIRED
+            row["status"] = ADMITTED if aid in decided else WITHDRAWN if aid in withdrawn or height < row["valid_until"] else EXPIRED
         for rid, row in self.removals.items():
             if row["ended_at"] is not None:
                 continue
