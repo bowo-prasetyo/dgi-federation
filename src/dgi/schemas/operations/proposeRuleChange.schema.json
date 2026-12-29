@@ -68,6 +68,70 @@
                         }
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "environment",
+                      "number",
+                      "source_hash"
+                    ],
+                    "properties": {
+                      "environment": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "mpmath",
+                              "python",
+                              "pythonhashseed",
+                              "sympy"
+                            ],
+                            "properties": {
+                              "mpmath": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              },
+                              "python": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              },
+                              "pythonhashseed": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              },
+                              "sympy": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "number": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "source_hash": {
+                        "anyOf": [
+                          {
+                            "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
                   }
                 ]
               },
@@ -102,6 +166,7 @@
                   "validator_proposal_window",
                   "validator_terms_in_a_row",
                   "validator_trial",
+                  "version",
                   "workflow_retention"
                 ]
               },
@@ -134,6 +199,56 @@
                         "public_key": {
                           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
                         }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "environment",
+                      "number",
+                      "source_hash"
+                    ],
+                    "properties": {
+                      "environment": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "mpmath",
+                          "python",
+                          "pythonhashseed",
+                          "sympy"
+                        ],
+                        "properties": {
+                          "mpmath": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
+                          "python": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
+                          "pythonhashseed": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
+                          "sympy": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          }
+                        }
+                      },
+                      "number": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "source_hash": {
+                        "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
                       }
                     }
                   }

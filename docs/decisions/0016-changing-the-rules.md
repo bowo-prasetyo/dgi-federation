@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3 is not built.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built (§12), and its record is proposed.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -344,3 +344,52 @@ The tests are in `tests/test_rule_changes.py`, and one on real CometBFT nodes in
 | 21. Each rule taken out alone | 77 faults were put in, one at a time, and each made a test fail. Four did so only after the tests were improved |
 
 **The whole suite passes:** 2,324 tests, with 1 skipped, and 114 in the files that run on real CometBFT nodes. Two mock experiments, on networks without members, give the same results as before. `ruff check` finds nothing new.
+
+## 12. Build record: step 3, new versions of the software
+
+- **Status:** **Proposed** (2026-12-29), with its build.
+
+### 12.1 What was built
+
+| §3.3 | Where |
+|---|---|
+| Item 17, the version | `version` is one more rule in force, and starts at 1. New `versions.py` lists the versions that a release knows |
+| Item 18, a new version is a rule | `proposeRuleChange` takes `version`: the next number, the hash of the release's source, and its environment. `dgi version` prints all three for the installed release |
+| Item 19, enough must be ready | new operation `declareReady`, in `rule_changes.py` |
+| Item 20, a node that doesn't know it stops | `Application` in `orderer.py` looks ahead after each block. Validators, gateways, nodes and every other follower run their blocks through it |
+| §3.5, the report | `dgi governance` shows who is ready, how much power that is, and how long there is time |
+
+There is no version 2 yet: this release knows version 1 only. The tests build a second release from a copy of the source.
+
+### 12.2 Choices made while building
+
+1. **A new version is alone in its proposal**, because it may start later than its wait ends, and other values shouldn't have to wait for it.
+2. **Validators declare readiness once the change is accepted**, with the operator's key for all validators of that operator. They can take it back. The power counts as it is at each block, those on trial included.
+3. **It starts in the first block, from the end of the wait on, before which enough were ready.** The time for this is one more wait: 30 days, as it stands when the change is proposed. After that the change ends, and the same version can be proposed again.
+4. **Either group can still stop it** as long as it waits for validators.
+5. **A node that stops keeps its ledger.** It says which release or environment it needs and exits with code 3. With the new release it goes on where it stopped.
+6. **The version is also in CometBFT's block headers**, from its first block on. Before this, every build was version 1 there (§2.1 item 2).
+7. **A validator's environment is checked against the version that its next block is under**, no longer always against the genesis. Blocks that it already has are replayed in any environment, and their results are compared.
+8. **`build_ready` refuses to declare readiness for a version that the release doesn't know.** This protects against mistakes, not against a lie.
+
+### 12.3 What to know before using it
+
+- **A version with another environment makes every validator restart at the same moment**, since one process can't be in two environments. The chain pauses until more than two thirds of the power is back. A version that keeps the environment starts without a pause.
+- **A new node that starts from the genesis needs the first version's environment**, and changes it where the version did. A node that starts from a snapshot needs only the current one.
+- **A release is known by its number, not by its source hash.** The ledger names the hash that was voted on, but a node can't tell whether another release that also calls itself version 2 does the same. If it doesn't, the app hashes part, and that node stops. Compare `dgi version` with `dgi governance` before installing.
+- **A version that adds a parameter or an operation still has to say what holds in the blocks before it.** `versions.py` says how a version is added. The first real one will show what else is needed.
+- **Networks without members stay at version 1.**
+
+### 12.4 The checks of §6
+
+The tests are in `tests/test_versions.py`, and one on real CometBFT nodes in `tests/test_cometbft_versions.py`.
+
+| Check | Tests |
+|---|---|
+| 17. The same block everywhere; an old release stops and goes on after the update | `test_a_version_starts_everywhere_at_once…` on four CometBFT nodes: three are updated one after the other while the chain runs, and the fourth stops one block before the change. A gateway's follower with the old release stops there too. A fifth node starts from a snapshot taken after the change. Also `test_a_node_that_does_not_know_the_version…` |
+| 18. Exactly two thirds ready is not enough; the deadline | `test_exactly_two_thirds_are_not_enough…`, `test_after_its_time_it_ends…` |
+| 19. Blocks from before and after replay with the new release | the end of the CometBFT test, `test_a_restored_copy_and_a_replay…`, `test_a_snapshot_after_the_change…` |
+| 20. Schemas, malformed and repeated copies | The suite checks them for every operation, the new one included |
+| 21. Each rule taken out alone | 35 faults were put in, one at a time, and each made a test fail. Six did so only after the tests were improved, and a seventh showed a line that did nothing, which was removed |
+
+The full suite passes (2,336 tests; one skipped), and so do the test files that need a CometBFT binary (115 tests). The two mock experiments give the same results as before the change.

@@ -66,7 +66,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .. import environment
+from .. import versions
 from ..beacon import BeaconError, DrandChain, beacon_view
 from ..canonical import parse_json
 from ..consensus import (
@@ -100,6 +100,7 @@ from ..snapshot import (
 from ..validators import UPDATE_DELAY, validator_report
 from .proto.tendermint.abci import types_pb2 as abci
 from .proto.tendermint.crypto import keys_pb2 as crypto
+from .proto.tendermint.types import params_pb2
 
 BLOCK_ID_FLAG_COMMIT = 2
 CHECK_TX_RECHECK = 1
@@ -123,14 +124,10 @@ GENESIS_FIELDS = {"beacon", "checker_operators", "environment", "governance", "p
 DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
 
-def check_environment(path: Path) -> None:
-    """Refuse to start unless this process runs in the environment the genesis names: Python, sympy,
-    mpmath and ``PYTHONHASHSEED=0`` (ADR 0007 §11.5 item 3)."""
-    named = ((json.loads(path.read_text()).get("app_state") or {}).get("dgi") or {}).get("environment")
-    try:
-        environment.check(named)
-    except environment.EnvironmentMismatch as e:
-        raise GenesisMismatch(str(e)) from e
+def named_environment(path: Path) -> Any:
+    """What the genesis names as the environment of its first version: Python, sympy, mpmath and ``PYTHONHASHSEED=0``
+    (ADR 0007 §11.5 item 3). A process in another one refuses to start (:func:`serve`)."""
+    return ((json.loads(path.read_text()).get("app_state") or {}).get("dgi") or {}).get("environment")
 
 
 def load_genesis(path: Path) -> Genesis:
@@ -227,6 +224,11 @@ def check_node_config(path: Path, params: ConsensusParams) -> None:
                               "(ADR 0007 §18)")
 
 
+def state_sync(path: Path) -> bool:
+    """Whether the node's ``config.toml`` has it start from a snapshot, if it is empty (Amendment 18)."""
+    return tomllib.loads(path.read_text()).get("statesync", {}).get("enable") is True
+
+
 def _uvarint(n: int) -> bytes:
     out = bytearray()
     while True:
@@ -287,7 +289,7 @@ class AbciApplication:
     """The handlers. ``home`` holds the application's store; ``genesis`` is CometBFT's."""
 
     def __init__(self, home: Path, genesis: Genesis, snapshot_interval: int = SNAPSHOT_INTERVAL,
-                 snapshot_keep: int = SNAPSHOT_KEEP) -> None:
+                 snapshot_keep: int = SNAPSHOT_KEEP, environment: dict[str, str] | None = None) -> None:
         self.home, self.genesis = home, genesis
         home.mkdir(parents=True, exist_ok=True)
         self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")
@@ -298,6 +300,7 @@ class AbciApplication:
         self._crash: str | None = None
         self._crash_on_change: str | None = None
         self._linger = 0.0
+        self.app.environment = environment
         self.app.load()
         self.certificate: dict[str, Any] | None = None
         self.kept: list[str] = []
@@ -375,7 +378,7 @@ class AbciApplication:
         if self._awaiting_restart():
             height = 0
         return abci.Response(info=abci.ResponseInfo(
-            data="dgi", version="0", app_version=1, last_block_height=height,
+            data="dgi", version="0", app_version=self.app.next_version, last_block_height=height,
             last_block_app_hash=hash_bytes(app_hash) if height else b""))
 
     def init_chain(self, req: Any) -> Any:
@@ -492,6 +495,9 @@ class AbciApplication:
         self._arm(r.height)
         results, app_hash = self.app.finalize_block(block)
         self._finalized = block
+        # The headers carry the version of the rules that their block is under (ADR 0016 §3.3).
+        now, then = self.app.machine.version, self.app.next_version
+        params = None if now == then else params_pb2.ConsensusParams(version=params_pb2.VersionParams(app=then))
         updates = self.app.validator_updates()
         if updates:
             self.log("validator_updates", height=r.height,
@@ -499,7 +505,7 @@ class AbciApplication:
             self._crash = self._crash or self._crash_on_change
         return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
             tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
-            validator_updates=[_update(k, p) for k, p in updates],
+            validator_updates=[_update(k, p) for k, p in updates], consensus_param_updates=params,
             app_hash=hash_bytes(app_hash)))
 
     def commit(self, req: Any) -> Any:
@@ -644,6 +650,10 @@ def _serve_connection(app: AbciApplication, conn: socket.socket, max_frame: int 
             req.ParseFromString(_recv_exact(conn, n))
             try:
                 resp = app.handle(req)
+            except versions.UnknownVersion as e:  # the node stops before a block that it can't judge (ADR 0016 §3.3 item 20)
+                app.log("unknown version", reason=str(e))
+                print(e, file=sys.stderr, flush=True)
+                os._exit(versions.EXIT_UNKNOWN)
             except Exception:  # noqa: BLE001 (any error at all stops the node)
                 # An unexpected error stops the node (§10.5): CometBFT sees the connection drop.
                 traceback.print_exc()
@@ -721,11 +731,16 @@ def accept_loop(app: AbciApplication, srv: socket.socket, max_connections: int =
 def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
           snapshot_interval: int = SNAPSHOT_INTERVAL, snapshot_keep: int = SNAPSHOT_KEEP) -> None:
     genesis = load_genesis(cmt_genesis)
-    check_environment(cmt_genesis)
+    named = named_environment(cmt_genesis) or {}  # {}: refused, it has to name one
     check_node_config(cmt_config, genesis.params)
     socket_path = socket_path.absolute()
     check_proxy_app(cmt_config, socket_path)
-    app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep)
+    app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep, named)
+    # The environment is that of the version the next block is under. A node that starts from a snapshot doesn't know it
+    # yet: it is asked again once the snapshot is restored.
+    if app.app.needs is not None and (app.app.info()[0] or not state_sync(cmt_config)):
+        app.log("unknown version", reason=app.app.needs)
+        raise versions.UnknownVersion(app.app.needs)
     if genesis.beacon is not None:  # relay the rounds the network waits on (ADR 0009 §3 item 5)
         from ..beacon import HttpRelay, relays_from_env
 
@@ -748,13 +763,17 @@ def main(argv: list[str] | None = None) -> None:
                              "item 1; a local setting)")
     parser.add_argument("--snapshot-keep", type=int, default=SNAPSHOT_KEEP, help="how many snapshots to keep")
     args = parser.parse_args(argv)
-    serve(args.home, args.genesis, args.socket, args.config, args.snapshot_interval, args.snapshot_keep)
+    try:
+        serve(args.home, args.genesis, args.socket, args.config, args.snapshot_interval, args.snapshot_keep)
+    except versions.UnknownVersion as e:
+        print(e, file=sys.stderr, flush=True)
+        raise SystemExit(versions.EXIT_UNKNOWN) from None
 
 
 if __name__ == "__main__":
     main()
 
 
-__all__ = ["MAX_CONNECTIONS", "AbciApplication", "GenesisMismatch", "SocketError", "accept_loop", "check_environment",
+__all__ = ["MAX_CONNECTIONS", "AbciApplication", "GenesisMismatch", "SocketError", "accept_loop",
            "check_node_config", "check_proxy_app", "listen", "load_genesis", "main", "max_frame_bytes", "parse_duration",
            "serve"]

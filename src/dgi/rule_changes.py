@@ -7,6 +7,9 @@ the end. An accepted change waits, and either group can stop it, before it takes
 The rules in force are in the state, each with the heights from which its values held. What began under an old value
 keeps it (§3.2 item 16): the rules that need this read the parameters as they were then, with ``params_at``.
 
+A new version of the software is a rule too (§3.3, :mod:`dgi.versions`). After its wait it starts only when validators with
+more than two thirds of the power have said that they are ready for it.
+
 :class:`ChangeRules` is mixed into :class:`dgi.registry.StateMachine`, and follows its rules, as :mod:`dgi.validators` does.
 """
 
@@ -15,6 +18,7 @@ from __future__ import annotations
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any
 
+from . import environment, versions
 from .affiliations import owners
 from .canonical import canonical_bytes, hash_value
 from .consensus import (
@@ -31,7 +35,7 @@ from .validators import _error, _int, _signed, power_at
 if TYPE_CHECKING:  # pragma: no cover
     from .registry import RegistryState
 
-PROPOSE, REVIEW, VOTE = OPERATIONS = ("proposeRuleChange", "reviewRuleChange", "voteOnRuleChange")
+PROPOSE, REVIEW, VOTE, READY = OPERATIONS = ("proposeRuleChange", "reviewRuleChange", "voteOnRuleChange", "declareReady")
 SETTING, RULE = KINDS = ("setting", "rule")
 
 # What each parameter can be changed as (§3.4). A new one must be put in one of these.
@@ -47,6 +51,8 @@ FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "v
          "local_mock_finality")
 CHECKERS, VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION = OTHERS = (
     "checker_operators", "validator_criteria", "member_criteria", "constitution")  # rules that are no parameters
+VERSION = "version"  # of the software (§3.3): a rule, alone in its proposal
+NO_PARAMETERS = (*OTHERS, VERSION)
 DOCUMENTS = (VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION)
 MAX_CHECKERS = 100
 
@@ -57,6 +63,7 @@ OBJECTION_CODES = ("conflict_of_interest", "harmful", "mistake", "other", "prema
 REVIEWS_NEEDED = 2  # of a rule
 # How a proposal ends.
 UNREVIEWED, REFUSED, INVALID, STOPPED, IN_FORCE = "unreviewed", "refused", "invalid", "stopped", "in_force"
+NOT_READY = "not_ready"  # a version for which too few validators were ready in time
 ACCEPTED = "accepted"  # not an end: it waits
 # In the schedule.
 OPENS, COUNT, EFFECT = "ruleOpens", "ruleCount", "ruleEffect"
@@ -87,6 +94,16 @@ def build_change_vote(network_id: str, *, operator_id: str, operator_key: KeyPai
     return _signed(network_id, VOTE, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
                                       "number": number, "vote": vote, "reason_code": reason_code,
                                       "evidence_hash": evidence_hash}, operator_key)
+
+
+def build_ready(network_id: str, *, operator_id: str, operator_key: KeyPair, change_id: str, number: int, version: int,
+                ready: bool = True) -> dict[str, Any]:
+    """``declareReady``: all validators of this operator run a release that knows ``version``, or no longer do. To be built
+    with that release: another one refuses to say it. ``number``: the next of the operator's declarations on the change."""
+    if ready and version not in versions.KNOWN:
+        raise ValueError(f"this release knows versions {versions.KNOWN}, not {version}: it isn't ready for it")
+    return _signed(network_id, READY, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
+                                       "number": number, "version": version, "ready": ready}, operator_key)
 
 
 def change_id(body: dict[str, Any]) -> str:
@@ -128,7 +145,7 @@ class ChangeRules:
         self.member_criteria, self.constitution = self.governance.member_criteria, self.governance.constitution
         self._first_rules = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
                              CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
-                             **{d: getattr(self, d) for d in DOCUMENTS}}
+                             **{d: getattr(self, d) for d in DOCUMENTS}, VERSION: versions.FIRST}
         for name, value in self._first_rules.items():
             self.state.rules_in_force[name] = [[0, value]]
         self._load_rules()
@@ -161,6 +178,24 @@ class ChangeRules:
                 if self._rules_broken(changes, height, params) is None:
                     params = _with(params, changes)
         return params
+
+    @property
+    def version(self) -> int:
+        """The number of the version in force: what a rule asks that a new version changes."""
+        return self.version_now()["number"]
+
+    def version_now(self) -> dict[str, Any]:
+        return versions.FIRST if self.governance is None else self.rule(VERSION)
+
+    def version_next(self, height: int) -> dict[str, Any]:
+        """The version of the block at ``height``, the open or the next one, also before it is opened."""
+        if self._block is None and self.governance is not None:  # type: ignore[attr-defined]
+            for cid in self._due(height):
+                change = self.state.rule_changes[cid]
+                if _of_version(change) and self._rules_broken(change["changes"], height) is None \
+                        and self.ready_tally(change, height)["enough"]:
+                    return change["changes"][0]["to"]
+        return self.version_now()
 
     def longest_assignment_window(self, height: int) -> int:
         """The longest that a workflow still waiting for its assignment at ``height`` may have been given."""
@@ -206,6 +241,13 @@ class ChangeRules:
             out[group] = {STOP: stop, "of": sum(voters.values()), "enough": 2 * stop > sum(voters.values())}
         return out
 
+    def ready_tally(self, change: dict[str, Any], height: int) -> dict[str, Any]:
+        """The power that is ready for a new version: more than two thirds of all is needed (item 19)."""
+        voters = self.electorate(height, change["proposed_at"])[VALIDATORS]
+        said = {op for op in voters if change["ready"].get(op, {}).get("ready")}
+        ready, all_ = sum(voters[op] for op in said), sum(voters.values())
+        return {"ready": ready, "of": all_, "enough": 3 * ready > 2 * all_, "not_ready": sorted(set(voters) - said)}
+
     def _waiting_for(self, names: Any) -> str | None:
         """An accepted change of one of these that isn't in force yet."""
         names = set(names)
@@ -221,7 +263,7 @@ class ChangeRules:
         if not isinstance(c, dict) or set(c) != {"name", "from", "to"}:
             raise _error("a change is {name, from, to}")
         name, now, to = c["name"], c["from"], c["to"]
-        if name not in (*SETTINGS, *RULES, *OTHERS):
+        if name not in (*SETTINGS, *RULES, *NO_PARAMETERS):
             raise _error(f"{name} is not changed by a vote on its value (ADR 0016 §3.4)")
         if name in DOCUMENTS:
             if not is_hash(to):
@@ -232,6 +274,12 @@ class ChangeRules:
                     or not all(isinstance(v, str) for v in o.values()) for o in to) \
                     or to != sorted(to, key=lambda o: o["operator_id"]):
                 raise _error(f"{name} is a list of at most {MAX_CHECKERS} {{operator_id, public_key}}, by operator_id")
+        elif name == VERSION:
+            if not versions.is_version(to):
+                raise _error("a version is {number, source_hash, environment}: its number, the hash of the release's source, and "
+                             f"the versions of {', '.join(environment.KEYS)} that it needs")
+            if to["number"] != self.version + 1:
+                raise _error(f"the next version is {self.version + 1}")
         elif isinstance(self.rule(name), bool):
             if not isinstance(to, bool):
                 raise _error(f"{name} is true or false")
@@ -310,6 +358,8 @@ class ChangeRules:
         names = [c["name"] for c in changes]
         if names != sorted(set(names)):
             raise _error("changes are in the order of their names, each named once")
+        if VERSION in names and len(names) > 1:
+            raise _error("a new version is alone in its proposal: it may start later than the rest (ADR 0016 §3.3 item 19)")
         if body["kind"] != kind_of(names):
             raise _error(f"this is a change of a {kind_of(names)}")
         if other := self._waiting_for(names):
@@ -325,6 +375,8 @@ class ChangeRules:
                 "proposer": op, "kind": body["kind"], "changes": changes, "document_hash": body["document_hash"],
                 "proposed_at": h, "opens": opens, "closes": opens + voting, "effective_at": opens + voting + wait + 1,
                 "accepted": False, "reviews": {}, "votes": {}, "stops": {}}
+            if VERSION in names:  # it starts at the latest one more wait after its own, or never
+                self.state.rule_changes[cid] |= {"ready": {}, "ready_by": opens + voting + 2 * wait + 1}
             self.state.rule_proposers[op] = {"number": body["number"], "open": cid}
             if body["kind"] == RULE:
                 self._schedule(opens + 1, OPENS, cid)  # type: ignore[attr-defined]
@@ -372,6 +424,24 @@ class ChangeRules:
                 self.state.rule_changes_objected[cid] = None
         return commit
 
+    def _validate_ready(self, payload: Any):
+        body = self._member_body(payload, {"change_id", "number", "version", "ready"}, "declaration")  # type: ignore[attr-defined]
+        op, h = self._operator_signed(body, payload, READY), self._exec_height()  # type: ignore[attr-defined]
+        cid, change = body["change_id"], self._change(body["change_id"])
+        if not _of_version(change) or not change["accepted"]:
+            raise _error("validators say that they are ready for a new version once it is accepted")
+        if op not in self.electorate(h, change["proposed_at"])[VALIDATORS]:
+            raise _error("only an operator with a validator that has power says that it is ready")
+        if not _same(body["version"], number := change["changes"][0]["to"]["number"]):
+            raise _error(f"{cid} is about version {number}")
+        if not isinstance(body["ready"], bool):
+            raise _error("ready is true or false")
+        self._next(body["number"], change["ready"].get(op, {"number": 0})["number"], "this operator's declarations on it")  # type: ignore[attr-defined]
+
+        def commit() -> None:
+            self.state.rule_changes[cid]["ready"][op] = {"number": body["number"], "ready": body["ready"]}
+        return commit
+
     # -- without an operation --------------------------------------------------------------------------------------
     def _end_change(self, cid: str, how: str, why: Any) -> None:
         change = self.state.rule_changes.pop(cid)
@@ -392,10 +462,26 @@ class ChangeRules:
             if broken := self._rules_broken(changes, height):
                 self._end_change(cid, INVALID, broken)
                 continue
+            if _of_version(self.state.rule_changes[cid]) and not self._starts(cid, height):
+                continue
             for c in changes:
                 self.state.rules_in_force[c["name"]].append([height, c["to"]])
             self._load_rules()
             self._end_change(cid, IN_FORCE, None)
+
+    def _starts(self, cid: str, height: int) -> bool:
+        """Whether a new version starts now. If not, it is asked again at the next block, until its time is over (item 19)."""
+        change = self.state.rule_changes[cid]
+        tally = self.ready_tally(change, height)
+        if tally["enough"]:
+            # An application asked before the block, so this fails only where there is none.
+            if reason := versions.unfit(change["changes"][0]["to"], height):
+                raise versions.UnknownVersion(reason)
+        elif height >= change["ready_by"]:
+            self._end_change(cid, NOT_READY, tally)
+        else:
+            self._schedule(height + 1, EFFECT, cid)  # type: ignore[attr-defined]
+        return tally["enough"]
 
     def _rule_schedule(self, kind: str, cid: str, height: int) -> bool:
         """What is due at the start of block ``height``; False if it isn't about the rules."""
@@ -445,13 +531,16 @@ class ChangeRules:
             raise RuntimeError("the rules in force are out of order")
         now = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
                CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
-               **{d: getattr(self, d) for d in DOCUMENTS}}
+               **{d: getattr(self, d) for d in DOCUMENTS}, VERSION: held[VERSION][-1][1]}
+        if [h[1]["number"] for h in held[VERSION]] != list(range(1, len(held[VERSION]) + 1)):
+            raise RuntimeError("a version was left out")
         if any(not _same(h[-1][1], now[n]) for n, h in held.items()):
             raise RuntimeError("the machine works with other rules than the state's")
         due = {(int(at), kind, name) for at, entries in s.schedule.items() for kind, name, *_ in entries}
         waiting: list[str] = []
         for cid, c in s.rule_changes.items():
-            want = (c["effective_at"], EFFECT, cid) if c["accepted"] else (c["closes"] + 1, COUNT, cid)
+            at = max(c["effective_at"], s.height + 1) if _of_version(c) else c["effective_at"]
+            want = (at, EFFECT, cid) if c["accepted"] else (c["closes"] + 1, COUNT, cid)
             early = c["kind"] == RULE and not c["accepted"] and s.height <= c["opens"]
             if want not in due or early and (c["opens"] + 1, OPENS, cid) not in due:
                 raise RuntimeError("a change of the rules is not scheduled")
@@ -467,8 +556,13 @@ class ChangeRules:
             raise RuntimeError("rule_changes_objected misses a change, or names one that isn't waiting")
 
     def _change_handlers(self) -> dict[str, Any]:
-        return {PROPOSE: self._validate_rule_change, REVIEW: self._validate_review, VOTE: self._validate_change_vote}
+        return {PROPOSE: self._validate_rule_change, REVIEW: self._validate_review, VOTE: self._validate_change_vote,
+                READY: self._validate_ready}
 
 
 def _with(params: ConsensusParams, changes: list[dict[str, Any]]) -> ConsensusParams:
-    return replace(params, **{c["name"]: c["to"] for c in changes if c["name"] not in OTHERS})
+    return replace(params, **{c["name"]: c["to"] for c in changes if c["name"] not in NO_PARAMETERS})
+
+
+def _of_version(change: dict[str, Any]) -> bool:
+    return change["changes"][0]["name"] == VERSION

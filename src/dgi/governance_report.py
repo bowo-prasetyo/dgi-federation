@@ -26,7 +26,9 @@ from .membership import (
 )
 from .rule_changes import (
     ACCEPTED,
+    NOT_READY,
     PROPOSE,
+    READY,
     REFUSED,
     REVIEW,
     STOPPED,
@@ -37,6 +39,7 @@ from .validators import power_at
 
 ADMITTED = "admitted"
 WAITING = "waiting"  # an accepted change that isn't in force yet
+AWAITS_VALIDATORS = "awaits_validators"  # a new version after its wait: too few are ready so far
 DROPPED = "dropped"  # a proposal to remove a member whose membership ended otherwise
 
 
@@ -66,11 +69,16 @@ class _Governance:
                     "change_id": cid, "proposed_at": height, "proposer": body["operator_id"], "status": NOTICE, "ended_at": None,
                     "why": None, **{k: body[k] for k in ("number", "kind", "changes", "document_hash")}, **times,
                     "reviews": [], "votes": [], "count": None, "stop_count": None}
+                if "ready_by" in state.rule_changes[cid]:  # a new version (§3.3)
+                    self.changes[cid] |= {"ready_by": state.rule_changes[cid]["ready_by"], "ready": [], "ready_count": None}
             elif operation == REVIEW:
                 self.changes[body["change_id"]]["reviews"].append(
                     {"operator_id": body["operator_id"], "height": height, "review_hash": body["review_hash"]})
             elif operation == CHANGE_VOTE:
                 self.changes[body["change_id"]]["votes"].append({"operator_id": body["operator_id"], **_said(body, height)})
+            elif operation == READY:
+                self.changes[body["change_id"]]["ready"].append(
+                    {"operator_id": body["operator_id"], "height": height, "ready": body["ready"]})
             elif operation == RENEW:
                 self._current(body["operator_id"])["renewed"].append(height)
             elif operation == VOTE:
@@ -136,12 +144,18 @@ class _Governance:
                 row["count"] = found
             elif how == STOPPED:
                 row["stop_count"] = found
+            elif how == NOT_READY:
+                row["ready_count"] = found
             else:
                 row["why"] = found
         for cid, now in dict(machine.state.rule_changes.items()).items():
             row = self.changes[cid]
             if now["accepted"]:
                 row["status"], row["stop_count"] = WAITING, machine.stop_tally(now, height)
+                if "ready" in now:
+                    row["ready_count"] = machine.ready_tally(now, height)
+                    if height >= now["effective_at"]:
+                        row["status"] = AWAITS_VALIDATORS
             elif height > now["opens"]:
                 row["status"], row["count"] = VOTING, machine.change_tally(now, height)
 
@@ -215,7 +229,13 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
             report["flags"].append(f"{len(counted)} members count, fewer than the {machine.params.min_members} needed: the "
                                    "validators decide who becomes one, nobody is removed, and no rule can change")
         for row in book.changes.values():
-            if row["status"] == WAITING:
+            if row["status"] in (WAITING, AWAITS_VALIDATORS) and "ready" in row:
+                new, n = row["changes"][0]["to"], row["ready_count"]
+                report["flags"].append(
+                    f"change {row['change_id']}: version {new['number']} of the rules starts from height {row['effective_at']} on, "
+                    f"once more than two thirds of the validators' power is ready ({n['ready']} of {n['of']} now), and not after "
+                    f"height {row['ready_by']}. A node that doesn't know it stops there")
+            elif row["status"] == WAITING:
                 report["flags"].append(f"change {row['change_id']} of {', '.join(c['name'] for c in row['changes'])} takes effect "
                                        f"at height {row['effective_at']}, unless more than half of a group stops it")
     return {**report, "report_hash": hash_value(report)}
