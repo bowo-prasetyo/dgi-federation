@@ -276,8 +276,8 @@ The tests are in `tests/test_branch.py`, and those on real CometBFT nodes in `te
 | 14. From a network that stopped | in the simulator and on CometBFT, with half of the power gone |
 | 15. Replay, state sync and restart | in the simulator and on CometBFT: also a node that lost its ledger, and one without the snapshot, which is refused |
 | 16. Random events | 150 blocks of members, validators and votes, then 150 on the branch and 50 on the ancestor; and workflows at every stage at once. Two seeds each |
-| 17 and 18 | @17@ |
-| 19. Faults put in one at a time | @19@ |
+| 17 and 18 | no new operation. The mock experiments give the same files as before, and the standing tests pass unchanged |
+| 19. Faults put in one at a time | 76. The first run missed 19 of them. One showed a line that did nothing, which is gone; the others needed a test. All are caught now |
 
 Beyond §6: terms, seats and rule changes run in a branch exactly as in a new network, only counted from H; and a branch that lost its last commit goes on by the usual recovery (ADR 0007 §16).
 
