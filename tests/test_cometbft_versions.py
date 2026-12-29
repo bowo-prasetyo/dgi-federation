@@ -69,7 +69,7 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
                              rule_notice=12, rule_voting=30, rule_wait=150)
     members = tuple((f"m-{i}", KEYS[f"m-{i}"].public) for i in range(5))
     chain = Chain(cfg, tasks, tmp_path / "net", params=params, governance=Governance(members, ASKED, TEXT), extra=1,
-                  snapshot_interval=EVERY)
+                  snapshot_interval=EVERY, snapshot_keep=10)  # so that the one being fetched is not dropped (ADR 0007 §35.9)
     net, net_id = chain.net, chain.net_id
     signers: dict[str, KeyPair] = {**KEYS, **{net.validator_operator(i): net.operator_key(i) for i in range(4)}}
     release = second_release(tmp_path / "release-2")
