@@ -24,7 +24,7 @@ import hashlib
 import sqlite3
 import types
 import typing
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Union
 
@@ -120,6 +120,22 @@ def make_snapshot(state: RegistryState, *, chain_id: str, genesis_hash: str, hei
                 "block_hash": block_hash, "chain_head": state.head_hash, "scalars": state.scalars(),
                 "l1": l1, "chunks": counts}
     return metadata, chunks
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """A snapshot as a file: its metadata and its chunks, a line each (canonical JSON has no line breaks)."""
+
+    metadata: bytes
+    chunks: tuple[bytes, ...]
+
+    def save(self, path: Path) -> None:
+        path.write_bytes(b"\n".join((self.metadata, *self.chunks)) + b"\n")
+
+    @staticmethod
+    def load(path: Path) -> Snapshot:
+        metadata, *chunks = path.read_bytes().removesuffix(b"\n").split(b"\n")
+        return Snapshot(metadata, tuple(chunks))
 
 
 def encode_metadata(metadata: dict[str, Any]) -> bytes:

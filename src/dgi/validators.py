@@ -177,6 +177,7 @@ class ValidatorRules:
     state: RegistryState
     params: ConsensusParams
     network_id: str
+    start: int
     validator_updates: list[tuple[bytes, int]]
     _power_before: dict[str, int]  # the block's changed validators -> what each had when it began
     _declaring: dict[str, str | None]  # operator -> the group it declares in the application being checked
@@ -185,14 +186,14 @@ class ValidatorRules:
     # -- the genesis ----------------------------------------------------------------
     def _init_validators(self, validators: tuple[tuple[bytes, int, str, str], ...]) -> None:
         """The genesis's validators, each with its operator (§34.3 item 1). They are in effect from
-        height 1, and their operators' keys are bound, as a node registration binds one."""
+        the first block on, and their operators' keys are bound, as a node registration binds one."""
         for raw, power, operator_id, operator_key in validators:
             key = consensus_key_text(raw)
             if self.state.operators.get(operator_id, operator_key) != operator_key:
                 raise GenesisError(f"operator {operator_id} is given two keys")
             self.state.operators[operator_id] = operator_key
-            self.state.validators[key] = {"operator_id": operator_id, "status": "active", "powers": [[1, power]],
-                                          "last_change": 0, "address": address_of(key), "missed": 0}
+            self.state.validators[key] = {"operator_id": operator_id, "status": "active", "powers": [[self.start + 1, power]],
+                                          "last_change": self.start, "address": address_of(key), "missed": 0}
         if self.has_terms:  # type: ignore[attr-defined]
             self._init_seats([consensus_key_text(raw) for raw, *_ in validators], validators[0][1])  # type: ignore[attr-defined]
 
@@ -322,6 +323,9 @@ class ValidatorRules:
         if key in self.state.validators or key in self.state.validator_applying:
             raise _error("this validator key has been used before: a consensus key is never used again "
                          "(ADR 0007 §34.3 item 2)")
+        if key in self.state.ancestor_validator_keys:
+            raise _error("this validator key was used in the network that this one is a branch of: a node that signs for two "
+                         "networks with one key stands still in one of them (ADR 0017 §3.2 item 13)")
         if key in self._other_keys():
             raise _error("a validator key must not be a node, operator, checker, requester, supplier or gateway key "
                          "(ADR 0007 §34.3 item 2)")
@@ -770,7 +774,8 @@ class ValidatorRules:
     def _not_a_validator_key(self, *keys: str) -> None:
         """A key registered for any other purpose is not a validator key (§34.3 item 2)."""
         for key in keys:
-            if key in self.state.validators or key in self.state.validator_applying:
+            if key in self.state.validators or key in self.state.validator_applying \
+                    or key in self.state.ancestor_validator_keys:
                 raise _error("this key is a validator key: a consensus key is used for nothing else "
                              "(ADR 0007 §34.3 item 2)")
 

@@ -41,6 +41,7 @@ class SeatRules:
 
     state: RegistryState
     params: ConsensusParams
+    start: int
 
     @property
     def has_terms(self) -> bool:
@@ -52,12 +53,11 @@ class SeatRules:
         seats, term = self.params.validator_seats, self.params.validator_term
         self.state.validator_seat_power = power
         for i in range(seats):
-            self.state.validator_seats[str(i)] = {"holder": None, "incoming": None, "ends": (i + 1) * term // seats,
-                                                  "empty_since": 0}
+            self.state.validator_seats[str(i)] = {"holder": None, "incoming": None, "ends": self.start + (i + 1) * term // seats, "empty_since": self.start}
         for n, key in enumerate(keys):
             seat = self.state.validator_seats[str(n * seats // len(keys))]
             seat["holder"], seat["empty_since"] = key, None
-            self._serve(self.state.validators[key]["operator_id"], seat["ends"], 0)
+            self._serve(self.state.validators[key]["operator_id"], seat["ends"], self.start)
 
     # -- reading -------------------------------------------------------------------------------------------
     def _seats(self) -> list[tuple[str, dict[str, Any]]]:

@@ -8,7 +8,8 @@ a block only if it is that release, or one that names it in :data:`KNOWN`: :func
 it changes ask the state machine's ``version``. What the versions before it do must stay as it is, so that their blocks
 can still be replayed.
 
-**A later release** (a correction, or the next version) adds the hash that was voted on to that version's entry. It then
+**A later release** (a correction, or the next version) adds the hash that was voted on, or that a branch's genesis names,
+to that version's entry. It then
 says that it gives the same results under that version. Nothing checks this but its tests.
 """
 
@@ -23,7 +24,7 @@ from .canonical import hash_value
 
 # Each version that this release knows, with the source hashes of the releases voted for it that this one stands in for.
 KNOWN: dict[int, tuple[str, ...]] = {1: ()}
-# The version of every genesis. Its release and environment are the genesis's own.
+# The version of every genesis but a branch's, which names its own. Its release and environment are the genesis's own.
 FIRST: dict[str, Any] = {"number": 1, "source_hash": None, "environment": None}
 EXIT_UNKNOWN = 3  # a process that stopped for another release or environment
 
@@ -43,14 +44,15 @@ def source_hash() -> str:
 RUNNING = source_hash()
 
 
-def is_version(value: Any) -> bool:
-    """A version as a proposal names it: its number, the hash of the release's source, and the environment it needs."""
+def is_version(value: Any, least: int = 2) -> bool:
+    """A version as a proposal names it: its number, the hash of the release's source, and the environment it needs. The
+    genesis of a branch names one in the same way, which may be the first (ADR 0017 §3.2 item 8)."""
     from .consensus import is_hash
 
     if not isinstance(value, dict) or set(value) != set(FIRST):
         return False
     number = value["number"]
-    return (isinstance(number, int) and not isinstance(number, bool) and number > 1 and is_hash(value["source_hash"])
+    return (isinstance(number, int) and not isinstance(number, bool) and number >= least and is_hash(value["source_hash"])
             and environment.is_environment(value["environment"]))
 
 

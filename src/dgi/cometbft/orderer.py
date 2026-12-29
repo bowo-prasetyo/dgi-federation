@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from ..consensus import ConsensusParams, Genesis, hash_bytes, hash_text
-from ..orderer import Application, Block, BlockStore
+from ..orderer import NO_ANCESTOR, Application, Block, BlockStore, RecoveryError
 from ..registry import Result, StateMachine
 from .net import FullNode, LocalNet, Unsure
 
@@ -202,10 +202,12 @@ class NetworkOrderer:
                  clock: bool = False, timeout: float = 120) -> None:
         self.net, self.genesis, self.clock, self.timeout = net, genesis, clock, timeout
         self.network_id = genesis.chain_id
-        self.app = Application(genesis.chain_id, BlockStore(None, genesis.chain_id, "application"), view_path,
-                               genesis=genesis)
+        self.app = Application(genesis.chain_id, BlockStore(None, genesis.chain_id, "application", genesis.start),
+                               view_path, genesis=genesis)
+        if self.app.stateless:  # it follows from the first block
+            raise RecoveryError(NO_ANCESTOR)
         self.lock = threading.RLock()
-        self.app_hashes: dict[int, str] = {0: self.app.info()[1]}  # height -> the follower's app hash after it
+        self.app_hashes: dict[int, str] = {genesis.start: self.app.info()[1]}  # height -> the follower's app hash after it
         self.checked = 0  # the highest height whose app hash a later header confirmed
 
     @property
@@ -262,7 +264,7 @@ class NetworkOrderer:
 
     def _confirm(self, height: int, header_app_hash: str) -> None:
         """Block ``height + 1``'s header names the app hash after ``height``: it must be ours."""
-        if height < 1:
+        if height < 1:  # a chain's own first header names no state before it; a branch's names what it starts from
             return
         ours = hash_bytes(self.app_hashes[height]).hex().upper()
         if header_app_hash.upper() != ours:
@@ -410,20 +412,20 @@ class NetworkOrderer:
         """Every validator named (every running one by default) holds, at every height the follower
         has run but the last, a header naming the follower's app hash. Returns the heights checked."""
         with self.lock:
-            top = self.app.info()[0]
+            top, start = self.app.info()[0], self.genesis.start
             for i in indices or self._running():
                 self.net.wait_height(top, i, timeout=self.timeout)
-                for low in range(1, top + 1, 20):
+                for low in range(start + 1, top + 1, 20):
                     high = min(top, low + 19)
                     metas = self.net.rpc(i, "blockchain", minHeight=low, maxHeight=high)["block_metas"]
                     for meta in metas:
                         h = int(meta["header"]["height"])
-                        if h >= 2:
+                        if h >= start + 2:
                             ours = hash_bytes(self.app_hashes[h - 1]).hex().upper()
                             if meta["header"]["app_hash"].upper() != ours:
                                 raise AgreementError(f"validator {i}'s header at height {h} names app hash "
                                                      f"{meta['header']['app_hash']}, the follower's is {ours}")
-            return top - 1
+            return top - start - 1
 
 
 # -- a network per federation -----------------------------------------------------------------

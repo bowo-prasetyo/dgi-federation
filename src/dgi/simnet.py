@@ -127,9 +127,9 @@ class SimValidator:
         self.index, self.chain_id, self.genesis, self.directory = index, chain_id, genesis, directory
         self.key = private_key(key_seed)
         self.validator = next(v for v in genesis.validators if v.public_key == public_bytes(self.key))
-        self.engine = BlockStore(None if directory is None else directory / "engine.sqlite", chain_id, "engine")
+        self.engine = BlockStore(None if directory is None else directory / "engine.sqlite", chain_id, "engine", genesis.start)
         self.store = BlockStore(None if directory is None else directory / "application.sqlite", chain_id,
-                                "application")
+                                "application", genesis.start)
         self.pool = Mempool(max_mempool_txs, max_mempool_bytes)
         self.propose: Propose | None = None
         self.extend: Extend | None = None
@@ -156,6 +156,8 @@ class SimValidator:
         """Start from what is on disk (§10.4): the committed blocks, then a decided block not yet
         committed, which must extend them."""
         self.app.load()
+        if self.app.stateless:
+            return  # it waits for a snapshot of the branch
         app_height, engine_height = self.app.info()[0], self.engine.last_height()
         if engine_height == app_height + 1:
             block = Block.from_dict(self.engine.get(engine_height))
@@ -166,7 +168,7 @@ class SimValidator:
             self.app.commit()
         elif engine_height != app_height:
             raise RecoveryError(f"the application is at height {app_height}, the engine at {engine_height}")
-        if app_height and engine_height == app_height and \
+        if app_height > self.genesis.start and engine_height == app_height and \
                 Block.from_dict(self.engine.get(engine_height)).hash != self.app.last_block_hash:
             raise RecoveryError(f"the application's block {app_height} is not the engine's")
 
@@ -175,7 +177,7 @@ class SimValidator:
         """The extended commit of the latest decided height, from the engine store, or None if
         the store does not hold it (§10.6.7 item 2)."""
         height = self.engine.last_height()
-        record = self.engine.get(height) if height else None
+        record = self.engine.get(height) if height > self.genesis.start else None
         return None if record is None else record.get("extended_commit")
 
     def extended_commit_of(self, height: int) -> dict[str, Any] | None:
@@ -314,15 +316,24 @@ class SimulatedNetwork:
     beacon: DrandChain | None = None
     start_ms: int = 0
     step_ms: int = 1000
+    # A genesis made elsewhere, such as a branch's (ADR 0017), with the seeds of its validators' keys, in its order. Its
+    # operators' keys are the caller's.
+    given: Genesis | None = None
+    seeds: list[bytes] | None = None
 
     def __post_init__(self) -> None:
         powers = self.powers or [1] * self.n
-        self._seeds = [f"{self.chain_id}/validator/{i}".encode() for i in range(self.n)]
+        self._seeds = self.seeds or [f"{self.chain_id}/validator/{i}".encode() for i in range(self.n)]
         keys = [private_key(seed) for seed in self._seeds]
         named = tuple((public_bytes(k).hex(), self.validator_operator(i), self.operator_key(i).public)
                       for i, k in enumerate(keys)) if self.operators else ()
         self.genesis = Genesis(self.chain_id, tuple(Validator(public_bytes(k), p) for k, p in zip(keys, powers)),
                                self.params, validator_operators=named, beacon=self.beacon)
+        if self.given is not None:
+            self.genesis, self.params, self.n = self.given, self.given.params, len(self.given.validators)
+            self.beacon = self.given.beacon
+            if [v.public_key for v in self.genesis.validators] != [public_bytes(k) for k in keys]:
+                raise ValueError("the seeds aren't those of the genesis's validators")
         self.now_ms = self.start_ms
         self.clock_offset_ms: dict[int, int] = {}
         self._commit_clocks: list[tuple[int, int]] = []  # (power, clock) of the last commit's precommits
@@ -471,7 +482,7 @@ class SimulatedNetwork:
         decided block's commit, which every running validator stored."""
         last = max(self.running, key=lambda v: v.engine.last_height())
         height = last.engine.last_height()
-        return last.engine.get(height)["commit_round"] if height else 0
+        return last.engine.get(height)["commit_round"] if height > self.genesis.start else 0
 
     @property
     def total_power(self) -> int:

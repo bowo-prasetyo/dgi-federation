@@ -61,7 +61,7 @@ import threading
 import time
 import tomllib
 import traceback
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -70,6 +70,7 @@ from .. import versions
 from ..beacon import BeaconError, DrandChain, beacon_view
 from ..canonical import parse_json
 from ..consensus import (
+    Branch,
     ConsensusParams,
     Genesis,
     Governance,
@@ -82,6 +83,7 @@ from ..consensus import (
 from ..orderer import (
     MAX_MEMPOOL_BYTES,
     MAX_MEMPOOL_TXS,
+    NO_ANCESTOR,
     Application,
     Block,
     BlockStore,
@@ -94,6 +96,7 @@ from ..snapshot import (
     FORMAT,
     SNAPSHOT_INTERVAL,
     SNAPSHOT_KEEP,
+    Snapshot,
     SnapshotStore,
     snapshot_hash,
 )
@@ -120,7 +123,8 @@ class GenesisMismatch(RuntimeError):
     """CometBFT's genesis and the application's do not agree: the node must not run."""
 
 
-GENESIS_FIELDS = {"beacon", "checker_operators", "environment", "governance", "params", "recoveries", "validator_criteria",
+ANCESTOR_SNAPSHOT = "ancestor.snapshot"  # beside a branch's genesis.json (ADR 0017 §3.2 item 10)
+GENESIS_FIELDS = {"beacon", "branch", "checker_operators", "environment", "governance", "params", "recoveries", "validator_criteria",
                   "validator_operators"}
 DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
@@ -132,7 +136,8 @@ def named_environment(path: Path) -> Any:
 
 
 def load_genesis(path: Path) -> Genesis:
-    """The application's genesis from CometBFT's ``genesis.json`` (§17.2 item 4)."""
+    """The application's genesis from CometBFT's ``genesis.json`` (§17.2 item 4). For a branch, its ancestor's snapshot comes
+    with it if it lies beside that file."""
     doc = json.loads(path.read_text())
     app_state = doc.get("app_state") or {}
     dgi = app_state.get("dgi") or {}
@@ -175,14 +180,23 @@ def load_genesis(path: Path) -> Genesis:
                       tuple((c["operator_id"], c["public_key"]) for c in listed),
                       tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops), beacon,
                       dgi.get("validator_criteria"),
-                      Governance.from_dict(dgi["governance"]) if "governance" in dgi else None)
-    # A restart configuration (Amendment 7, §21): CometBFT starts at H + 1 on the app hash at H.
+                      Governance.from_dict(dgi["governance"]) if "governance" in dgi else None,
+                      Branch.from_dict(dgi["branch"]) if "branch" in dgi else None)
+    if genesis.branch is not None:
+        if "environment" in dgi:
+            raise GenesisMismatch("a branch's environment is in the version it names, which its record covers (ADR 0017 §3.2 item 8)")
+        if (beside := path.with_name(ANCESTOR_SNAPSHOT)).exists():
+            genesis = replace(genesis, origin=Snapshot.load(beside))
+    # A restart configuration (Amendment 7, §21), and a branch: CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery
-    want = (1, "") if rec is None else (rec.height + 1, hash_bytes(rec.app_hash).hex().upper())
+    from_ = (rec.height, rec.app_hash) if rec is not None else \
+        (genesis.start, genesis.branch.first_state) if genesis.branch is not None else None
+    want = (1, "") if from_ is None else (from_[0] + 1, hash_bytes(from_[1]).hex().upper())
     if (initial, (doc.get("app_hash") or "").upper()) != want:
         raise GenesisMismatch(f"initial_height {initial} and app_hash {doc.get('app_hash')!r} do not match the "
-                              f"genesis's last recovery: want {want} (ADR 0007 §21)")
+                              f"genesis's last recovery, or the block it branches from: want {want} (ADR 0007 §21, "
+                              "ADR 0017 §3.2 item 7)")
     return genesis
 
 
@@ -293,7 +307,7 @@ class AbciApplication:
                  snapshot_keep: int = SNAPSHOT_KEEP, environment: dict[str, Any] | None = None) -> None:
         self.home, self.genesis = home, genesis
         home.mkdir(parents=True, exist_ok=True)
-        self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")
+        self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application", genesis.start)
         # The snapshots this node offers (Amendment 18, §35.3 item 1): local settings.
         self.snapshots = SnapshotStore(home / "snapshots.sqlite", snapshot_interval, snapshot_keep)
         self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis,
@@ -366,18 +380,21 @@ class AbciApplication:
         return {"height": height - 1, "round": commit.round, "votes": votes}
 
     # -- handlers ----------------------------------------------------------------------
-    def _awaiting_restart(self) -> bool:
-        """Under a restart configuration, before the application has committed past the stop
-        point H. CometBFT's chain then begins at ``initial_height`` H + 1, so the adapter reports
+    def _awaiting_start(self) -> bool:
+        """Under a restart configuration, or in a branch, before the application has committed past the
+        height H it goes on from. CometBFT's chain then begins at ``initial_height`` H + 1, so the adapter reports
         no block yet and answers ``InitChain`` with the app hash at H. CometBFT v0.40.1 needs
         this: started with an empty store and an application already at H, its handshake saves
         no state and the node fails to start (ADR 0007 §21.2 item 3)."""
+        return self._goes_on_from() is not None and self.app.info()[0] == self._goes_on_from()
+
+    def _goes_on_from(self) -> int | None:
         rec = self.genesis.recovery
-        return rec is not None and self.app.info()[0] == rec.height
+        return rec.height if rec is not None else self.genesis.start or None
 
     def info(self, req: Any) -> Any:
         height, app_hash = self.app.info()
-        if self._awaiting_restart():
+        if self.app.stateless or self._awaiting_start():
             height = 0
         return abci.Response(info=abci.ResponseInfo(
             data="dgi", version="0", app_version=self.app.next_version, last_block_height=height,
@@ -392,14 +409,16 @@ class AbciApplication:
             raise GenesisMismatch("InitChain's validators are not the genesis file's")
         if (r.consensus_params.abci.vote_extensions_enable_height == 1) != self.genesis.params.vote_extensions:
             raise GenesisMismatch("InitChain's vote_extensions_enable_height disagrees with the parameters")
-        if self._awaiting_restart():  # the chain resumes at H + 1 on the state at H (§21.2 item 3)
-            rec = self.genesis.recovery
-            if r.initial_height != rec.height + 1:
-                raise GenesisMismatch(f"InitChain at height {r.initial_height}, not the restart's {rec.height + 1}")
+        if self.app.stateless:
+            raise GenesisMismatch(NO_ANCESTOR)
+        if self._awaiting_start():  # the chain goes on at H + 1 on the state at H (§21.2 item 3)
+            base = self._goes_on_from()
+            if r.initial_height != base + 1:
+                raise GenesisMismatch(f"InitChain at height {r.initial_height}, not at {base + 1}")
             # CometBFT starts from the genesis file's validators unless the application names others:
             # it names them from its state, if a change made them differ (Amendment 17). CometBFT takes them for
             # H + 1 and H + 2 alike, so they are those with every change made up to H (§45.2 item 1).
-            at = self.app.validator_set(rec.height + UPDATE_DELAY).validators
+            at = self.app.validator_set(base + UPDATE_DELAY).validators
             named = [] if sorted((v.public_key, v.power) for v in at) == given else [_update(v.public_key, v.power)
                                                                                     for v in at]
             return abci.Response(init_chain=abci.ResponseInitChain(app_hash=hash_bytes(self.app.info()[1]),
@@ -532,10 +551,11 @@ class AbciApplication:
         height, app_hash = self.app.info()
         if req.query.path == "/state":
             head = self.app.query(lambda m: m.state.head_hash)
-            value: Any = {"height": height, "app_hash": app_hash, "head_hash": head}
+            value: Any = {"height": height, "app_hash": app_hash, "head_hash": head, **self._branch_of()}
         elif req.query.path == "/validators":  # the set and its shares (Amendment 17, §34.3 item 9)
             value = self.app.query(lambda m: {**validator_report(m.state, m.params, m.state.height),
-                                              **({"seats": m.seat_report()} if m.has_terms else {})})  # ADR 0015 §3.2 item 16
+                                              **({"seats": m.seat_report()} if m.has_terms else {}),  # ADR 0015 §3.2 item 16
+                                              **self._branch_of()})
         elif req.query.path == "/beacon":  # the rounds waited on, for any relayer (ADR 0009 §3 item 5)
             value = self.app.query(lambda m: None if m.beacon is None else beacon_view(m))
         elif req.query.path == "/node":
@@ -553,6 +573,11 @@ class AbciApplication:
         else:
             return abci.Response(query=abci.ResponseQuery(code=1, log="unknown path", height=height))
         return abci.Response(query=abci.ResponseQuery(code=0, value=json.dumps(value).encode(), height=height))
+
+    def _branch_of(self) -> dict[str, Any]:
+        """The network that this one is a branch of, if it is one (ADR 0017 §3.2 item 15)."""
+        return {} if self.genesis.branch is None else \
+            {"network_id": self.genesis.chain_id, "branch_of": asdict(self.genesis.branch.ancestor)}
 
     # -- state sync (Amendment 18, §35.3) ---------------------------------------------
     def list_snapshots(self, req: Any) -> Any:
@@ -746,6 +771,8 @@ def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
     app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep, named)
     # The environment is that of the version the next block is under. A node that starts from a snapshot doesn't know it
     # yet: it is asked again once the snapshot is restored.
+    if app.app.stateless and not state_sync(cmt_config):
+        raise GenesisMismatch(NO_ANCESTOR)
     if app.app.needs is not None and (app.app.info()[0] or not state_sync(cmt_config)):
         app.log("unknown version", reason=app.app.needs)
         raise versions.UnknownVersion(app.app.needs)

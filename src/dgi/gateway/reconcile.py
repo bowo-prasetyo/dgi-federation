@@ -55,7 +55,7 @@ class ReconcileError(ValueError):
 def replay(genesis: Genesis, records: Iterable[dict[str, Any]]) -> Iterator[tuple[int, str, StateMachine]]:
     """(height, app hash, state machine) after each committed block, from the genesis. The state machine
     is the same object each time: read it before asking for the next."""
-    app = Application(genesis.chain_id, BlockStore(None, genesis.chain_id, "application"), None, genesis=genesis)
+    app = Application(genesis.chain_id, BlockStore(None, genesis.chain_id, "application", genesis.start), None, genesis=genesis)
     yield (*app.info(), app.machine)
     for record in records:
         try:

@@ -1,6 +1,6 @@
 # ADR 0017: Leaving, and going on separately
 
-- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Step 1 is built, and its record accepted (2026-12-29, §10).
+- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Step 1 is built, and its record accepted (2026-12-29, §10). Step 2 is built, and its record proposed (2026-12-29, §11).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (§16 and §21 on restarts, §34 on validators, §35 on snapshots, §36 on nodes), [ADR 0012](0012-incident-containment-and-discovery.md) (what an operator's own suspension does to its work), [ADR 0016](0016-changing-the-rules.md), whose §7 item 1 left this open
 - **Date:** 2026-12-29
 - **Spec sections:** §13 (Constitutional Fork and Exit Protocol), §8.10, §18.2; the third part of Phase 5
@@ -225,3 +225,69 @@ The tests are in `tests/test_leaving.py`, and one on real CometBFT nodes in `tes
 
 - **A chain that runs already needs a new version for this** (ADR 0016 §3.3): nodes without it refuse the two operations. No network is running, so they are part of version 1.
 - **There is no command that signs them.** As for the other operations of an operator, `presence.py` has a function for each.
+
+## 11. Build record: step 2, a branch
+
+- **Status:** **Proposed** (2026-12-29), with its build. It waits for the owner.
+
+### 11.1 What was built
+
+| §3.2 and §3.3 | Where |
+|---|---|
+| The record, the name and the signatures (items 8, 9 and 11) | `consensus.py`: `Branch`, `Ancestor`, `record_hash`, `own_name`, `check_identity` |
+| The conversion (items 10 to 13) | new `branch.py`, with a table that says for every field of the state and of a node what becomes of it |
+| Keys that a validator can't use again (item 13) | `ancestor_validator_keys` in the state |
+| Starting at H + 1 (item 7) | `orderer.py`, `simnet.py`, `cometbft/app.py`, `cometbft/orderer.py`. Terms, seats and rules count from H |
+| The ancestor's snapshot (item 10) | the file `ancestor.snapshot`, beside `genesis.json` |
+| The commands (item 16) | new `branching.py`; `dgi branch plan`, `sign`, `collect` and `check` |
+| The full name and the ancestor (item 15) | the queries `/state` and `/validators`, `dgi validators`, and the reports on a ledger |
+
+A node of a branch needs `genesis.json` and `ancestor.snapshot`. It makes the conversion itself each time it starts, and stops if the result isn't the one in the genesis. A node that joins by state sync needs only `genesis.json`.
+
+### 11.2 Choices made while building
+
+1. **The conversion counts back what was counted too early.** A role is counted when it is given out, a claim when it is made, and a reveal when its deadline passes. For whoever still owed something in a workflow that ends with the branch, the count is taken back. A node that had done all of its part keeps it: its review is in, or its solution and its answer are. A reveal that was made before its deadline is counted at once, since that workflow has done its part.
+2. **A probation ends with the workflow that it waits for** (ADR 0007 §44). Its operator is then judged by its record alone, as before that workflow.
+3. **Refused as a validator's key is every key that was a validator's, or was asked for in an application, in any network before.** This also holds later in the branch: for applications and for key changes. Keys of all ancestors are kept, not only of the last.
+4. **Only a suspension by the validators can be lifted in the record.** An operator lifts its own when it comes back. A containment has an end, and the branch's validators can release it earlier.
+5. **A branch needs members, a constitution and at least `min_validator_operators` validators' operators.** Without members, its rules could never be changed.
+6. **The signatures count for neither the name nor the hash of the genesis.** A signer can make a second valid one, and it stays the same network.
+7. **`dgi branch collect` is new.** It puts signatures from several people's copies of the file together. Otherwise the file has to go from one signer to the next.
+8. **Every network's name is checked at the start, not only a branch's** (item 9). A name that ends in 32 hex digits after a "-" is refused unless they are its own record's.
+
+### 11.3 Where the build differs from the design
+
+- **A starting node can't see whether H was confirmed** (check 11 lists it among what is refused at the start). The proof is block H + 1, and a node of the branch has only the snapshot. `plan`, `sign` and `check` refuse such an H, so no signer signs it. An unsigned branch starts nowhere.
+- **`check` shows no revocations.** A revocation takes back one role in one workflow, and ends with that workflow. It does show suspensions, containments, new keys, exits, leavings, returns, and declarations or findings on who belongs together.
+
+### 11.4 The checks of §6
+
+The tests are in `tests/test_branch.py`, and those on real CometBFT nodes in `tests/test_cometbft_branch.py`.
+
+| Check | Tests |
+|---|---|
+| 7. Every field | `test_every_field_of_the_state…`; `test_a_new_field_deeper_down…` for what lies inside one |
+| 8. No loose ends, nobody blamed | `test_a_branch_at_each_height_of_a_workflow…`, two on probation, one on a calibration set. A search through the whole state for every name that only the ancestor has |
+| 9. On CometBFT, from a running network | both networks finish a workflow; the records of the operator that stays away don't change |
+| 10. Nothing counts in the other | for every operation, in every test of the suite: the same payload, in the same state, under another name is refused. `test_no_operation_of_either…`, and `test_whatever_is_signed_names_the_network_first` for messages, artifacts and logs |
+| 11. What doesn't start | `test_what_a_node_does_not_start_with`, `test_what_cannot_be_planned_or_signed` |
+| 12. A name at rest | `test_a_name_at_rest_is_kept…` |
+| 13. A branch of a branch | `test_a_branch_of_a_branch` |
+| 14. From a network that stopped | in the simulator and on CometBFT, with half of the power gone |
+| 15. Replay, state sync and restart | in the simulator and on CometBFT: also a node that lost its ledger, and one without the snapshot, which is refused |
+| 16. Random events | 150 blocks of members, validators and votes, then 150 on the branch and 50 on the ancestor; and workflows at every stage at once. Two seeds each |
+| 17 and 18 | @17@ |
+| 19. Faults put in one at a time | @19@ |
+
+Beyond §6: terms, seats and rule changes run in a branch exactly as in a new network, only counted from H; and a branch that lost its last commit goes on by the usual recovery (ADR 0007 §16).
+
+**The suite:** @suite@
+
+### 11.5 What to know before using it
+
+- **The conversion must stay as it is.** A later release that changed it couldn't start a branch from its first block any more. It would need the old one too, as for every other rule.
+- **A later release also has to name the source hash that the branch's record names**, in `KNOWN` (ADR 0016 §3.3). Otherwise it can't replay the branch.
+- **Keep `ancestor.snapshot`.** Without it, a node can join only by state sync, as long as somebody offers a snapshot of the branch.
+- **`genesis_time` isn't part of the record**, since it changes nothing in the state. With different ones, nodes can't agree on the first block, so the group uses one file.
+- **A branch keeps the ancestor's drand beacon** unless the choices name another.
+- **There is no coin yet, so nothing refuses an ancestor that has one** (§5). That comes with Phase 6.

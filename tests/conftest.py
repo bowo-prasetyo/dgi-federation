@@ -30,7 +30,13 @@ _malformed_seen: set[str] = set()  # the operations checked in the current modul
 
 
 def _check_malformed_on_apply() -> None:
-    from malformed import check_fits, check_malformed, check_resigned, log_signatures
+    from malformed import (
+        check_fits,
+        check_malformed,
+        check_other_network,
+        check_resigned,
+        log_signatures,
+    )
 
     from dgi.registry import (
         CODE_APPLIED,
@@ -55,6 +61,7 @@ def _check_malformed_on_apply() -> None:
                 _malformed_seen.add(operation)
                 MALFORMED_CHECKED[operation] = MALFORMED_CHECKED.get(operation, 0) + \
                     check_malformed(self, operation, payload)
+                check_other_network(self, operation, payload)
                 RESIGNED_CHECKED[operation] = RESIGNED_CHECKED.get(operation, 0) + \
                     check_resigned(self, operation, payload)
         result = real(self, operation, payload, context)

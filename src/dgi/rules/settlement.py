@@ -171,7 +171,8 @@ class SettlementRules:
                 self._settle_answers(wf, height)
             self.touched["workflows"].add(wid)
 
-    def _pending_answers(self, wf: WorkflowState) -> list[str]:
+    @staticmethod
+    def _pending_answers(wf: WorkflowState) -> list[str]:
         """The solving roles of a workflow with a real check whose answer is still owed: contributed,
         neither on the ledger nor missed. They count toward ``G_max`` from the contribution on, so
         a role turning from open to answer-pending never raises the count (§10.6.3 item 11)."""

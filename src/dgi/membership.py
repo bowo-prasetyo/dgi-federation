@@ -94,7 +94,7 @@ class MemberRules:
         for op, key in self.governance.members if self.governance is not None else ():
             if self.state.operators.setdefault(op, key) != key:
                 raise GenesisError(f"operator {op} is given two keys")
-            self._admit_member(op, 0)
+            self._admit_member(op, self.start)  # type: ignore[attr-defined]
 
     # -- reading ---------------------------------------------------------------------------------------------
     def member_standing(self, height: int) -> dict[str, str | None]:
