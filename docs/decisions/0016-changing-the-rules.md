@@ -392,7 +392,7 @@ The tests are in `tests/test_versions.py`, and one on real CometBFT nodes in `te
 | 20. Schemas, malformed and repeated copies | The suite checks them for every operation, the new one included |
 | 21. Each rule taken out alone | 35 faults were put in, one at a time, and each made a test fail. Six did so only after the tests were improved, and a seventh showed a line that did nothing, which was removed |
 
-The full suite passes (2,336 tests; one skipped), and so do the test files that need a CometBFT binary (115 tests). The two mock experiments give the same results as before the change.
+The full suite passes (2,344 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.
 
 ### 12.5 A fault found on the way
 
