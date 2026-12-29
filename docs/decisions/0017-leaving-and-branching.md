@@ -281,7 +281,7 @@ The tests are in `tests/test_branch.py`, and those on real CometBFT nodes in `te
 
 Beyond §6: terms, seats and rule changes run in a branch exactly as in a new network, only counted from H; and a branch that lost its last commit goes on by the usual recovery (ADR 0007 §16).
 
-**The suite:** @suite@
+**The suite:** 2,434 passed and 1 skipped without a CometBFT binary, and 125 passed, none skipped, in the files that CI runs with one.
 
 ### 11.5 What to know before using it
 
