@@ -9,6 +9,10 @@ and formulas. So the genesis, and each new version of the software, names the en
 isn't a package: it is the OpenSSL that ``cryptography`` was built with. **To change a library:** change it there and in
 ``pyproject.toml``. If the results stay the same, add the libraries before the change to ``replaces``: then a network that
 names those runs this release too, and its validators can change to it one at a time.
+
+``checkers`` in the same file is another list: what a checker runs a solution's tests with (ADR 0016 §15). No block depends on
+it, since no validator runs those tests, so the environment doesn't name it and a validator doesn't look at it. A checker needs
+both lists (:func:`check_checker`).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ MAX_LIBRARIES = 64
 _FILE = json.loads((Path(__file__).parent / "libraries.json").read_text(encoding="utf-8"))
 LIBRARIES: dict[str, str] = _FILE["libraries"]
 REPLACES: list[dict[str, str]] = _FILE["replaces"]
+CHECKERS: dict[str, str] = _FILE["checkers"]
 
 
 class EnvironmentMismatch(RuntimeError):
@@ -83,6 +88,27 @@ def not_as_made_for() -> list[str]:
     """Which libraries of this process aren't those that this release is made for."""
     here = current()["libraries"]
     return [f"{k}: {here[k]!r}, not {v!r}" for k, v in sorted(LIBRARIES.items()) if k in here and here[k] != v]
+
+
+def checker_not_as_made_for() -> list[str]:
+    """Why this process can't attest what it checked: a library, or a package that runs the tests, isn't the one that this
+    release is made for. The packages are looked up each time: every test run is a new process, which takes what is there."""
+    out = not_as_made_for()
+    for name, version in sorted(CHECKERS.items()):
+        try:
+            here = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            out.append(f"{name} isn't installed, and must be {version!r}")
+            continue
+        if here != version:
+            out.append(f"{name}: {here!r}, not {version!r}")
+    return out
+
+
+def check_checker() -> None:
+    """Refuse to work as a checker unless this process has exactly what this release checks with."""
+    if differ := checker_not_as_made_for():
+        raise EnvironmentMismatch("a checker needs exactly the versions its release is made for (ADR 0016 §15): " + "; ".join(differ))
 
 
 def differences(named: dict[str, Any], *, exactly: bool = False, seed: bool = True) -> list[str]:

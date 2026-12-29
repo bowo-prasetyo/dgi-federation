@@ -28,6 +28,7 @@ from .consensus import Genesis
 from .gateway import Gateway, GatewayPolicy, OrdererSource
 from .keys import KeyPair
 from .node import FederationNode, LogicalClock
+from .environment import check_checker
 from .provenance import (SYNTHETIC_DATA_VALUES, ModelProvenance, NodeSpec, RuntimeProvenance, dependency_versions,
                          derive_runtime, provenance_differences, software_hash)
 from .providers import ModelProvider, build_provider
@@ -321,6 +322,8 @@ def build_federation(cfg: FederationConfig, tasks: list[Task], *, state_dir: Pat
     ``checker_operators``: the genesis's list of checker operators (Amendment 10). By default, the
     operators of the config's checkers, with their keys; ``()`` for the open mode (Amendment 8).
     """
+    if cfg.checkers:
+        check_checker()  # before anything starts, not at the first attestation (ADR 0016 §15)
     keys: dict[str, KeyPair] = {}  # one key per name, so an operator running several nodes keeps one key
 
     def key(name: str) -> KeyPair:

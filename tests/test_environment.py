@@ -15,7 +15,9 @@ from test_validators import NET
 
 from dgi import environment, versions
 from dgi.canonical import hash_value
+from dgi.config import build_federation, load_config
 from dgi.environment import (
+    CHECKERS,
     LIBRARIES,
     OPENSSL,
     EnvironmentMismatch,
@@ -24,6 +26,7 @@ from dgi.environment import (
     pinned,
 )
 from dgi.keys import KeyPair
+from dgi.operations import build_attestation
 from dgi.rule_changes import build_ready
 
 ROOT = Path(__file__).parents[1]
@@ -54,12 +57,12 @@ def test_the_package_requires_exactly_the_listed_versions():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     required = [*project["dependencies"], *project["optional-dependencies"]["cometbft"]]
     exact = {name_of(r): r.split("==")[1] for r in required if "==" in r}
-    assert exact == {k: v for k, v in LIBRARIES.items() if k != OPENSSL}
-    assert {name_of(r) for r in required} - set(exact) == {"pytest"}
+    assert len(exact) == len(required) and not set(CHECKERS) & set(LIBRARIES)
+    assert exact == {**CHECKERS, **{k: v for k, v in LIBRARIES.items() if k != OPENSSL}}
 
 
 def test_this_process_has_the_listed_versions():
-    assert environment.not_as_made_for() == []
+    assert environment.not_as_made_for() == environment.checker_not_as_made_for() == []
     assert set(LIBRARIES) - set(environment.installed()) <= {"protobuf"}  # which only a validator needs
 
 
@@ -76,6 +79,12 @@ def test_no_library_that_the_source_uses_is_left_out():
     assert found - set(LIBRARIES) == NOT_JUDGING
     needs = {name_of(r) for k in environment.installed() if k != OPENSSL for r in metadata.requires(k) or [] if "extra ==" not in r}
     assert needs - set(LIBRARIES) <= LEFT_OUT
+
+
+def test_nothing_that_runs_the_tests_is_left_out():
+    needs = {name_of(r) for k in CHECKERS for r in metadata.requires(k) or []
+             if "extra ==" not in r and "win32" not in r and 'python_version < "3.11"' not in r}
+    assert needs <= set(CHECKERS)
 
 
 def test_the_list_is_under_the_hash_of_the_source():
@@ -155,6 +164,56 @@ def test_only_the_libraries_voted_on_are_ready(here, monkeypatch):
     monkeypatch.setattr(environment, "REPLACES", [old])
     with pytest.raises(ValueError, match="another environment: this release is made for cryptography"):
         ready(environment={**pinned(), "libraries": old})
+
+
+# -- a checker that differs (§15) ----------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def packages(monkeypatch):
+    """Make the installed packages these ones (None: not installed)."""
+    real = metadata.version
+
+    def set_to(**changed: str | None) -> None:
+        def version(name: str) -> str:
+            if name in changed and changed[name] is None:
+                raise metadata.PackageNotFoundError(name)
+            return changed.get(name) or real(name)
+        monkeypatch.setattr(metadata, "version", version)
+    return set_to
+
+
+def attest() -> dict:
+    return build_attestation(NET, workflow_id="wf-1", checker_id="ck", checker_key=KeyPair.from_seed(b"2" * 32), outcomes={})
+
+
+def test_a_checker_with_another_version_of_anything_signs_nothing(here, packages):
+    assert attest()["signature"]
+    for name, version in CHECKERS.items():
+        for other in ("0.0.1", "999.0"):  # a newer one can judge otherwise too
+            packages(**{name: other})
+            with pytest.raises(EnvironmentMismatch, match=f"checker needs exactly .*{name}: '{other}', not '{re.escape(version)}'"):
+                attest()
+        packages(**{name: None})
+        with pytest.raises(EnvironmentMismatch, match=f"{name} isn't installed"):
+            attest()
+    packages()
+    for name in LIBRARIES:  # sympy decides the formulas that are left to checkers
+        here(**{name: "0.0.1"})
+        with pytest.raises(EnvironmentMismatch, match=f"{re.escape(name)}: '0.0.1', not"):
+            attest()
+
+
+def test_a_validator_does_not_look_at_what_checkers_use(here, packages):
+    packages(pytest="0.0.1", pluggy=None)
+    check(pinned())
+    assert not set(pinned()["libraries"]) & set(CHECKERS)
+
+
+def test_a_federation_whose_checkers_differ_does_not_start(packages, tmp_path):
+    packages(pytest="8.0.0")
+    with pytest.raises(EnvironmentMismatch, match="pytest: '8.0.0', not"):
+        build_federation(load_config(ROOT / "configs" / "genesis-mock.toml"), [], state_dir=tmp_path / "state")
+    assert not (tmp_path / "state").exists()  # nothing was registered, and nothing started
 
 
 # -- what a genesis or a proposal may name -------------------------------------------------------------------------------------------

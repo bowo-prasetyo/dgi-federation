@@ -23,8 +23,12 @@ dependencies = [
     "referencing==0.37.0",
     "rpds-py==2026.9.1",
     "sympy==1.14.0",
-    # Used by the objective code-verification adapter.
-    "pytest>=8",
+    # What checkers run a solution's tests with: exactly the versions of "checkers" in the same file (ADR 0016 §15).
+    "iniconfig==2.3.1",
+    "packaging==26.3",
+    "pluggy==1.6.0",
+    "pygments==2.21.0",
+    "pytest==9.1.1",
 ]
 
 [project.optional-dependencies]
