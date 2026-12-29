@@ -1,6 +1,6 @@
 # ADR 0017: Leaving, and going on separately
 
-- **Status:** **Proposed** (2026-12-29), as a design. Nothing is built. The owner decides on §8.
+- **Status:** **Accepted** (2026-12-29), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-29. Nothing is built.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (§16 and §21 on restarts, §34 on validators, §35 on snapshots, §36 on nodes), [ADR 0012](0012-incident-containment-and-discovery.md) (what an operator's own suspension does to its work), [ADR 0016](0016-changing-the-rules.md), whose §7 item 1 left this open
 - **Date:** 2026-12-29
 - **Spec sections:** §13 (Constitutional Fork and Exit Protocol), §8.10, §18.2; the third part of Phase 5
@@ -149,6 +149,8 @@ A change that they can't accept passes. It waits 30 days (ADR 0016 §3.2 item 7)
 6. **Who may use the name "DGI Federation"** outside the ledger.
 
 ## 8. The owner's decisions
+
+All six were decided as recommended (2026-12-29).
 
 1. **What does a branch take along?** Recommended: **names, keys and records, with everybody away until they join** (§3.2 items 10 and 11). The alternatives are an empty start that only names its ancestor, which is simpler, but then anybody can take a name that somebody else had, and records and suspensions are lost; or a full copy, which claims people who never agreed (§2 item 2).
 2. **What happens to unfinished work?** Recommended: **it ends in the branch without blame** (item 12). The alternative is to go on with it where all its participants join. But hidden tests are then known from the other side, and somebody has to wait for everyone.
