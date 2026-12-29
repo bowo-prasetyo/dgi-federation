@@ -1304,6 +1304,8 @@ def test_the_relay_command_resubmits_a_round_the_node_did_not_accept(monkeypatch
                 queries["n"] += 1
                 if queries["n"] == 3:
                     return self.reply({"error": {"code": -32603, "message": "Internal error"}}, 500)
+                if queries["n"] == 4:  # no answer, which doesn't say that there is no chain
+                    return self.reply({"result": {"response": {"code": 1, "log": "a block is being committed: ask again"}}})
                 view = {"network_id": "net", "chain": tb.chain.to_dict(), "rounds": [100, 101, 102, 103],
                         "rounds_total": 4, "max_beacon_rounds_per_block": 2, "backlog": {}}
                 return self.reply({"result": {"response": {"value": base64.b64encode(_json.dumps(view).encode()).decode()}}})
@@ -1333,7 +1335,7 @@ def test_the_relay_command_resubmits_a_round_the_node_did_not_accept(monkeypatch
 
     def after_pass(_seconds):
         passes.append(list(sent))
-        if len(passes) == 4:
+        if len(passes) == 5:
             raise Done
 
     monkeypatch.setattr(time, "sleep", after_pass)
@@ -1341,11 +1343,11 @@ def test_the_relay_command_resubmits_a_round_the_node_did_not_accept(monkeypatch
         main(["beacon-relay", "--rpc", node_url, "--every", "1"])
     assert passes[0] == [(100, "refuse"), (101, "full")]  # neither accepted; the full mempool ends the pass
     assert passes[1] == passes[0] + [(100, "ok"), (101, "cache")]  # both tried again; both now count
-    assert passes[2] == passes[1]  # /beacon could not be read: nothing sent, and the command goes on
-    assert passes[3] == passes[2] + [(102, "ok"), (103, "ok")]  # 100 and 101 are not sent again
+    assert passes[3] == passes[2] == passes[1]  # /beacon could not be read: nothing sent, and the command goes on
+    assert passes[4] == passes[3] + [(102, "ok"), (103, "ok")]  # 100 and 101 are not sent again
     out, err = capsys.readouterr()
     assert "round 100: not accepted, to be tried again (check code 1: refused for now)" in err
-    assert "mempool is full" in err and "could not be read" in err
+    assert "mempool is full" in err and "could not be read" in err and "ask again" in err
     assert "round 101: submitted (already in the node's mempool)" in out
 
 

@@ -109,6 +109,7 @@ BYZANTINE = "byzantine.json"
 CRASH = "crash.json"
 CRASH_POINTS = ("finalize", "before_commit", "commit_write", "committed")
 LOG = "abci.log"
+COMMIT_WAIT_S = 5.0  # how long a query waits for the commit of a block already executed
 
 
 def _update(public_key: bytes, power: int) -> Any:
@@ -320,6 +321,7 @@ class AbciApplication:
             self.kept = kept_operations(home, genesis)
         self.pool = Mempool(MAX_MEMPOOL_TXS, MAX_MEMPOOL_BYTES)
         self.lock = threading.RLock()
+        self._saved = threading.Condition(self.lock)  # no block is between FinalizeBlock and Commit
         self._finalized: Block | None = None
 
     # -- logging, for the tests and the build record --------------------------------
@@ -514,6 +516,7 @@ class AbciApplication:
         if self._finalized is not None:
             recheck(self.app, self.pool, self._finalized)
             self._finalized = None
+            self._saved.notify_all()
         return abci.Response(commit=abci.ResponseCommit())
 
     def query(self, req: Any) -> Any:
@@ -521,7 +524,11 @@ class AbciApplication:
         registry's head hash. ``/workflow`` (data: its id): its registration height, seed delay,
         outcome, and for each role held now, the holder, its grant and its deadline. ``/beacon``: on a drand network, its chain and the rounds
         waited on and not recorded (ADR 0009 §3 item 5). ``/node`` (data:
-        its id): its operator, key, status at the next height, suspensions and exit (Amendment 19)."""
+        its id): its operator, key, status at the next height, suspensions and exit (Amendment 19). Between ``FinalizeBlock``
+        and ``Commit`` the state is that of a block not committed yet, so a query then waits for the commit."""
+        if not self._saved.wait_for(lambda: self._finalized is None, COMMIT_WAIT_S):
+            return abci.Response(query=abci.ResponseQuery(code=1, log="a block is being committed: ask again",
+                                                          height=self.app.info()[0]))
         height, app_hash = self.app.info()
         if req.query.path == "/state":
             head = self.app.query(lambda m: m.state.head_hash)

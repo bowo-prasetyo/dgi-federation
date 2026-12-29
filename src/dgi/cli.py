@@ -693,7 +693,10 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
     submitted: set[int] = set()
     while True:
         try:
-            value = get("abci_query", path='"/beacon"')["response"].get("value")
+            answer = get("abci_query", path='"/beacon"')["response"]
+            if answer.get("code"):  # no answer, not that there is no chain
+                raise RuntimeError(answer.get("log"))
+            value = answer.get("value")
         except (OSError, ValueError, RuntimeError) as e:
             if not args.every:
                 raise

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -23,7 +24,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from dgi import environment
-from dgi.cometbft.app import GenesisMismatch, load_genesis
+from dgi.cometbft import app as abci_app
+from dgi.cometbft.app import AbciApplication, GenesisMismatch, load_genesis
+from dgi.cometbft.proto.tendermint.abci import types_pb2 as abci
 from dgi.cometbft.recovery import (
     PACKAGE,
     load_package,
@@ -153,6 +156,34 @@ def test_a_validator_in_another_environment_refuses_to_start(tmp_path):
     assert "sympy: " in start(other)
     assert start(other, sync=True) is None
     assert "must name the environment" in start(None)
+
+
+def test_a_query_never_shows_a_block_before_it_is_committed(tmp_path, monkeypatch):
+    """CometBFT may ask between ``FinalizeBlock`` and ``Commit``, when the state is already that of the new block."""
+    app = AbciApplication(tmp_path / "app", _load(tmp_path, _doc()))
+    asked = threading.Event()
+
+    def ask() -> dict:
+        asked.set()
+        r = app.handle(abci.Request(query=abci.RequestQuery(path="/state"))).query
+        return {"code": r.code, "log": r.log, **(json.loads(r.value) if r.value else {})}
+
+    before = ask()
+    block = abci.RequestFinalizeBlock(height=1, hash=b"h" * 32, proposer_address=b"p" * 20)
+    block.time.seconds = 1_700_000_000
+    app.handle(abci.Request(finalize_block=block))
+    monkeypatch.setattr(abci_app, "COMMIT_WAIT_S", 0.05)
+    assert ask() == {"code": 1, "log": "a block is being committed: ask again"}  # no commit comes: it doesn't wait for ever
+    monkeypatch.setattr(abci_app, "COMMIT_WAIT_S", 30)
+    got, asked = [], threading.Event()
+    waiting = threading.Thread(target=lambda: got.append(ask()))
+    waiting.start()
+    assert asked.wait(10)
+    time.sleep(0.2)
+    assert not got
+    app.handle(abci.Request(commit=abci.RequestCommit()))
+    waiting.join(10)
+    assert before["height"] == 0 and got[0]["height"] == 1 and got == [ask()]
 
 
 # Real keys: the genesis takes an operator key only in its canonical text (ADR 0007 §39).

@@ -393,3 +393,7 @@ The tests are in `tests/test_versions.py`, and one on real CometBFT nodes in `te
 | 21. Each rule taken out alone | 35 faults were put in, one at a time, and each made a test fail. Six did so only after the tests were improved, and a seventh showed a line that did nothing, which was removed |
 
 The full suite passes (2,336 tests; one skipped), and so do the test files that need a CometBFT binary (115 tests). The two mock experiments give the same results as before the change.
+
+### 12.5 A fault found on the way
+
+CometBFT executes a block first and commits it a moment later. A question to a validator between the two got the new block's state, labelled with the height before. This was so before this step; CI showed it in a test of the seats. Such a question now waits for the commit, at most 5 seconds, and is then told to ask again. `dgi beacon-relay` does so. The test is `test_a_query_never_shows_a_block_before_it_is_committed`.
