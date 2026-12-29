@@ -290,7 +290,7 @@ class AbciApplication:
     """The handlers. ``home`` holds the application's store; ``genesis`` is CometBFT's."""
 
     def __init__(self, home: Path, genesis: Genesis, snapshot_interval: int = SNAPSHOT_INTERVAL,
-                 snapshot_keep: int = SNAPSHOT_KEEP, environment: dict[str, str] | None = None) -> None:
+                 snapshot_keep: int = SNAPSHOT_KEEP, environment: dict[str, Any] | None = None) -> None:
         self.home, self.genesis = home, genesis
         home.mkdir(parents=True, exist_ok=True)
         self.store = BlockStore(home / "application.sqlite", genesis.chain_id, "application")

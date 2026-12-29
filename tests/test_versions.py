@@ -83,14 +83,15 @@ def test_a_version_is_the_next_one_and_alone_in_its_proposal(knows):
     for number in (1, 0, True, "2", None):
         c.refused(PROPOSE, c.names(number=number), "a version is")
     for bad in ({"source_hash": None}, {"source_hash": "sha256:x"}, {"environment": None}, {"environment": {}}, {"more": 1},
-                {"environment": {**ENV, "sympy": 1}}, {"environment": {**ENV, "sympy": ""}}, {"environment": {**ENV, "sympy": "1" * 65}},
-                {"environment": {**ENV, "pythonhashseed": "1"}}, {"environment": {**ENV, "numpy": "1"}}):
+                {"environment": {**ENV, "python": 3}}, {"environment": {**ENV, "libraries": {}}},
+                {"environment": {**ENV, "libraries": {"sympy": 1}}}, {"environment": {**ENV, "pythonhashseed": "1"}},
+                {"environment": {**ENV, "numpy": "1"}}):
         c.refused(PROPOSE, c.names(**bad), "a version is")
     for to in (2, NEW_TEXT, [TWO], None):
         c.refused(PROPOSE, c.proposal(changes=[{"name": VERSION, "from": FIRST, "to": to}]), "a version is")
     c.refused(PROPOSE, c.proposal(changes=[{"name": VERSION, "from": {**FIRST, "number": 2}, "to": TWO}]), "isn't")
     c.refused(PROPOSE, c.proposal(changes=[*c.change(constitution=NEW_TEXT), *c.names()["body"]["changes"]]), "alone in its proposal")
-    good = c.names()
+    good = c.names(environment={**ENV, "libraries": {**ENV["libraries"], "numpy": "2.0"}})  # a later release may need more
     assert good["body"]["kind"] == "rule"
     c.ok((PROPOSE, good))
 
@@ -223,9 +224,9 @@ def test_another_build_with_the_same_number_is_not_ready(knows):
 
 def test_a_release_in_another_environment_is_not_ready(knows):
     c = Versions()
-    env = {**ENV, "sympy": "9.9"}
+    env = {**ENV, "libraries": {**ENV["libraries"], "sympy": "9.9"}}
     cid = c.accepted(environment=env)
-    with pytest.raises(ValueError, match="another environment: sympy: .*not '9.9'"):
+    with pytest.raises(ValueError, match="another environment: this release is made for sympy .*not '9.9'"):
         c.says_ready(cid, "op-0", version={**TWO, "environment": env})
 
 
@@ -284,7 +285,7 @@ def test_a_node_that_will_not_run_it_says_so_as_soon_as_it_is_accepted(knows, mo
     knows(1, 2)
     assert warned(application(c), accepted + 3) == []
     elsewhere = application(c)
-    elsewhere.environment = {**ENV, "sympy": "9.9"}  # the genesis's; this process isn't in the version's either
+    elsewhere.environment = {**ENV, "python": "9.9"}  # the genesis's; this process isn't in the version's either
     monkeypatch.setattr(environment, "current", lambda: elsewhere.environment)
     assert ["another environment" in x for x in warned(elsewhere, accepted + 3)] == [True]
     monkeypatch.undo()
@@ -550,9 +551,9 @@ def test_the_hash_of_the_source_is_of_every_file(tmp_path, monkeypatch, capsys):
     assert same == versions.source_hash()
     assert main(["version"]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "release": "0.1.0.dev0", "knows": {"1": []}, "source_hash": same, "environment": ENV}
+        "release": "0.1.0.dev0", "knows": {"1": []}, "source_hash": same, "environment": ENV, "installed_otherwise": []}
     monkeypatch.setattr(versions, "__file__", str(tmp_path / "dgi" / "versions.py"))
-    for name in ("rules/roles.py", "schemas/operations/declareReady.schema.json"):
+    for name in ("libraries.json", "rules/roles.py", "schemas/operations/declareReady.schema.json"):
         path = tmp_path / "dgi" / name
         path.write_text(path.read_text() + "\n")
         assert versions.source_hash() != same

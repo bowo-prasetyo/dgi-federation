@@ -150,10 +150,10 @@ def test_a_validator_in_another_environment_refuses_to_start(tmp_path):
                 proc.communicate()
 
     named = environment.pinned()
-    other = {**named, "sympy": "0.0.1"}
+    other = {**named, "libraries": {**named["libraries"], "cryptography": "42.0.0"}}
     assert start(named) is None
     assert "not the one the genesis names" in (why := start(named, seed="1")) and "pythonhashseed" in why
-    assert "sympy: " in start(other)
+    assert "this release is made for cryptography" in start(other)
     assert start(other, sync=True) is None
     assert "must name the environment" in start(None)
 
