@@ -84,16 +84,24 @@
                             "type": "object",
                             "additionalProperties": false,
                             "required": [
-                              "mpmath",
+                              "libraries",
                               "python",
-                              "pythonhashseed",
-                              "sympy"
+                              "pythonhashseed"
                             ],
                             "properties": {
-                              "mpmath": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
+                              "libraries": {
+                                "type": "object",
+                                "minProperties": 1,
+                                "maxProperties": 64,
+                                "propertyNames": {
+                                  "minLength": 1,
+                                  "maxLength": 64
+                                },
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64
+                                }
                               },
                               "python": {
                                 "type": "string",
@@ -101,14 +109,7 @@
                                 "maxLength": 64
                               },
                               "pythonhashseed": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
-                              },
-                              "sympy": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
+                                "const": "0"
                               }
                             }
                           },
@@ -215,16 +216,24 @@
                         "type": "object",
                         "additionalProperties": false,
                         "required": [
-                          "mpmath",
+                          "libraries",
                           "python",
-                          "pythonhashseed",
-                          "sympy"
+                          "pythonhashseed"
                         ],
                         "properties": {
-                          "mpmath": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
+                          "libraries": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "maxProperties": 64,
+                            "propertyNames": {
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            }
                           },
                           "python": {
                             "type": "string",
@@ -232,14 +241,7 @@
                             "maxLength": 64
                           },
                           "pythonhashseed": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "sympy": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
+                            "const": "0"
                           }
                         }
                       },

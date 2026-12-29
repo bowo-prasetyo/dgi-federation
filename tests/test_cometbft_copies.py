@@ -96,6 +96,8 @@ def test_a_killed_gateway_and_a_lost_disk_cost_no_workflow_and_blame_nobody(cfg,
         assert set(nodes.stop()) == {0} and "Error" not in nodes.output(), nodes.output()
         top = d.net.committed(0) + 3
         d.net.wait_height(top + 1, 0)
+        # As they are now: once one gateway is stopped, the others find it silent.
+        before = {g: d.log(i) for i, g in enumerate(d.ids)}
         assert [d.stop(i) for i in range(3)] == [0, 0, 0] and "Error" not in d.output(), d.output()
         registry.orderer.follow()
         logs, blocks = {g: d.log(i) for i, g in enumerate(d.ids)}, list(registry.orderer.app.store.records())
@@ -105,8 +107,8 @@ def test_a_killed_gateway_and_a_lost_disk_cost_no_workflow_and_blame_nobody(cfg,
         assert not report["receipts_not_in_a_log"], report["receipts_not_in_a_log"]
         assert {p["reason"] for p in report["broken_promises"]} <= {"not_held"}  # the disk that was lost, if it was asked
         # At the height of a last look, every copy of the open workflow has been proved.
-        looks = sorted({x["event"]["body"]["view"]["height"] for x in logs[d.ids[one]] if x["event"]["kind"] == "copies"})
-        found = availability(d.genesis, [b for b in blocks if b["height"] <= looks[-1]], logs)
+        looks = sorted({x["event"]["body"]["view"]["height"] for x in before[d.ids[one]] if x["event"]["kind"] == "copies"})
+        found = availability(d.genesis, [b for b in blocks if b["height"] <= looks[-1]], before)
         mine = [a for a in found["artifacts"] if a["workflow_id"] == wid]
         assert len(mine) == 3 and {a["state"] for a in mine if d.ids[one] in a["gateways"]} == {"available"}, found
         assert any(x["content_hash"] == digest and x["repaired_from"] == d.ids[other] for x in found["losses"])

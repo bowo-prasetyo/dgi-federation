@@ -107,8 +107,7 @@ def build_ready(network_id: str, *, operator_id: str, operator_key: KeyPair, cha
             raise ValueError(f"version {version['number']} is the release with source hash {version['source_hash']}. This one "
                              f"has {versions.RUNNING} and knows {', '.join(map(str, versions.KNOWN))}: it isn't ready for it")
         # Not the hash seed: that is a setting of the validator's process, which checks it, and this may be another one.
-        here = {"pythonhashseed": environment.current()["pythonhashseed"]}
-        if differ := environment.differences({**version["environment"], **here}):
+        if differ := environment.differences(version["environment"], exactly=True, seed=False):
             raise ValueError(f"version {version['number']} needs another environment: {'; '.join(differ)}")
     return _signed(network_id, READY, {"network_id": network_id, "operator_id": operator_id, "change_id": change_id,
                                        "number": number, "version": version["number"],
@@ -293,7 +292,7 @@ class ChangeRules:
         elif name == VERSION:
             if not versions.is_version(to):
                 raise _error("a version is {number, source_hash, environment}: its number, the hash of the release's source, and "
-                             f"the versions of {', '.join(environment.KEYS)} that it needs")
+                             "the environment it needs: {python, pythonhashseed, libraries}")
             if to["number"] != self.version + 1:
                 raise _error(f"the next version is {self.version + 1}")
         elif isinstance(self.rule(name), bool):

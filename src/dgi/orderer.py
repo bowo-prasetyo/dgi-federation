@@ -496,7 +496,7 @@ class Application:
         self._restoring: _Restoring | None = None
         # The genesis's environment, if this process has to keep to one (ADR 0007 §11.5 item 3); and why it can't run
         # the next block, if it can't (ADR 0016 §3.3 item 20): then it does nothing more.
-        self.environment: dict[str, str] | None = None
+        self.environment: dict[str, Any] | None = None
         self.needs: str | None = None
         self._version_warned: str | None = None  # the change that this process has warned of
 

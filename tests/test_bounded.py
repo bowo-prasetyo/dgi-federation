@@ -306,5 +306,5 @@ def test_a_process_with_another_hash_seed_refuses_the_environment():
     assert run("0").returncode == 0
     refused = run("1")
     assert refused.returncode != 0 and "EnvironmentMismatch" in refused.stderr and "pythonhashseed" in refused.stderr
-    assert "sympy" in run("0", json.dumps({**environment.pinned(), "sympy": "0.0.1"})).stderr
+    assert "sympy" in run("0", json.dumps({**environment.pinned(), "libraries": {"sympy": "0.0.1"}})).stderr
     assert run("0", json.dumps({})).returncode != 0  # no environment named

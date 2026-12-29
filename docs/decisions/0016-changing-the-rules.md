@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29).
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29). A second one, the exact libraries (§14), is accepted (2026-12-29).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -442,3 +442,56 @@ The owner found it: a vote names the hash of a release's source, but only the ve
 | The early warning, once, and only when it is true | `test_a_node_that_will_not_run_it_says_so_as_soon_as_it_is_accepted`, `test_a_node_that_has_stopped_says_only_that` |
 
 20 faults were put in, one at a time, and each made a test fail; five did so only after the tests were improved. The full suite passes (2,349 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.
+
+## 14. Amendment: the libraries are part of the release
+
+- **Status:** **Accepted** (2026-12-29), by the owner, with its build. It extends §3.3 item 18 and [ADR 0007](0007-consensus-boundary.md) §11.5 item 3, and builds what ADR 0007 §5.4 and §10 already say: validators run the same library versions.
+
+### 14.1 The gap
+
+The owner found it. The hash of the source covers only this package, and the environment named only Python, sympy, mpmath and the hash seed. Other libraries also decide what a block's result is, and any version of most of them was accepted:
+
+| Library | What it decides |
+|---|---|
+| `cryptography`, with the OpenSSL built into it | which signatures count |
+| `jsonschema` and what it needs | whether registrations, checkpoints, grants and verification records are accepted |
+| `py-arkworks-bls12381` | which beacon rounds count |
+| `protobuf` | nothing by itself: it carries CometBFT's messages |
+
+ADR 0007 says that Ed25519 libraries differ on some signatures, and that every validator runs the same pinned library. Nothing pinned or checked it. No real difference is known: the oldest versions allowed until now (cryptography 42.0.0, jsonschema 4.20.0) gave the same answers as today's on 2,594 edge cases of signatures and in five test files.
+
+### 14.2 What was built
+
+1. **One list, `src/dgi/libraries.json`,** has the exact version of each of these libraries and of what they need, and the OpenSSL that `cryptography` was built with. It is part of the source, so its hash is what a vote on a release names (§13).
+2. **`pyproject.toml` requires exactly those versions.** Tests check that the two agree, that the source imports no other library that could matter, and that no listed library needs one that is left out.
+3. **The environment names them.** It is now `{python, pythonhashseed, libraries}`, in the genesis and in a proposal of a new version. The ledger checks only the form of the list. So a later release can need other libraries, and today's nodes still accept its proposal.
+4. **A validator refuses to start** if a library in its process isn't the one its release is made for, or if its release is made for other libraries than those the network named. It reads what is installed once, when it starts. `build_ready` refuses for the same reasons.
+5. **A correction can change a library without a vote.** Its list names the libraries it replaces, under `replaces`. It then runs on a network that named those. The validators can update one at a time.
+6. **`dgi version` shows the list**, and under `installed_otherwise` what is installed in another version.
+
+### 14.3 What to know
+
+- **A security fix in a library needs a release of this software**, with the new version in both files and the old list in `replaces`. It needs no vote. While validators change over, both versions are in use, and the release's authors vouch that the results are the same. If they aren't, it has to be a new version, with a vote.
+- **After version 1, such a release must also name the voted release's hash** in `KNOWN` (§13).
+- **A new version with other libraries** can list the ones before it in `replaces` too. Its validators can then change during the wait. If it can't, because results differ, they all restart when it starts (§12.3).
+- **Version numbers are checked, not files.** A library that was changed but kept its number isn't noticed.
+- **Only validators check it.** A gateway or another follower compares its results with the app hashes, as before.
+- **Of Python, only the first two numbers count**, as before, so its security fixes need nothing.
+- **A genesis written before this is refused**, because its environment has another form. No network is known to run on one.
+- **`pip install` now asks for exact versions.** Whoever uses this package next to others may need an environment of its own for it.
+
+### 14.4 Tests
+
+They are in `tests/test_environment.py`, unless another file is named.
+
+| What | Test |
+|---|---|
+| The two lists agree, and nothing that matters is left out | `test_the_package_requires_exactly_the_listed_versions`, `test_no_library_that_the_source_uses_is_left_out`, `test_this_process_has_the_listed_versions` |
+| Each library, in another version, stops the validator | `test_a_process_with_another_version_of_any_library_is_refused`; the validator's own process in `tests/test_restart_genesis.py` |
+| Replacing libraries; only the exact ones are ready | `test_a_release_runs_for_the_libraries_it_is_made_for_and_those_it_replaces`, `test_only_the_libraries_voted_on_are_ready` |
+| A correction with another list goes on after the voted release | `tests/test_cometbft_versions.py`, on CometBFT nodes |
+| The form, in a genesis and in a proposal | `test_the_form_of_an_environment` |
+
+22 faults were put in, one at a time, and each made a test fail; two did so only after the tests were improved. The full suite passes (2,360 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.
+
+`tests/test_cometbft_copies.py` failed once on the way. The fault was the test's, and older than this change: it read the copies' state from logs that went on while it stopped the gateways one by one, so a gateway could find another silent. It now uses the logs from before the first is stopped.

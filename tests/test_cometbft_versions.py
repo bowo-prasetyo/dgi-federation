@@ -58,6 +58,11 @@ def second_release(directory: Path, voted: str | None = None, mark: str = "since
         text = (directory / "dgi" / name).read_text()
         assert text.count(old) == 1
         (directory / "dgi" / name).write_text(text.replace(old, new))
+    if voted:  # its libraries are others too, and it says that they replace those voted on (§14)
+        path = directory / "dgi" / "libraries.json"
+        libraries = json.loads(path.read_text())["libraries"]
+        own = {k: v for k, v in libraries.items() if k != "cffi"}
+        path.write_text(json.dumps({"libraries": own, "replaces": [libraries]}))
     return {"PYTHONPATH": str(directory)}
 
 
@@ -79,6 +84,7 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
     assert said["knows"] == {"1": [], "2": []}
     another = second_release(tmp_path / "another", mark="something else")
     later = second_release(tmp_path / "later", voted=said["source_hash"])
+    assert "cffi" not in json.loads(ask(later, "version").stdout)["environment"]["libraries"]
     assert len({json.loads(ask(r, "version").stdout)["source_hash"] for r in (release, another, later)}) == 3
 
     def follower() -> FullNodeSource:

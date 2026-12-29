@@ -49,25 +49,22 @@ def is_version(value: Any) -> bool:
 
     if not isinstance(value, dict) or set(value) != set(FIRST):
         return False
-    number, env = value["number"], value["environment"]
+    number = value["number"]
     return (isinstance(number, int) and not isinstance(number, bool) and number > 1 and is_hash(value["source_hash"])
-            and isinstance(env, dict) and set(env) == set(environment.KEYS)
-            and all(isinstance(v, str) and 0 < len(v) <= 64 for v in env.values())
-            and env["pythonhashseed"] == environment.HASH_SEED)
+            and environment.is_environment(value["environment"]))
 
 
-def unfit(version: dict[str, Any], height: int, named: dict[str, str] | None = None) -> str | None:
+def unfit(version: dict[str, Any], height: int, named: dict[str, Any] | None = None) -> str | None:
     """Why this process can't run the block at ``height`` under ``version``, or None. ``named``: the genesis's
     environment, where the process has to keep to one."""
     number, voted = version["number"], version["source_hash"]
     known = number in KNOWN
     if not known or voted not in (None, RUNNING, *KNOWN[number]):
-        env = version["environment"]
         why = (f"this release calls itself version {number} too, but its source hash is {RUNNING}, and it doesn't name the "
                "release voted on" if known else f"this release knows {', '.join(map(str, KNOWN))}")
         return (f"block {height} is the first that this node can't judge: it is under version {number} of the rules, and "
                 f"{why} (ADR 0016 §3.3 item 20). Install the release with source hash {voted}, or a later one that names "
-                f"it, with {', '.join(f'{k} {env[k]}' for k in sorted(env))}, and start this node again: it keeps its ledger")
+                f"it, with {environment.describe(version['environment'])}, and start this node again: it keeps its ledger")
     if named is None:
         return None
     try:
