@@ -551,7 +551,8 @@ def test_the_hash_of_the_source_is_of_every_file(tmp_path, monkeypatch, capsys):
     assert same == versions.source_hash()
     assert main(["version"]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "release": "0.1.0.dev0", "knows": {"1": []}, "source_hash": same, "environment": ENV, "installed_otherwise": []}
+        "release": "0.1.0.dev0", "knows": {"1": []}, "source_hash": same, "environment": ENV, "installed_otherwise": [],
+        "checkers": {"packages": environment.CHECKERS, "installed_otherwise": []}}
     monkeypatch.setattr(versions, "__file__", str(tmp_path / "dgi" / "versions.py"))
     for name in ("libraries.json", "rules/roles.py", "schemas/operations/declareReady.schema.json"):
         path = tmp_path / "dgi" / name

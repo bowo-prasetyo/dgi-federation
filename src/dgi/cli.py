@@ -457,7 +457,8 @@ def _cmd_version(args: argparse.Namespace) -> int:
     from . import __version__, environment, versions
 
     print(json.dumps({"release": __version__, "knows": {n: list(hashes) for n, hashes in versions.KNOWN.items()},
-                      "source_hash": versions.RUNNING, "environment": environment.pinned(), "installed_otherwise": environment.not_as_made_for()},
+                      "source_hash": versions.RUNNING, "environment": environment.pinned(), "installed_otherwise": environment.not_as_made_for(),
+                      "checkers": {"packages": environment.CHECKERS, "installed_otherwise": environment.checker_not_as_made_for()}},
                      indent=2, sort_keys=True))
     return 0
 

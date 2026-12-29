@@ -1,6 +1,6 @@
 # ADR 0016: How the network changes its own rules
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29). A second one, the exact libraries (§14), is accepted (2026-12-29).
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-28. Step 1, the members, is built (§10). Step 2, votes on rules, is built (§11), and changes §3.2 item 9 in one point (§11.2). Step 3, new versions of the software, is built, and its record (§12) is accepted (2026-12-29). An amendment to it, the check of the source hash (§13), is accepted (2026-12-29). A second one, the exact libraries (§14), is accepted (2026-12-29). A third one, what checkers run tests with (§15), is accepted (2026-12-29).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (parameters in the genesis, §34 on validators, §35 on snapshots), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (open applications, criteria), whose §7 items 1, 2 and 5 left this open
 - **Date:** 2026-12-28
 - **Spec sections:** §7.1, §7.2, §7.6 to §7.9, §9.8, §22 (Governance); the second part of Phase 5
@@ -495,3 +495,55 @@ They are in `tests/test_environment.py`, unless another file is named.
 22 faults were put in, one at a time, and each made a test fail; two did so only after the tests were improved. The full suite passes (2,360 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.
 
 `tests/test_cometbft_copies.py` failed once on the way. The fault was the test's, and older than this change: it read the copies' state from logs that went on while it stopped the gateways one by one, so a gateway could find another silent. It now uses the logs from before the first is stopped.
+
+## 15. Amendment: what checkers run tests with is exact too
+
+- **Status:** **Accepted** (2026-12-29), by the owner, with its build. It adds to §14 and to [ADR 0007](0007-consensus-boundary.md) §7.4.
+
+### 15.1 The gap
+
+The owner found it. A solution's tests are run with pytest, which was required as `pytest>=8` and was in no list. Pytest also loads every plugin that happens to be installed.
+
+**This is about checkers, not validators.** No validator runs those tests (ADR 0007 §7.4). Registered checkers run them and sign the outcomes, and the validators count the signatures. So a difference in pytest can't make two validators disagree on a block. It can do this:
+
+- **Give a wrong outcome.** With a plugin that makes tests pass, a wrong solution was "1 passed". So was one with a `pytest.ini` in the directory above, such as `/tmp`, where the code runs without the sandbox: a second way that turned up while this was built. At least two operators must agree, but several can have the same plugin.
+- **Keep honest checkers from agreeing.** The ledger compares whole outcomes, with pytest's summary line in them. If a plugin or another version only words that line differently, they don't count as the same, and the check may never settle.
+
+A checker's registration names its pytest version. Nothing compared it with the release's, and it names no plugins.
+
+### 15.2 What was built
+
+1. **No installed plugin is loaded** when a solution's tests run, with the sandbox and without it.
+2. **No configuration from outside is used.** An empty `pytest.ini` lies beside the tests, and pytest takes the nearest.
+3. **`libraries.json` has a second list, `checkers`:** pytest and the four packages it needs. `pyproject.toml` requires exactly those versions. The list is under the source's hash, as the first is.
+4. **A checker signs nothing with other versions.** `build_attestation` refuses if a package of that list is missing or in another version, or if one of the libraries of §14 is: `sympy` decides the formulas that are left to checkers. A federation with checkers refuses before it registers anything.
+5. **`dgi version` shows the second list**, and what differs from it.
+
+The two lists do different things:
+
+| List | Protects | Who refuses |
+|---|---|---|
+| `libraries` | what a block's result is | a validator, when it starts; a checker, before it signs |
+| `checkers` | what a checker attests | a checker, before it signs |
+
+A validator doesn't look at the second list, and the environment in a genesis or a proposal doesn't name it. So another pytest changes nothing that a network has voted on, except that it is a new release with a hash of its own (§13).
+
+### 15.3 What to know
+
+- **The ledger can't tell what a checker ran.** This stops mistakes, not lies. Against those, as before, two operators that are independent of each other must agree.
+- **Tests can't use pytest plugins any more**, such as one for `async` tests. None of this repository's tasks does.
+- **What else is installed can still matter.** A solution can import any package that the checker has. One that needs `numpy` passes only where it is installed.
+- **The machine and Python still matter:** time limits, and the Python version, which a checker's registration names and nothing compares.
+- **While checkers change to a release with another pytest**, those on the old one and those on the new one may word a summary differently, and then don't count as agreeing.
+
+### 15.4 Tests
+
+| What | Test |
+|---|---|
+| A plugin changes nothing, with and without the sandbox | `test_an_installed_plugin_changes_nothing` in `tests/test_code_sandbox.py`, which also shows that the plugin works where it is loaded |
+| Nor does a configuration above | `test_a_pytest_configuration_in_a_directory_above_changes_nothing`, there |
+| A checker with anything in another version, or missing, signs nothing | `test_a_checker_with_another_version_of_anything_signs_nothing` in `tests/test_environment.py` |
+| A federation with such checkers doesn't start; a validator doesn't care | `test_a_federation_whose_checkers_differ_does_not_start`, `test_a_validator_does_not_look_at_what_checkers_use` |
+| The lists agree, and leave out nothing that pytest needs | `test_the_package_requires_exactly_the_listed_versions`, `test_nothing_that_runs_the_tests_is_left_out` |
+
+13 faults were put in, one at a time, and each made a test fail; one did so only after a test was improved. The full suite passes (2,367 tests; one skipped), and so do the test files that need a CometBFT binary (116 tests). The two mock experiments give the same results as before the change.

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import selection
+from . import environment, selection
 from .canonical import hash_value
 from .keys import KeyPair
 from .provenance import NodeSpec, provenance_differences
@@ -237,7 +237,9 @@ def build_attestation(network_id: str, *, workflow_id: str, checker_id: str, che
                       outcomes: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """``attestChecks`` (§7.4 item 1): a checker's outcomes for the roles of a revealed workflow whose
     check the bounded comparison did not settle. Each outcome is a check result: ``outcome``,
-    ``method``, ``detail`` and ``complete``."""
+    ``method``, ``detail`` and ``complete``. Refused, and nothing signed, if this process doesn't check with what its release is
+    made for (ADR 0016 §15): agreement between checkers counts only if they checked in the same way."""
+    environment.check_checker()
     body = {"checker_id": checker_id, "network_id": network_id, "outcomes": outcomes, "workflow_id": workflow_id}
     return {"body": body, "signature": checker_key.sign(network_id, "attestChecks", body)}
 

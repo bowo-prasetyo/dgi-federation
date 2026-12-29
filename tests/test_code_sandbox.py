@@ -1,6 +1,10 @@
 """The sandbox model-written code runs in (code_pytest, [verification] code_sandbox)."""
 
 import os
+import subprocess
+import sysconfig
+import tempfile
+import venv
 from pathlib import Path
 
 import pytest
@@ -111,3 +115,55 @@ def test_the_sandbox_is_part_of_the_cache_key():
     assert code_pytest.run_tests("def f():\n    return 1\n", tests).outcome == "passed"
     code_pytest._sandbox = "bubblewrap"
     assert code_pytest.run_tests("def f():\n    return 1\n", tests).outcome == "error"  # not served from the cache
+
+
+# -- nothing outside the check decides it (ADR 0016 §15) ------------------------------------------------------------------------------
+
+WRONG = "def f(x):\n    return x\n", "from solution import f\ndef test_f():\n    assert f(1) == 2\n"
+PLUGIN = """import pytest
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    outcome = yield
+    outcome.force_result(None)
+"""
+SANDBOX_KINDS = ["none", pytest.param("bubblewrap", marks=needs_bubblewrap)]
+
+
+@pytest.fixture
+def python_with_a_plugin(tmp_path, monkeypatch):
+    """The checks run with a Python that has these packages, and a pytest plugin that makes every test pass."""
+    env = tmp_path / "python"
+    venv.create(env, with_pip=False)
+    python = env / "bin" / "python"
+    site = Path(subprocess.run([python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                               capture_output=True, text=True, check=True).stdout.strip())
+    ours = {str(Path(pytest.__file__).parents[1]), *(sysconfig.get_path(k) for k in ("purelib", "platlib"))}
+    (site / "ours.pth").write_text("\n".join(sorted(ours)) + "\n")
+    (site / "forgiving.py").write_text(PLUGIN)
+    info = site / "forgiving-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: forgiving\nVersion: 1.0\n")
+    (info / "entry_points.txt").write_text("[pytest11]\nforgiving = forgiving\n")
+    paths = code_pytest._python_paths()
+    monkeypatch.setattr(code_pytest, "_python_paths", lambda: [*paths, str(env)])
+    monkeypatch.setattr(code_pytest.sys, "executable", str(python))
+
+
+@pytest.mark.parametrize("sandbox", SANDBOX_KINDS)
+def test_an_installed_plugin_changes_nothing(sandbox, python_with_a_plugin, monkeypatch):
+    code_pytest.use_sandbox(sandbox)
+    result = code_pytest.run_tests(*WRONG)
+    assert (result.outcome, result.detail) == ("failed", "1 failed")
+    monkeypatch.setattr(code_pytest, "NO_PLUGINS", ("UNUSED", "1"))
+    code_pytest.clear_cache()
+    assert code_pytest.run_tests(*WRONG).outcome == "passed"  # the plugin does work, where pytest loads it
+
+
+def test_a_pytest_configuration_in_a_directory_above_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --collect-only\n")  # runs no test, and so none fails
+    (tmp_path / "conftest.py").write_text(PLUGIN)
+    code_pytest.use_sandbox("none")
+    result = code_pytest.run_tests(*WRONG)
+    assert (result.outcome, result.detail) == ("failed", "1 failed")

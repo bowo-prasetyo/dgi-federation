@@ -17,6 +17,11 @@ on the number of processes, so a fork bomb can load the machine until the time
 limit kills the whole sandbox. ``code_sandbox = "none"`` runs the code with
 the limits only, which is containment against accidents, not a sandbox.
 
+Nothing outside the check decides it: pytest loads no plugin that happens to be installed
+(``PYTEST_DISABLE_PLUGIN_AUTOLOAD``), and an empty ``pytest.ini`` beside the tests keeps it from
+using one in a directory above, such as ``/tmp``. Either could turn a failure into a pass. A checker
+attests only with the exact pytest of its release (ADR 0016 §15).
+
 The setting is process-wide, like the limits: :func:`use_sandbox` sets it,
 and ``load_config`` calls it for a config that turns code execution on.
 
@@ -55,6 +60,8 @@ ISOLATION = {
                   "shares the host kernel, no seccomp filter, no process-count limit",
     "none": "subprocess with rlimits (not a security sandbox)",
 }
+# Pytest's own switch: load no installed third-party plugin. Set in both sandboxes: bubblewrap clears the environment.
+NO_PLUGINS = ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 _sandbox = "bubblewrap"
 _probe: tuple[bool, str] | None = None
 
@@ -141,7 +148,7 @@ def _bubblewrap(work: str, inner: list[str]) -> list[str]:
         cmd += ["--ro-bind", path, path]
     cmd += ["--bind", work, "/work", "--chdir", "/work",
             "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/work",
-            "--setenv", "PYTHONDONTWRITEBYTECODE", "1"]
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", *NO_PLUGINS]
     return cmd + inner
 
 
@@ -210,7 +217,9 @@ def _execute(solution: str, tests: str, module_name: str, label: str,
         root = Path(tmp)
         (root / f"{module_name}.py").write_text(solution, encoding="utf-8")
         (root / f"test_{label}.py").write_text(tests, encoding="utf-8")
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1", "HOME": tmp}
+        (root / "pytest.ini").write_text("", encoding="utf-8")  # the nearest one wins: none from a directory above
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1", "HOME": tmp,
+               NO_PLUGINS[0]: NO_PLUGINS[1]}
         if sandbox_name == "bubblewrap":
             cmd = _bubblewrap(tmp, [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                     "--rootdir", "/work", "/work"])

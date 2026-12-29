@@ -60,9 +60,10 @@ def second_release(directory: Path, voted: str | None = None, mark: str = "since
         (directory / "dgi" / name).write_text(text.replace(old, new))
     if voted:  # its libraries are others too, and it says that they replace those voted on (§14)
         path = directory / "dgi" / "libraries.json"
-        libraries = json.loads(path.read_text())["libraries"]
+        listed = json.loads(path.read_text())
+        libraries = listed["libraries"]
         own = {k: v for k, v in libraries.items() if k != "cffi"}
-        path.write_text(json.dumps({"libraries": own, "replaces": [libraries]}))
+        path.write_text(json.dumps({**listed, "libraries": own, "replaces": [libraries]}))
     return {"PYTHONPATH": str(directory)}
 
 
