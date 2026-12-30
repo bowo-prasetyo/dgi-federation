@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/voteOnHolder.schema.json",
+  "title": "voteOnHolder",
+  "description": "A vote against the holder of an office, with a reason, or its withdrawal; the last one in the holder's term counts (ADR 0018 \u00a73.1 item 8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidence_hash",
+        "network_id",
+        "number",
+        "office",
+        "operator_id",
+        "reason_code",
+        "since",
+        "vote"
+      ],
+      "properties": {
+        "evidence_hash": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "office": {
+          "enum": [
+            "research",
+            "operations",
+            "coordination",
+            "security",
+            "knowledge",
+            "innovation",
+            "ethics"
+          ]
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "compromise",
+            "conflict_of_interest",
+            "exceeds_its_office",
+            "false_statement",
+            "misbehaviour",
+            "not_independent",
+            "other",
+            "silent",
+            null
+          ]
+        },
+        "since": {
+          "type": "integer"
+        },
+        "vote": {
+          "enum": [
+            "against",
+            "withdrawn"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

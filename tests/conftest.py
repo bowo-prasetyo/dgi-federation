@@ -74,8 +74,68 @@ def _check_malformed_on_apply() -> None:
     StateMachine.apply = apply
 
 
+class _NotToBeRead:
+    """In the place of what the state says about the Presidium: whoever looks at it fails the test."""
+
+    def __init__(self, name: str) -> None:
+        object.__setattr__(self, "name", name)
+
+    def _read(self, *_a, **_k):
+        raise AssertionError(f"a rule that isn't about offices reads {object.__getattribute__(self, 'name')}: "
+                             "an office gives no power (ADR 0018 §3)")
+
+    __getattr__ = __getitem__ = __setitem__ = __delitem__ = __contains__ = __iter__ = __len__ = __bool__ = __eq__ = _read
+    __hash__ = None
+
+
+def _nothing_else_reads_the_offices() -> None:
+    """In every test, the operations and the ends of blocks run with the offices out of reach, but for the offices' own rules.
+    So nothing else can depend on who holds one (ADR 0018 §3, check 12 of §6)."""
+    from functools import wraps
+
+    from dgi.offices import OPERATIONS
+    from dgi.registry import StateMachine
+
+    names = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw")
+
+    def hidden(real, unless=lambda *a: False):
+        @wraps(real)
+        def run(self, *a, **kw):
+            fields = self.state.__dict__
+            if unless(*a) or isinstance(fields["offices"], _NotToBeRead):
+                return real(self, *a, **kw)
+            kept = {n: fields[n] for n in names}
+            fields.update({n: _NotToBeRead(n) for n in names})
+            self.offices_kept = kept
+            try:
+                return real(self, *a, **kw)
+            finally:
+                fields.update(self.offices_kept)
+        return run
+
+    def shown(real):
+        @wraps(real)
+        def run(self, *a, **kw):
+            fields = self.state.__dict__
+            if not isinstance(fields["offices"], _NotToBeRead):
+                return real(self, *a, **kw)
+            fields.update(self.offices_kept)
+            try:
+                return real(self, *a, **kw)
+            finally:
+                self.offices_kept = {n: fields[n] for n in names}
+                fields.update({n: _NotToBeRead(n) for n in names})
+        return run
+
+    # An operator that leaves the network is no candidate any more.
+    StateMachine.apply = hidden(StateMachine.apply, lambda operation, *_: operation in (*OPERATIONS, "leaveNetwork"))
+    StateMachine.begin_block, StateMachine.end_block = hidden(StateMachine.begin_block), hidden(StateMachine.end_block)
+    StateMachine._run_offices, StateMachine._office_schedule = shown(StateMachine._run_offices), shown(StateMachine._office_schedule)
+
+
 if os.environ["DGI_CHECK_MALFORMED"] == "1" or os.environ["DGI_CHECK_SCHEMAS"] == "1":
     _check_malformed_on_apply()
+_nothing_else_reads_the_offices()
 
 
 @pytest.fixture(autouse=True, scope="module")

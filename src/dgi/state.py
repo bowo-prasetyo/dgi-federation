@@ -270,6 +270,19 @@ class RegistryState:
     rule_changes: dict[str, dict[str, Any]] = field(default_factory=dict)
     rule_proposers: dict[str, dict[str, Any]] = field(default_factory=dict)
     rule_changes_objected: dict[str, None] = field(default_factory=dict)
+    # The Presidium (ADR 0018 §3.1), empty where there is none: office -> {"holder": operator_id or None, "since": the first
+    # height of its term, "ends": the last of the term, whoever holds it, "empty_since", "next": who takes it then, if
+    # drawn already, "absent_until", "votes": operator_id -> its last {"number", "vote": "against" or "withdrawn"} on this
+    # holder in this term}. Open candidacies, by id -> {"operator_id", "offices", "applied_at", "document_hash",
+    # "valid_until", "votes": operator_id -> its last {"number", "vote"}}; those that have had a yes; operator_id ->
+    # {"number": of its last candidacy, "open": its id or None}; operator_id -> {"terms": in a row, "left": when, or None
+    # while it holds an office}; and under "last" the last draw, as ``validator_draw``, with "office" for "seat".
+    offices: dict[str, dict[str, Any]] = field(default_factory=dict)
+    office_candidacies: dict[str, dict[str, Any]] = field(default_factory=dict)
+    office_supported: dict[str, None] = field(default_factory=dict)
+    office_candidates: dict[str, dict[str, Any]] = field(default_factory=dict)
+    office_served: dict[str, dict[str, Any]] = field(default_factory=dict)
+    office_draw: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -349,7 +362,8 @@ COLLECTIONS = (
     "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
     "validator_challenges", "validator_seats", "validator_served", "governance_members", "member_applications",
     "member_supported", "member_applicants", "member_removals", "rules_in_force", "rule_changes", "rule_proposers",
-    "rule_changes_objected", "operator_presence", "ancestor_validator_keys",
+    "rule_changes_objected", "operator_presence", "ancestor_validator_keys", "offices", "office_candidacies",
+    "office_supported", "office_candidates", "office_served", "office_draw",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

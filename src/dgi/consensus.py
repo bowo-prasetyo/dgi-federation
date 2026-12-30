@@ -85,6 +85,8 @@ class ReportsError(ValueError):
 # Terms (ADR 0015 §3.2): the fewest seats, the least power of one, and the blocks that a change of a seat takes beyond
 # its beacon round and its trial.
 MIN_SEATS, MIN_SEAT_POWER, CHANGE_BLOCKS = 4, 10, 12
+# The Presidium (ADR 0018), in the order in which terms end and in which a tie is decided.
+OFFICES = ("research", "operations", "coordination", "security", "knowledge", "innovation", "ethics")
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,12 @@ class ConsensusParams:
     rule_notice: int = 604800
     rule_voting: int = 1209600
     rule_wait: int = 2592000
+    # The Presidium (ADR 0018 §3.3): whether there is one; how long a term is, and how many an owner serves in a row; and how
+    # often an office reports, which is also the longest absence:
+    presidium: bool = False
+    office_term: int = 30000000
+    office_terms_in_a_row: int = 2
+    office_report_period: int = 2600000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -210,6 +218,30 @@ def reports_bound(params: ConsensusParams, validators: int) -> int:
     return REPORTS_OVERHEAD_BYTES + validators * vote
 
 
+def _draw_blocks(params: ConsensusParams) -> int:
+    """The blocks that a draw takes, from the list of candidates on: its beacon round, and some to spare."""
+    beacon = -(-(params.beacon_margin_ms + params.beacon_skew_ms) // params.block_interval_ms) if params.block_interval_ms else 0
+    return beacon + CHANGE_BLOCKS
+
+
+def office_lead(params: ConsensusParams) -> int:
+    """How long before the end of a term the next holder of an office is drawn (ADR 0018 §3.1 item 6)."""
+    return _draw_blocks(params)
+
+
+def check_offices(params: ConsensusParams) -> None:
+    if type(params.presidium) is not bool:
+        raise GenesisError("presidium must be true or false (ADR 0018 §3)")
+    if not params.presidium:
+        return
+    n = len(OFFICES)
+    if params.office_term < n * params.office_report_period:
+        raise GenesisError(f"office_term is shorter than {n} times office_report_period: a chair would have no time for a joint "
+                           "report (ADR 0018 §3.3)")
+    if params.office_term <= n * office_lead(params):
+        raise GenesisError(f"office_term is too short to draw the holders of {n} offices one after the other (ADR 0018 §3.1 item 6)")
+
+
 def check_terms(params: ConsensusParams) -> int:
     """The most validators that a network with terms can have at once, one on trial included; 0 without terms
     (ADR 0015 §3.2 and §3.3)."""
@@ -223,8 +255,7 @@ def check_terms(params: ConsensusParams) -> int:
                            "min_validator_operators of them (ADR 0015 §3.2 item 10)")
     if seats * params.max_operator_power_permille < 1000:
         raise GenesisError("one seat would have more than max_operator_power_permille (ADR 0015 §3.2 item 10)")
-    beacon = -(-(params.beacon_margin_ms + params.beacon_skew_ms) // params.block_interval_ms) if params.block_interval_ms else 0
-    if seats * (params.validator_trial + beacon + CHANGE_BLOCKS) > term:
+    if seats * (params.validator_trial + _draw_blocks(params)) > term:
         raise GenesisError(f"validator_term is too short for a draw and a trial for each of {seats} seats (ADR 0015 §3.3)")
     return seats + 1
 
@@ -250,6 +281,8 @@ def check_seats(genesis: Genesis) -> None:
 def check_governance(genesis: Genesis) -> None:
     """The members of a genesis (ADR 0016 §3.4): enough of them, and none with a validator."""
     if genesis.governance is None:
+        if genesis.params.presidium:
+            raise GenesisError("a genesis with a Presidium names members: they vote on its candidates (ADR 0018 §3.1 item 4)")
         return
     named = genesis.governance.members
     if any(not (isinstance(o, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", o) and _is_key(k)) for o, k in named):
@@ -283,7 +316,8 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "validator_proposal_window", "node_suspension_max", "beacon_margin_ms", "beacon_skew_ms",
                  "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
                  "validator_terms_in_a_row", "min_members", "member_term", "setting_notice", "setting_voting",
-                 "setting_wait", "rule_notice", "rule_voting", "rule_wait"):
+                 "setting_wait", "rule_notice", "rule_voting", "rule_wait", "office_term", "office_terms_in_a_row",
+                 "office_report_period"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
@@ -293,6 +327,7 @@ def check_params(params: ConsensusParams, validators: int) -> None:
         if getattr(params, f"rule_{period}") < getattr(params, f"setting_{period}"):
             raise GenesisError(f"rule_{period} must not be below setting_{period} (ADR 0016 §3.4)")
     validators = max(validators, check_terms(params))
+    check_offices(params)
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
     if params.max_beacon_rounds_per_block > params.g_max:

@@ -172,6 +172,7 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         "validator_seat_power", "validator_draws", "validator_draw",
         "governance_members", "member_applications", "member_supported", "member_applicants", "member_removals",
         "rules_in_force", "rule_changes", "rule_proposers", "rule_changes_objected",
+        "offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw",
         "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants")}}
 
 

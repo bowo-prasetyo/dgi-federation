@@ -81,6 +81,8 @@ class SettlementRules:
                 continue
             if self._member_schedule(kind, wid, height):  # a membership, or a vote about one, ends (ADR 0016)
                 continue
+            if self._office_schedule(kind, wid):  # type: ignore[attr-defined]  (a candidacy for an office ends, ADR 0018)
+                continue
             if self._rule_schedule(kind, wid, height):  # type: ignore[attr-defined]  (a vote on a change opens or is counted)
                 continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)

@@ -73,6 +73,7 @@ from .gateways import GatewayRules
 from .incidents import IncidentRules
 from .membership import MemberRules
 from .nodes import NodeRules
+from .offices import OfficeRules
 from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _EXPIRY_SUFFIX,
     CHECKS_COMMITMENT,
@@ -236,6 +237,12 @@ ONE_TIME_KEYS: dict[str, str] = {
     "anchorGatewayLog": "the event's number, above the gateway's last anchor",
     "leaveNetwork": "the number of the operator's leavings and returns, of which it must be the next",
     "joinNetwork": "as leaveNetwork",
+    "standForOffice": "the number of the operator's candidacies, of which it must be the next; and valid_until",
+    "voteOnCandidate": "the number of the member's votes on the candidacy, of which it must be the next",
+    "voteOnHolder": "the holder's term, by its first height, and the number of the operator's votes in it, of which it must "
+                    "be the next",
+    "leaveOffice": "the holder's term, by its first height, or the candidacy, which ends",
+    "announceAbsence": "the holder's term, by its first height, in which one absence is announced",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -313,7 +320,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
+                   PresenceRules, OfficeRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -384,6 +391,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.member_events: list[tuple[Any, ...]] = []
         self._init_members()
         self._init_rules()
+        self._init_offices()
         self._bring_in([op for _, _, op, _ in validators] + list(self.state.governance_members))
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
@@ -427,7 +435,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._attested = set()
         self._block_ids = set()
         self.validator_updates, self._power_before = [], {}
-        self.member_events, self.rule_events = [], []
+        self.member_events, self.rule_events, self.office_events = [], [], []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
         if str(block.height) in self.state.schedule:
             # What is due now changes the state before any operation, so a validation kept by check() was
@@ -441,6 +449,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
         self._run_members(self._block.height)  # ADR 0016 §3.1
         self._run_changes(self._block.height)  # and §3.2
+        self._run_offices(self._block.height)  # ADR 0018 §3.1
         self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
@@ -756,6 +765,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._gateway_handlers(),
             **self._incident_handlers(),
             **self._presence_handlers(),
+            **self._office_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -986,6 +996,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_seats()
         self.check_nodes()  # Amendment 19
         self.check_presence()  # ADR 0017
+        self.check_offices()  # ADR 0018
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
