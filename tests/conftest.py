@@ -95,8 +95,10 @@ def _nothing_else_reads_the_offices() -> None:
 
     from dgi.offices import OPERATIONS
     from dgi.registry import StateMachine
+    from dgi.statements import STATEMENT_OPERATIONS
 
-    names = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw")
+    names = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw",
+             "office_statements", "office_period")
 
     def hidden(real, unless=lambda *a: False):
         @wraps(real)
@@ -128,7 +130,7 @@ def _nothing_else_reads_the_offices() -> None:
         return run
 
     # An operator that leaves the network is no candidate any more.
-    StateMachine.apply = hidden(StateMachine.apply, lambda operation, *_: operation in (*OPERATIONS, "leaveNetwork"))
+    StateMachine.apply = hidden(StateMachine.apply, lambda operation, *_: operation in (*OPERATIONS, *STATEMENT_OPERATIONS, "leaveNetwork"))
     StateMachine.begin_block, StateMachine.end_block = hidden(StateMachine.begin_block), hidden(StateMachine.end_block)
     StateMachine._run_offices, StateMachine._office_schedule = shown(StateMachine._run_offices), shown(StateMachine._office_schedule)
 

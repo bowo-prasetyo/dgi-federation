@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/answerStatement.schema.json",
+  "title": "answerStatement",
+  "description": "Whether an operator agrees with an open statement of an office, with the hash of its reasons; to disagree, it has to give them. The last answer of an owner counts (ADR 0018 \u00a73.2 item 13).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "network_id",
+        "number",
+        "operator_id",
+        "reasons_hash",
+        "statement_id"
+      ],
+      "properties": {
+        "answer": {
+          "enum": [
+            "agree",
+            "disagree"
+          ]
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reasons_hash": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statement_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

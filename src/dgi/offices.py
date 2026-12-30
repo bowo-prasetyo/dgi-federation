@@ -19,6 +19,7 @@ from .affiliations import members as operators_in
 from .canonical import hash_value
 from .consensus import OFFICES, Governance, office_lead
 from .keys import KeyPair
+from .statements import STATEMENT
 from .validators import _error, _int, _signed, power_at
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -33,8 +34,8 @@ HOLDER_CODES = ("compromise", "conflict_of_interest", "exceeds_its_office", "fal
                 "not_independent", "other", "silent")
 OPPOSED, WITHDRAWN = "against", "withdrawn"  # what ``voteOnHolder`` says
 # How a holder leaves its office (item 8).
-TERM_OVER, GAVE_UP, VOTED_OUT, NOT_IN_A_GROUP, LEFT_NETWORK, SAME_OWNER, ABOLISHED = (
-    "term_over", "gave_up", "voted_out", "not_in_a_group", "left_network", "same_owner", "abolished")
+TERM_OVER, GAVE_UP, VOTED_OUT, NOT_IN_A_GROUP, LEFT_NETWORK, SAME_OWNER, ABOLISHED, SILENT = (
+    "term_over", "gave_up", "voted_out", "not_in_a_group", "left_network", "same_owner", "abolished", "missed_reports")
 # How a candidacy ends.
 DRAWN, TAKEN_BACK, EXPIRED, NO_NODE = "drawn", "taken_back", "expired", "no_node"
 CANDIDACY = "officeCandidacy"  # in the schedule
@@ -98,7 +99,8 @@ class OfficeRules:
     governance: Governance | None
     start: int
     # For the report, not state: what the open block, or the last, did: ("left", office, operator, how), ("holds", office,
-    # operator), ("next", office, operator), ("ended", candidacy, how), ("listed" or "drawn", the draw).
+    # operator), ("next", office, operator), ("ended", candidacy, how), ("listed" or "drawn", the draw), ("missed", office,
+    # operator, how many in a row), ("closed", statement, how, what the state had of it).
     office_events: list[tuple[Any, ...]]
 
     def _init_offices(self) -> None:
@@ -108,13 +110,14 @@ class OfficeRules:
 
     def _establish(self, height: int) -> None:
         """Seven empty offices, whose terms end one after the other (items 1 and 6)."""
+        self._begin_period(1, height)  # type: ignore[attr-defined]
         for i, name in enumerate(OFFICES):
             self.state.offices[name] = self._empty(height + (i + 1) * self.params.office_term // len(OFFICES), height)
 
     @staticmethod
     def _empty(ends: int, height: int) -> dict[str, Any]:
         return {"holder": None, "since": None, "ends": ends, "empty_since": height, "next": None, "absent_until": None,
-                "votes": {}}
+                "votes": {}, "said": 0, "missed": None}
 
     # -- reading -------------------------------------------------------------------------------------------
     def _offices(self) -> list[tuple[str, dict[str, Any]]]:
@@ -171,10 +174,14 @@ class OfficeRules:
         return out
 
     # -- the operations -----------------------------------------------------------------------------------------
-    def _office_body(self, payload: Any, keys: set[str], purpose: str, what: str) -> tuple[dict[str, Any], str, int]:
-        body = self._member_body(payload, keys, what)  # type: ignore[attr-defined]
+    def _has_presidium(self) -> None:
+        """In the block that establishes it, there are candidates, and no offices yet."""
         if not self.params.presidium:
             raise _error("the network has no Presidium (ADR 0018 §3)")
+
+    def _office_body(self, payload: Any, keys: set[str], purpose: str, what: str) -> tuple[dict[str, Any], str, int]:
+        body = self._member_body(payload, keys, what)  # type: ignore[attr-defined]
+        self._has_presidium()
         return body, self._operator_signed(body, payload, purpose), self._exec_height()  # type: ignore[attr-defined]
 
     def _validate_candidacy(self, payload: Any):
@@ -330,10 +337,16 @@ class OfficeRules:
         if not self.state.offices:
             self._establish(height)
         eligible = self.in_a_group(height + 1)
+        silent = self._run_periods(height)  # type: ignore[attr-defined]
         self._check_holders(eligible, height)
+        for name in silent:
+            if self.state.offices[name]["holder"] is not None:
+                self._vacate(name, SILENT, height)
+        missed: dict[str, int | None] = {}
         for name, office in self._offices():
             if office["ends"] <= height and office["holder"] is not None:
                 goes_on = office["next"] == office["holder"]
+                missed[name] = office["missed"] if goes_on else None
                 op = office["holder"]
                 self._vacate(name, TERM_OVER, height)
                 if goes_on:
@@ -341,6 +354,7 @@ class OfficeRules:
             office = self.state.offices[name]
             if office["holder"] is None and office["next"] is not None:
                 self._takes(name, office["next"], height)
+                self.state.offices[name]["missed"] = missed.get(name)  # a second term doesn't wipe out a missed report
         draw = self.state.office_draw.get(LAST)
         if draw is not None and draw["drawn_at"] is None:
             struck = self._strike_tickets(  # type: ignore[attr-defined]
@@ -382,7 +396,9 @@ class OfficeRules:
         if draw is not None and draw["drawn_at"] is None:
             self.release_use(OFFICE, draw_key(draw["number"]))  # type: ignore[attr-defined]
             self.state.office_draw[LAST] = {**draw, "drawn_at": height}
-        self.state.offices = {}
+        for sid in list(self.state.office_statements):
+            self._end_statement(sid, ABOLISHED)  # type: ignore[attr-defined]
+        self.state.offices, self.state.office_period = {}, {}
 
     def _list_office(self, eligible: set[str], height: int) -> None:
         """Fix the candidates for the office that has waited longest and has any (item 5)."""
@@ -445,7 +461,9 @@ class OfficeRules:
         """What is due at the start of a block; False if it isn't about offices."""
         if kind == CANDIDACY and cid in self.state.office_candidacies:
             self._end_candidacy(cid, EXPIRED)
-        return kind == CANDIDACY
+        elif kind == STATEMENT:
+            self._statement_schedule(cid)  # type: ignore[attr-defined]
+        return kind in (CANDIDACY, STATEMENT)
 
     # -- for check_indexes and the report ---------------------------------------------------------------------------------------
     def check_offices(self) -> None:

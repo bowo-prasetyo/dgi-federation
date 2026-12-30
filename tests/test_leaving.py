@@ -189,7 +189,8 @@ TABLE = {
         "withdrawApplication", "applyMember", "voteAsMember", "renewMembership", "leaveMembership", "proposeMemberRemoval",
         "proposeRuleChange", "reviewRuleChange", "declareReady", "voteOnRuleChange", "proposeValidatorPower", "proposeValidatorRemoval",
         "proposeAffiliation", "rotateValidatorKey", "exitValidator", "declareAffiliation", "rotateKey", "reinstateNode",
-        "standForOffice", "voteOnCandidate", "voteOnHolder", "leaveOffice", "announceAbsence",
+        "standForOffice", "voteOnCandidate", "voteOnHolder", "leaveOffice", "announceAbsence", "publishStatement",
+        "answerStatement",
         "revokeCapability", "containNodes", "releaseNodes", "stopWorkflow", "proposeGatewayPolicy", "exitGateway"], REFUSED),
 }
 

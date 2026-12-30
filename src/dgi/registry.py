@@ -150,6 +150,7 @@ from .state import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     WorkflowState,
     _track,
 )
+from .statements import StatementRules
 from .validators import ValidatorRules
 
 # Where a named drand round sorts among forced operations: after every role's (ADR 0009 §3 item 5).
@@ -243,6 +244,9 @@ ONE_TIME_KEYS: dict[str, str] = {
                     "be the next",
     "leaveOffice": "the holder's term, by its first height, or the candidacy, which ends",
     "announceAbsence": "the holder's term, by its first height, in which one absence is announced",
+    "publishStatement": "the holder's term, by its first height, and the number of its statements in it, of which it must be "
+                        "the next",
+    "answerStatement": "the number of the owner's answers to the statement, of which it must be the next",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -320,7 +324,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, OfficeRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
+                   PresenceRules, OfficeRules, StatementRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -766,6 +770,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._incident_handlers(),
             **self._presence_handlers(),
             **self._office_handlers(),
+            **self._statement_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -997,6 +1002,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_nodes()  # Amendment 19
         self.check_presence()  # ADR 0017
         self.check_offices()  # ADR 0018
+        self.check_statements()
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.

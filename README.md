@@ -18,7 +18,7 @@ This is a prototype for research and testing. No network runs it.
 | 2 | A minimal DGI blockchain | Built |
 | 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
-| 5 | Governance | Three parts built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices are built, and what they publish isn't yet, ADR [0018](docs/decisions/0018-the-presidium.md) |
+| 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
 | 6, 7 | The economic layer, and a public federation | Not started |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
@@ -35,7 +35,7 @@ Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.
 
 Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
 
-- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 60 operations has a JSON Schema.
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 62 operations has a JSON Schema.
 - **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
 - **Validators.** A validator set that the validators themselves can change, with one key per validator and per-operator caps. How one gets in is part of Phase 5.
 - **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.
@@ -65,7 +65,7 @@ The second part is under [ADR 0016](docs/decisions/0016-changing-the-rules.md): 
 
 The third part is under [ADR 0017](docs/decisions/0017-leaving-and-branching.md): leaving the network, and going on separately. An operator can leave with everything it runs in one operation, and come back later with its old record. A group that can't accept a decision can go on as a branch of the network, from any block that the next one confirms: `dgi branch plan`, `sign` and `check` make it from their own copies of the ledger. Names, keys and records go along, unfinished work ends without blame, and each operator takes part only once it has signed for the branch.
 
-The last part is under [ADR 0018](docs/decisions/0018-the-presidium.md): a Presidium of seven offices that coordinates and can't command. The first step is built. A member or a validator's operator that runs an AI node stands for an office, the members accept it or not, and a draw picks among those accepted, for a term of about a year. Either group can vote a holder out. No other rule looks at who holds an office, so a network without one, which is the default, works the same. What an office publishes comes next.
+The last part is under [ADR 0018](docs/decisions/0018-the-presidium.md): a Presidium of seven offices that coordinates and can't command. Both steps are built. A member or a validator's operator that runs an AI node stands for an office, the members accept it or not, and a draw picks among those accepted, for a term of about a year. Either group can vote a holder out. No other rule looks at who holds an office, so a network without one, which is the default, works the same. An office publishes a report in every period, and calls and assessments. Members and validators' operators agree or disagree in the open, and a holder that misses two reports in a row loses its office. `dgi presidium` shows all of it, and computes again what the reports are based on. `dgi work` shows every workflow and what came of it.
 
 ### What Phase 1 built, and still runs
 
@@ -160,6 +160,16 @@ This says who the members are, which of them count and until when, and how every
 
 ```bash
 dgi governance --state-dir .dgi --network-id dgi-local-mock
+```
+
+These say who holds the seven offices, what each of them said and who agreed, and what came of every workflow. The first exits with 1 if a report was missed or names figures that the blocks don't give, or if nothing came of a call. The second exits with 1 if a result is disputed ([ADR 0018](docs/decisions/0018-the-presidium.md)):
+
+```bash
+dgi presidium --state-dir .dgi --network-id dgi-local-mock
+```
+
+```bash
+dgi work --state-dir .dgi --network-id dgi-local-mock
 ```
 
 In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)). A gateway of its own process does. Once the validators have approved it, run it beside a full CometBFT node that is not a validator ([ADR 0011 §3.2](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md#32-on-the-network)):

@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/publishStatement.schema.json",
+  "title": "publishStatement",
+  "description": "What an office of the Presidium says: a report, the chair's joint report, a call or an assessment, signed by the holder and by one of its nodes. The fields that a kind doesn't have are null (ADR 0018 \u00a73.2 item 10).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "node_signature",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "about",
+        "basis",
+        "call",
+        "document_hash",
+        "kind",
+        "network_id",
+        "node_id",
+        "number",
+        "office",
+        "operator_id",
+        "since",
+        "to",
+        "valid_until"
+      ],
+      "properties": {
+        "about": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "kind"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+                },
+                "kind": {
+                  "enum": [
+                    "application",
+                    "candidacy",
+                    "change",
+                    "gateway",
+                    "incident",
+                    "member_application",
+                    "member_removal",
+                    "node",
+                    "operator",
+                    "proposal",
+                    "workflow"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "hash",
+                "height",
+                "report"
+              ],
+              "properties": {
+                "hash": {
+                  "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+                },
+                "height": {
+                  "type": "integer"
+                },
+                "report": {
+                  "enum": [
+                    "admissions",
+                    "availability",
+                    "dependencies",
+                    "governance",
+                    "incidents",
+                    "work"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call": {
+          "enum": [
+            "candidates",
+            "changes",
+            "containment",
+            "copies",
+            "end_of_containment",
+            "reasons",
+            "renewal",
+            "repairs",
+            "review",
+            "reviewers",
+            "second_look",
+            "second_thoughts",
+            "variety",
+            "votes",
+            null
+          ]
+        },
+        "document_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "kind": {
+          "enum": [
+            "report",
+            "joint_report",
+            "call",
+            "assessment"
+          ]
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "node_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "office": {
+          "enum": [
+            "research",
+            "operations",
+            "coordination",
+            "security",
+            "knowledge",
+            "innovation",
+            "ethics",
+            null
+          ]
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "since": {
+          "type": "integer"
+        },
+        "to": {
+          "enum": [
+            "members",
+            "validators",
+            "gateways",
+            null
+          ]
+        },
+        "valid_until": {
+          "type": "integer"
+        }
+      }
+    },
+    "node_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

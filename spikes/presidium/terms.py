@@ -53,6 +53,7 @@ def run(scene: tuple[int, int, float], keeps: bool, seed: int) -> tuple[float, f
     bad_v, bad_m, turnout = scene
     rng, m = random.Random(f"{scene}/{seed}"), machine()
     m._has_a_node = lambda op, height: True  # everybody runs one
+    m.is_absent = lambda name, height: True  # and nobody loses an office for a missed report (item 12), as if all were in time
     bad = {*(f"v-{i}" for i in range(bad_v)), *(f"m-{i}" for i in range(bad_m))}
     stand = [*rng.sample(sorted(set(KEYS) - bad), HONEST), *sorted(bad)]
     opinions: dict[tuple[str, str], bool] = {}  # is this voter wrong about this candidate?

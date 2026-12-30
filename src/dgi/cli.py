@@ -472,6 +472,20 @@ def _cmd_governance(args: argparse.Namespace) -> int:
     return _report(args, lambda genesis, blocks, policy, logs: governance(genesis, blocks))
 
 
+def _cmd_presidium(args: argparse.Namespace) -> int:
+    """Who holds the seven offices, what they said, and who answered (ADR 0018 §3.2 item 15)."""
+    from .presidium_report import presidium
+
+    return _report(args, lambda genesis, blocks, policy, logs: presidium(genesis, blocks))
+
+
+def _cmd_work(args: argparse.Namespace) -> int:
+    """Every workflow, and what came of it (ADR 0018 §3.2 item 11)."""
+    from .work_report import work
+
+    return _report(args, lambda genesis, blocks, policy, logs: work(genesis, blocks))
+
+
 def _cmd_dependencies(args: argparse.Namespace) -> int:
     """What stops if everything that depends on one name fails (ADR 0014 §3.2 items 8 and 9)."""
     from .dependency_report import dependencies
@@ -996,7 +1010,12 @@ def main(argv: list[str] | None = None) -> int:
                             "proposals to change them, and how everybody voted, from the blocks; exits with 1 if too few "
                             "count, or a change waits to take effect (ADR 0016)"), _cmd_governance),
             ("dependencies", ("what stops if a provider that operators depend on fails, from the blocks; exits with 1 if "
-                              "anything does (ADR 0014)"), _cmd_dependencies)):
+                              "anything does (ADR 0014)"), _cmd_dependencies),
+            ("presidium", ("who holds the seven offices, the candidates and draws, and what each office said and who answered, "
+                           "from the blocks; exits with 1 if a report was missed or names figures that the blocks don't give, or "
+                           "nothing came of a call (ADR 0018)"), _cmd_presidium),
+            ("work", ("every workflow and what came of it, from the blocks; exits with 1 if a result is disputed (ADR 0018)"),
+             _cmd_work)):
         p = sub.add_parser(name, help=about)
         p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
         p.add_argument("--network-id", help="with --state-dir")
@@ -1005,7 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "dependencies":
             p.add_argument("--since", type=int, metavar="HEIGHT", help="also list what changed after this height")
             p.set_defaults(log=None)
-        elif name in ("admissions", "governance"):
+        elif name in ("admissions", "governance", "presidium", "work"):
             p.set_defaults(log=None)
         else:
             p.add_argument("--log", action="append", metavar="GATEWAY=FILE",
