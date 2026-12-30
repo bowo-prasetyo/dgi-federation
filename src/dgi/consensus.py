@@ -41,7 +41,7 @@ import json
 import re
 import struct
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -51,6 +51,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from .beacon import DrandChain
+
+if TYPE_CHECKING:
+    from .snapshot import Snapshot
 
 # Defaults for the genesis file's consensus parameters.
 MAX_BLOCK_BYTES = 21 * 1024 * 1024  # the block size limit (§13.2 item 4)
@@ -446,6 +449,144 @@ class Governance:
 
 
 @dataclass(frozen=True)
+class Ancestor:
+    """The network that a branch starts from, and where (ADR 0017 §3.2 items 7 and 8): the hash of its genesis, block H,
+    and the hashes of that block and of the state after it."""
+
+    chain_id: str
+    genesis_hash: str
+    height: int
+    block_hash: str
+    app_hash: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chain_id, str) or not self.chain_id:
+            raise GenesisError("an ancestor is named")
+        if type(self.height) is not int or self.height < 1:
+            raise GenesisError("a branch starts from a block of its ancestor: its height is a positive integer")
+        if not all(is_hash(h) for h in (self.genesis_hash, self.block_hash, self.app_hash)):
+            raise GenesisError("an ancestor's genesis_hash, block_hash and app_hash are sha256 hashes")
+
+
+@dataclass(frozen=True)
+class Branch:
+    """What the genesis of a branch has beside every genesis's (ADR 0017 §3.2 item 8). ``document_hash``: of the document that
+    says who starts it, and why. ``version``: the version of the rules it starts under, with its release and environment.
+    ``lifted``: the nodes whose suspension by the ancestor's validators it lifts. ``first_state``: the app hash of its own
+    first state. ``signatures``: of the operators of its validators and members, (operator_id, signature)."""
+
+    ancestor: Ancestor
+    document_hash: str
+    version: dict[str, Any]
+    lifted: tuple[str, ...]
+    first_state: str
+    signatures: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        from .versions import is_version
+
+        if not is_hash(self.document_hash) or not is_hash(self.first_state):
+            raise GenesisError("a branch's document_hash and first_state are sha256 hashes")
+        if not is_version(self.version, 1):
+            raise GenesisError("a branch names its version: {number, source_hash, environment} (ADR 0017 §3.2 item 8)")
+        if any(not isinstance(n, str) for n in self.lifted) or list(self.lifted) != sorted(set(self.lifted)):
+            raise GenesisError("lifted lists nodes in order, each once")
+        ops = [o for o, _ in self.signatures]
+        if any(not isinstance(v, str) for s in self.signatures for v in s) or ops != sorted(set(ops)):
+            raise GenesisError("signatures are by operator_id, in order, one of each")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "lifted": list(self.lifted),
+                "signatures": [{"operator_id": o, "signature": s} for o, s in self.signatures]}
+
+    @staticmethod
+    def from_dict(said: Any) -> Branch:
+        """As :meth:`to_dict` gives it, and nothing else."""
+        try:
+            out = Branch(Ancestor(**said["ancestor"]), said["document_hash"], said["version"], tuple(said["lifted"]),
+                         said["first_state"], tuple((s["operator_id"], s["signature"]) for s in said["signatures"]))
+        except (KeyError, TypeError) as e:
+            raise GenesisError(f"branch is malformed: {e!r} (ADR 0017 §3.2 item 8)") from None
+        if out.to_dict() != said:
+            raise GenesisError("branch has a field that it doesn't have (ADR 0017 §3.2 item 8)")
+        return out
+
+
+SIGN_BRANCH = "signBranch"  # what the operators of a branch's validators and members sign
+CHOSEN_CHARS = 17  # of a name, before "-" and 32 hex digits: CometBFT takes 50 characters
+_OWN_NAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,16})-([0-9a-f]{32})")
+
+
+def check_branch(genesis: Genesis) -> None:
+    """What a branch asks of its genesis, beside what every genesis has to be (ADR 0017 §3.2 items 8 and 11)."""
+    if genesis.branch is None:
+        return
+    if genesis.governance is None:
+        raise GenesisError("a branch names its constitution and its members (ADR 0017 §3.2 item 8)")
+    if (n := len({o for _, o, _ in genesis.validator_operators})) < genesis.params.min_validator_operators:
+        raise GenesisError(f"a branch starts with the validators of at least min_validator_operators "
+                           f"({genesis.params.min_validator_operators}) operators, not {n} (ADR 0017 §4)")
+    if genesis.recoveries and genesis.recoveries[0].height <= genesis.start:
+        raise GenesisError("a branch's recoveries are at heights of its own")
+
+
+def record_hash(genesis: Genesis) -> str:
+    """The hash of a genesis as a record: without its name, its signatures and its recoveries (ADR 0017 §3.2 item 9)."""
+    record = genesis.to_dict()
+    del record["chain_id"], record["recoveries"]
+    if "branch" in record:
+        del record["branch"]["signatures"]
+    return _hash_of(record)
+
+
+def own_name(chosen: str, genesis: Genesis) -> str:
+    """The name that only this genesis can have, beginning with ``chosen``."""
+    name = f"{chosen}-{record_hash(genesis).removeprefix('sha256:')[:32]}"
+    if not _OWN_NAME.fullmatch(name):
+        raise GenesisError(f"the chosen part of a name is 1 to {CHOSEN_CHARS} letters, digits, '.', '_' or '-', and begins with "
+                           "a letter or a digit (ADR 0017 §3.2 item 9)")
+    return name
+
+
+def signed_record(genesis: Genesis, operator_id: str) -> dict[str, Any]:
+    """The body that an operator signs, for the network of that name, with its operator key."""
+    return {"network_id": genesis.chain_id, "operator_id": operator_id, "record_hash": record_hash(genesis)}
+
+
+def signers(genesis: Genesis) -> dict[str, str]:
+    """Whose signatures a branch needs: the operators of its validators and its members, with their keys."""
+    out = {o: k for _, o, k in genesis.validator_operators}
+    return dict(sorted({**out, **dict(genesis.governance.members if genesis.governance is not None else ())}.items()))
+
+
+def check_identity(genesis: Genesis) -> None:
+    """Whether this genesis may use its name, and whether everybody it names has signed it: asked of every network before
+    a node starts (ADR 0017 §3.2 items 9 and 11)."""
+    from .keys import verify
+
+    found = _OWN_NAME.fullmatch(genesis.chain_id)
+    if found is None and re.fullmatch(_OWN_NAME, genesis.chain_id.lower()):
+        raise GenesisError(f"{genesis.chain_id!r} looks like a name with a record's hash: that is written in small letters")
+    if found is not None and genesis.chain_id != own_name(found[1], genesis):
+        raise GenesisError(f"the name {genesis.chain_id!r} isn't this genesis's: with its record it would be "
+                           f"{own_name(found[1], genesis)!r} (ADR 0017 §3.2 item 9)")
+    if genesis.branch is None:
+        return
+    if found is None:
+        raise GenesisError(f"a branch's name ends in the hash of its record, and {genesis.chain_id!r} doesn't "
+                           "(ADR 0017 §3.2 item 9)")
+    want, given = signers(genesis), dict(genesis.branch.signatures)
+    if missing := sorted(set(want) - set(given)):
+        raise GenesisError(f"operator {missing[0]} hasn't signed the branch ({len(missing)} of {len(want)} missing; "
+                           "ADR 0017 §3.2 item 11)")
+    if extra := sorted(set(given) - set(want)):
+        raise GenesisError(f"operator {extra[0]} signed the branch, and has neither a validator nor a membership in it")
+    for op, key in want.items():
+        if not verify(key, genesis.chain_id, SIGN_BRANCH, signed_record(genesis, op), given[op]):
+            raise GenesisError(f"operator {op}'s signature of the branch is wrong (ADR 0017 §3.2 item 11)")
+
+
+@dataclass(frozen=True)
 class Genesis:
     chain_id: str
     validators: tuple[Validator, ...] = ()
@@ -464,6 +605,11 @@ class Genesis:
     validator_criteria: str | None = None
     # Who takes part in changing the rules besides the validators, or None: then they are fixed (ADR 0016 §3).
     governance: Governance | None = None
+    # The network it is a branch of, and what follows from that; or None (ADR 0017 §3.2).
+    branch: Branch | None = None
+    # That network's snapshot at H, if this node has it. No part of the genesis: it is checked against ``branch``, and only a
+    # node that starts from the first block needs it.
+    origin: Snapshot | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.validator_criteria is not None and not is_hash(self.validator_criteria):
@@ -491,6 +637,12 @@ class Genesis:
         check_validator_operators(self.validators, self.validator_operators)
         check_seats(self)
         check_governance(self)
+        check_branch(self)
+
+    @property
+    def start(self) -> int:
+        """The height before this network's first block: 0, or H for a branch (ADR 0017 §3.2 item 7)."""
+        return self.branch.ancestor.height if self.branch is not None else 0
 
     @property
     def total_power(self) -> int:
@@ -524,13 +676,22 @@ class Genesis:
                 # Named only on a drand network, so a stand-in genesis keeps its form (ADR 0009 §3 item 9).
                 **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {}),
                 **({"validator_criteria": self.validator_criteria} if self.validator_criteria is not None else {}),
-                **({"governance": self.governance.to_dict()} if self.governance is not None else {})}
+                **({"governance": self.governance.to_dict()} if self.governance is not None else {}),
+                **({"branch": self.branch.to_dict()} if self.branch is not None else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:
     """The hash of a genesis or restart configuration: canonical JSON (sorted keys, no
-    whitespace). A recovery vote signs it, so every signer agrees on one restart."""
-    data = json.dumps(genesis.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    whitespace). A recovery vote signs it, so every signer agrees on one restart. A branch's signatures
+    are left out: a signer can make another one that is right too, and it is still the same genesis."""
+    said = genesis.to_dict()
+    if "branch" in said:
+        del said["branch"]["signatures"]
+    return _hash_of(said)
+
+
+def _hash_of(value: dict[str, Any]) -> str:
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
@@ -866,6 +1027,8 @@ __all__ = [
     "G_MAX",
     "MAX_BLOCK_BYTES",
     "MAX_DEADLINE_OPERATION_BYTES",
+    "Ancestor",
+    "Branch",
     "ConsensusParams",
     "Genesis",
     "GenesisError",

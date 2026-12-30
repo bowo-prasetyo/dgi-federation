@@ -115,7 +115,7 @@ jobs:
               tests/test_cometbft_recovery.py tests/test_restart_genesis.py tests/test_extension_vectors.py
               tests/test_block_interval.py tests/test_submit_fanout.py tests/test_cometbft_validators.py tests/test_cometbft_versions.py
               tests/test_cometbft_state_sync.py tests/test_cometbft_beacon.py tests/test_abci_socket.py
-              tests/test_cometbft_recovery_validators.py tests/test_cometbft_leaving.py
+              tests/test_cometbft_recovery_validators.py tests/test_cometbft_leaving.py tests/test_cometbft_branch.py
           - part: gateways
             tests: >-
               tests/test_cometbft_gateway.py tests/test_cometbft_gateway_network.py tests/test_cometbft_copies.py

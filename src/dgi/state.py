@@ -247,6 +247,8 @@ class RegistryState:
     # The last draw: {"number", "seat", "listed_at", "candidates": owner -> application id, "drawn_at", "round", "winner"},
     # the last three None while it waits for its beacon round. Replaced, never changed in place.
     validator_draw: dict[str, Any] | None = None
+    # In a branch (ADR 0017 §3.2 item 13): every key that was a validator's in the networks before it, or was to become one.
+    ancestor_validator_keys: dict[str, None] = field(default_factory=dict)
     # Members (ADR 0016 §3.1): operator_id -> {"since", "until": the last height at which it counts}. Open applications
     # to become one, by id -> {"operator_id", "applied_at", "criteria_hash", "disclosure_hash", "valid_until", "answers",
     # "votes": operator_id -> the member's last vote {"number", "vote"}, "validator_votes": validator key -> its last,
@@ -347,7 +349,7 @@ COLLECTIONS = (
     "validator_applications", "validator_applying", "validator_supported", "validator_applicants",
     "validator_challenges", "validator_seats", "validator_served", "governance_members", "member_applications",
     "member_supported", "member_applicants", "member_removals", "rules_in_force", "rule_changes", "rule_proposers",
-    "rule_changes_objected", "operator_presence",
+    "rule_changes_objected", "operator_presence", "ancestor_validator_keys",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

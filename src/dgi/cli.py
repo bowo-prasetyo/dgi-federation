@@ -415,7 +415,9 @@ def _report(args: argparse.Namespace, make: Any) -> int:
         logs = {gid: parse_lines(path.read_bytes(), path.name)[0] for gid, path in paths.items()}
         document = next((lines[0]["event"]["body"]["policy"] for lines in logs.values() if lines), None)
         policy = None if document is None else GatewayPolicy.from_dict(document)
-        report = make(genesis, BlockStore(blocks, genesis.chain_id, "application").records(), policy, logs)
+        report = make(genesis, BlockStore(blocks, genesis.chain_id, "application", genesis.start).records(), policy, logs)
+        if genesis.branch is not None:  # beside the report's hash: the name it covers has the record's in it (ADR 0017)
+            report = {**report, "branch_of": dataclasses.asdict(genesis.branch.ancestor)}
     except ModuleNotFoundError as e:
         print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
         return 1
@@ -735,6 +737,66 @@ def _cmd_beacon_relay(args: argparse.Namespace) -> int:
         time.sleep(args.every)
 
 
+def _cmd_branch(args: argparse.Namespace) -> int:
+    """Plan, sign or check a branch of a network, from one's own copy of its ledger (ADR 0017 §3.3)."""
+    from . import branching
+    from .consensus import signers
+    from .keys import KeyPair
+    from .orderer import BlockStore
+
+    def write(path: Path, doc: dict[str, Any]) -> None:
+        path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    try:
+        from .cometbft.app import ANCESTOR_SNAPSHOT, load_genesis
+
+        branch = None if args.branch_command == "plan" else load_genesis(Path(args.branch))
+        if branch is not None and branch.branch is None:
+            raise ValueError(f"{args.branch} is no branch's genesis")
+        if args.branch_command == "collect":
+            for other in args.copies:
+                copy = load_genesis(Path(other))
+                if copy.branch is None or copy.chain_id != branch.chain_id:
+                    raise ValueError(f"{other} is another genesis: {copy.chain_id}")
+                branch = branching.collect(branch, dict(copy.branch.signatures))
+            write(Path(args.branch), branching.with_signatures(json.loads(Path(args.branch).read_text(encoding="utf-8")), branch))
+            missing = [o for o in signers(branch) if o not in dict(branch.branch.signatures)]
+            print(json.dumps({"network_id": branch.chain_id, "not_signed": missing}, indent=2))
+            return 1 if missing else 0
+        ancestor = load_genesis(Path(args.genesis))
+        if not Path(args.blocks).is_file():
+            raise ValueError(f"no {args.blocks}")
+        store = BlockStore(Path(args.blocks), ancestor.chain_id, "application", ancestor.start)
+        ledger = branching.read_copy(ancestor, store, args.height if branch is None else branch.start)
+        if args.branch_command == "plan":
+            choices = json.loads(Path(args.choices).read_text(encoding="utf-8"))
+            branch, out = branching.plan(ledger, choices), Path(args.out)
+            files = out / "genesis.json", out / ANCESTOR_SNAPSHOT
+            if found := next((f for f in files if f.exists()), None):
+                raise ValueError(f"{found} is there already")
+            out.mkdir(parents=True, exist_ok=True)
+            write(files[0], branching.cometbft_genesis(branch, json.loads(Path(args.genesis).read_text(encoding="utf-8")),
+                                                       choices.get("genesis_time")))
+            ledger.snapshot.save(files[1])
+            print(json.dumps({"network_id": branch.chain_id, "branch_of": dataclasses.asdict(branch.branch.ancestor),
+                              **branching.goes_along(branch, ledger)}, indent=2, sort_keys=True))
+            return 0
+        if args.branch_command == "sign":
+            branch = branching.sign(branch, ledger, args.operator_id, KeyPair.load(Path(args.key)))
+            write(Path(args.branch), branching.with_signatures(json.loads(Path(args.branch).read_text(encoding="utf-8")), branch))
+            print(f"operator {args.operator_id} signed {branch.chain_id}")
+            return 0
+        report = branching.check(branch, ledger)
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, LookupError, TypeError, RuntimeError) as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 1 if report["problems"] else 0
+
+
 def _cmd_validators(args: argparse.Namespace) -> int:
     """The validator report: the application's view of the set (``/validators``), with the network
     prefix each validator's declared CometBFT node is seen from (``net_info``). Off the ledger: a
@@ -752,6 +814,9 @@ def _cmd_validators(args: argparse.Namespace) -> int:
             return json.loads(r.read())["result"]
 
     report = json.loads(base64.b64decode(get("abci_query", path='"/validators"')["response"]["value"]))
+    if "branch_of" in report and not args.json:
+        a = report["branch_of"]
+        print(f"{report['network_id']}, a branch of {a['chain_id']} from block {a['height']}")
     peers = {p["node_info"]["id"]: p["remote_ip"] for p in get("net_info")["peers"]}
     cap = report["cap_permille"]
     total = report["total_power"]
@@ -977,6 +1042,35 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--every", type=float, default=1.0, help="seconds between two looks for work")
     p.add_argument("--tasks", help="for the mock provider only: the task file with its canned answers")
     p.set_defaults(func=_cmd_node_serve)
+
+    p = sub.add_parser("branch", help="go on separately from a network's ledger, by rules of one's own (ADR 0017)")
+    p = p.add_subparsers(dest="branch_command", required=True)
+    for name, about in (
+            ("plan", "make the genesis of a branch, and its ancestor's snapshot, from a file with the group's choices"),
+            ("sign", ("sign it as the operator of one of its validators or members, once one's own copy has given the same; the "
+                      "signature is put into the file")),
+            ("collect", "put the signatures from other copies of it into this one; exits with 1 while one is missing"),
+            ("check", ("check it against one's own copy of the ancestor's ledger, and show what the ancestor has done since; "
+                       "exits with 1 if anything is wrong or a signature is missing"))):
+        q = p.add_parser(name, help=about)
+        q.set_defaults(func=_cmd_branch)
+        if name != "plan":
+            q.add_argument("--branch", required=True, help="the branch's genesis.json")
+        if name == "collect":
+            q.add_argument("copies", nargs="+", help="signed copies of it")
+            continue
+        q.add_argument("--genesis", required=True, help="the ancestor's genesis.json")
+        q.add_argument("--blocks", required=True, help="one's own copy of the ancestor's ledger: a stopped node's "
+                                                       "application.sqlite, or a copy of it")
+        if name == "plan":
+            q.add_argument("--height", type=int, required=True, help="the block to start from; the next one has to be in the copy")
+            q.add_argument("--choices", required=True, help="a JSON file: name, document_hash, validators, governance; and "
+                                                            "params, validator_criteria, checker_operators, beacon, lifted, "
+                                                            "genesis_time")
+            q.add_argument("--out", required=True, help="a directory for genesis.json and ancestor.snapshot")
+        elif name == "sign":
+            q.add_argument("--operator-id", required=True)
+            q.add_argument("--key", required=True, help="the file with the operator's key")
 
     p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
                                           "(ADR 0007 §34.3 item 9)")

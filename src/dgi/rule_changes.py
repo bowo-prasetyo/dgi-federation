@@ -134,6 +134,8 @@ class ChangeRules:
     params: ConsensusParams
     network_id: str
     governance: Governance | None
+    start: int
+    first_version: dict[str, Any]
     checker_operators: dict[str, str]
     validator_criteria: str | None
     # The two hashes of the genesis's ``governance`` as they are now. None without members.
@@ -153,9 +155,9 @@ class ChangeRules:
         self.member_criteria, self.constitution = self.governance.member_criteria, self.governance.constitution
         self._first_rules = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
                              CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
-                             **{d: getattr(self, d) for d in DOCUMENTS}, VERSION: versions.FIRST}
+                             **{d: getattr(self, d) for d in DOCUMENTS}, VERSION: self.first_version}
         for name, value in self._first_rules.items():
-            self.state.rules_in_force[name] = [[0, value]]
+            self.state.rules_in_force[name] = [[self.start, value]]
         self._load_rules()
 
     def _load_rules(self) -> None:
@@ -193,7 +195,7 @@ class ChangeRules:
         return self.version_now()["number"]
 
     def version_now(self) -> dict[str, Any]:
-        return versions.FIRST if self.governance is None else self.rule(VERSION)
+        return self.first_version if self.governance is None else self.rule(VERSION)
 
     def version_next(self, height: int) -> dict[str, Any]:
         """The version of the block at ``height``, the open or the next one, also before it is opened."""
@@ -543,14 +545,14 @@ class ChangeRules:
                 raise RuntimeError("rules change, and the genesis names no members")
             return
         held = dict(s.rules_in_force.items())
-        if set(held) != set(self._first_rules) or any(not _same(h[0], [0, self._first_rules[n]]) for n, h in held.items()):
+        if set(held) != set(self._first_rules) or any(not _same(h[0], [self.start, self._first_rules[n]]) for n, h in held.items()):
             raise RuntimeError("the rules in force didn't begin with the genesis's")
         if any([at for at, _ in h] != sorted({at for at, _ in h}) or h[-1][0] > s.height for h in held.values()):
             raise RuntimeError("the rules in force are out of order")
         now = {**{f.name: getattr(self.params, f.name) for f in fields(ConsensusParams)},
                CHECKERS: [{"operator_id": o, "public_key": k} for o, k in sorted(self.checker_operators.items())],
                **{d: getattr(self, d) for d in DOCUMENTS}, VERSION: held[VERSION][-1][1]}
-        if [h[1]["number"] for h in held[VERSION]] != list(range(1, len(held[VERSION]) + 1)):
+        if [h[1]["number"] for h in held[VERSION]] != [self.first_version["number"] + i for i in range(len(held[VERSION]))]:
             raise RuntimeError("a version was left out")
         if any(not _same(h[-1][1], now[n]) for n, h in held.items()):
             raise RuntimeError("the machine works with other rules than the state's")

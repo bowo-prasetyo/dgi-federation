@@ -220,7 +220,7 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
                       for name, held in sorted(state.rules_in_force.items())},
             "applications": list(book.applications.values()), "removals": list(book.removals.values()), "voters": voters,
             "count": {"members": len(standing), "counting": len(counted), "needed": machine.params.min_members,
-                      "from_the_genesis": sum(state.governance_members[op]["since"] == 0 for op in counted),
+                      "from_the_genesis": sum(state.governance_members[op]["since"] == genesis.start for op in counted),
                       "validator_owners": len(owners(state, (r["operator_id"] for r in state.validators.values()
                                                              if power_at(r, height) > 0)))},
             "never_accepted_a_newcomer": [op for op, mine in voters.items() if (votes := [

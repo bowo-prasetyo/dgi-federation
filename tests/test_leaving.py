@@ -457,6 +457,60 @@ def test_leaving_touches_no_node_however_many_there_are():
     assert all(c.status(f"n-{i}") == "Suspended" for i in range(12))
 
 
+def random_events(rng, c, kept, step) -> tuple[int, int, bool]:
+    """One block of leavings, returns, exits, key changes, applications, proposals and votes on ``c``, whose validators' keys are
+    ``kept``. How many left, how many came back, and whether a member is one again."""
+    left = back = again = 0
+    s, h, ops = c.m.state, c.height + 1, []
+    for op in rng.sample([*(f"op-{i}" for i in range(7)), *(f"m-{i}" for i in range(6)), "n-0", "n-1"], 4):
+        if op not in s.operators:
+            ops.append((APPLY, c.asks(op)))
+            continue
+        away, x, i = c.m.is_away(op), rng.random(), int(op[-1])
+        rec = s.validators[kept[op].public] if op in kept else None
+        if away:
+            ops.append(join(c, op, c.okey(op)) if x < 0.7 else (APPLY, c.asks(op)))
+        elif x < (0.12 if rec else 0.04):
+            ops += [leave(c, op, c.okey(op))] * rng.choice([1, 2])
+        elif rec is not None and rec["status"] != "exited" and x < 0.3:
+            new = key(f"{op}-{step}")
+            ops.append(rotates(c, i, kept[op], new, rec["last_change"]))
+            if rng.random() < 0.5:
+                ops.append(rng.choice([exits(c, i, new, h), leave(c, op, c.okey(op))]))
+            kept[op] = new if rec["status"] == "active" and op != "op-0" else kept[op]
+        elif rec is not None and rec["status"] == "active" and x < 0.6:
+            j = rng.randrange(7)
+            target = s.validators[kept[f"op-{j}"].public]
+            ops.append(("proposeValidatorRemoval", build_removal_proposal(
+                NET, operator_id=op, operator_key=c.okey(op), validator_key=kept[f"op-{j}"].public, action="remove",
+                last_change=target["last_change"], valid_until=c.until(), reason_code="not_signing", evidence_hash="sha256:" + "0" * 64)))
+        elif op in c.held and x < 0.4:
+            ops.append((REMOVE, c.removal(rng.choice(sorted(c.held)), by=op, valid_until=h + 15)))
+        elif op not in c.held and rec is None:
+            ops.append((APPLY, c.asks(op)))
+        elif op in c.held:
+            ops.append(c.renewal(op))
+    for aid in s.member_applications:
+        ops += [c.member_ballot(aid, op) for op in rng.sample(c.counted(), min(4, len(c.counted())))]
+        ops += [(VALIDATOR_VOTE, build_vote(NET, application_id=aid, validator_key=k, number=1)) for k in kept.values()]
+    for pid in s.validator_proposals:
+        ops += [("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=k))
+                for k in rng.sample([*kept.values()], 2)]
+    # A key that was to change and didn't is found again by what the state says.
+    bad = (address_of(rng.choice(list(kept.values())).public),) if rng.random() < 0.01 else ()
+    powers = sum(p > 0 for p in c.powers().values())
+    results = c.block(*ops, misbehaviour=bad if powers > 3 else ())
+    for (name, _), r in zip(ops, results):
+        left += r.applied and name == LEAVE
+        back += r.applied and name == JOIN
+    again += any(o in c.held and p["number"] > 1 for o, p in s.operator_presence.items())
+    for op, held in list(kept.items()):
+        mine = [k for k, r in s.validators.items() if r["operator_id"] == op and r["status"] != "exited"]
+        if mine and held.public != mine[0]:
+            kept[op] = next(k for k in (key(f"{op}-{n}") for n in range(step, -1, -1)) if k.public == mine[0])
+    return left, back, bool(again)
+
+
 # -- a random run -------------------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("seed", range(3))
@@ -467,53 +521,8 @@ def test_whoever_comes_and_goes_every_count_is_right_and_a_restored_node_goes_on
     kept = {f"op-{i}": k for i, k in enumerate(c.vkeys)}
     left = back = again = 0
     for step in range(300):
-        s, h, ops = c.m.state, c.height + 1, []
-        for op in rng.sample([*(f"op-{i}" for i in range(7)), *(f"m-{i}" for i in range(6)), "n-0", "n-1"], 4):
-            if op not in s.operators:
-                ops.append((APPLY, c.asks(op)))
-                continue
-            away, x, i = c.m.is_away(op), rng.random(), int(op[-1])
-            rec = s.validators[kept[op].public] if op in kept else None
-            if away:
-                ops.append(join(c, op, c.okey(op)) if x < 0.7 else (APPLY, c.asks(op)))
-            elif x < (0.12 if rec else 0.04):
-                ops += [leave(c, op, c.okey(op))] * rng.choice([1, 2])
-            elif rec is not None and rec["status"] != "exited" and x < 0.3:
-                new = key(f"{op}-{step}")
-                ops.append(rotates(c, i, kept[op], new, rec["last_change"]))
-                if rng.random() < 0.5:
-                    ops.append(rng.choice([exits(c, i, new, h), leave(c, op, c.okey(op))]))
-                kept[op] = new if rec["status"] == "active" and op != "op-0" else kept[op]
-            elif rec is not None and rec["status"] == "active" and x < 0.6:
-                j = rng.randrange(7)
-                target = s.validators[kept[f"op-{j}"].public]
-                ops.append(("proposeValidatorRemoval", build_removal_proposal(
-                    NET, operator_id=op, operator_key=c.okey(op), validator_key=kept[f"op-{j}"].public, action="remove",
-                    last_change=target["last_change"], valid_until=c.until(), reason_code="not_signing", evidence_hash="sha256:" + "0" * 64)))
-            elif op in c.held and x < 0.4:
-                ops.append((REMOVE, c.removal(rng.choice(sorted(c.held)), by=op, valid_until=h + 15)))
-            elif op not in c.held and rec is None:
-                ops.append((APPLY, c.asks(op)))
-            elif op in c.held:
-                ops.append(c.renewal(op))
-        for aid in s.member_applications:
-            ops += [c.member_ballot(aid, op) for op in rng.sample(c.counted(), min(4, len(c.counted())))]
-            ops += [(VALIDATOR_VOTE, build_vote(NET, application_id=aid, validator_key=k, number=1)) for k in kept.values()]
-        for pid in s.validator_proposals:
-            ops += [("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=k))
-                    for k in rng.sample([*kept.values()], 2)]
-        # A key that was to change and didn't is found again by what the state says.
-        bad = (address_of(rng.choice(list(kept.values())).public),) if rng.random() < 0.01 else ()
-        powers = sum(p > 0 for p in c.powers().values())
-        results = c.block(*ops, misbehaviour=bad if powers > 3 else ())
-        for (name, _), r in zip(ops, results):
-            left += r.applied and name == LEAVE
-            back += r.applied and name == JOIN
-        again += any(o in c.held and p["number"] > 1 for o, p in s.operator_presence.items())
-        for op, held in list(kept.items()):
-            mine = [k for k, r in s.validators.items() if r["operator_id"] == op and r["status"] != "exited"]
-            if mine and held.public != mine[0]:
-                kept[op] = next(k for k in (key(f"{op}-{n}") for n in range(step, -1, -1)) if k.public == mine[0])
+        s, counts = c.m.state, random_events(rng, c, kept, step)
+        left, back, again = left + counts[0], back + counts[1], again or counts[2]
         assert sum(latest_power(r) for r in s.validators.values()) > 0
         if step == 150:
             twin = c.machine()

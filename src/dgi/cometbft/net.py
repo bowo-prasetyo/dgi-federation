@@ -259,6 +259,18 @@ class LocalNet(Rpc):
             self._configure(node, peers)
         return self
 
+    def install(self, directory: Path, *without: int) -> LocalNet:
+        """Give each node the genesis in ``directory`` in place of its own, such as the one that ``dgi branch plan`` made for
+        these validators' keys, with the ancestor's snapshot beside it: all but the nodes ``without`` that. Before they start."""
+        from .app import ANCESTOR_SNAPSHOT
+
+        self.chain_id = json.loads((directory / "genesis.json").read_text())["chain_id"]
+        for node in self.nodes:
+            shutil.copy(directory / "genesis.json", node.home / "config" / "genesis.json")
+            if node.index not in without:
+                shutil.copy(directory / ANCESTOR_SNAPSHOT, node.home / "config" / ANCESTOR_SNAPSHOT)
+        return self
+
     def _node_id(self, node: Node) -> str:
         out = subprocess.run([self.binary, "show-node-id", "--home", str(node.home)], check=True,
                              capture_output=True, text=True)

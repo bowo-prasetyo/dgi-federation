@@ -64,6 +64,12 @@ class PresenceRules:
             raise _error(f"operator {op} left the network at height {self.state.operator_presence[op]['away_since']}: "
                          "until it comes back with joinNetwork, it only finishes what it has begun (ADR 0017 §3.1 item 5)")
 
+    def _bring_in(self, operators: list[str]) -> None:
+        """Whoever signed a branch's record takes part in it from its first block (ADR 0017 §3.2 item 11)."""
+        for op in dict.fromkeys(operators):
+            if op in self.state.operator_presence:
+                self.state.operator_presence[op] = {"number": self.state.operator_presence[op]["number"] + 1, "away_since": None}
+
     # -- the operations ------------------------------------------------------------------------------------------
     def _presence_body(self, payload: Any, purpose: str, what: str) -> tuple[str, int]:
         body = self._body(payload, {"network_id", "operator_id", "number"}, {"operator_signature"}, what,  # type: ignore[attr-defined]

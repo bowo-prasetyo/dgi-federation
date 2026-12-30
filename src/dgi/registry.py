@@ -56,11 +56,12 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from . import selection
+from . import selection, versions
 from .admission import AdmissionRules
 from .beacon import DRAND, DRAW, BeaconRules, DrandChain
 from .canonical import hash_value
 from .consensus import (
+    Branch,
     ConsensusParams,
     Governance,
     answer_role_key,
@@ -328,8 +329,12 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
                  checker_operators: tuple[tuple[str, str], ...] = (),
                  validators: tuple[tuple[bytes, int, str, str], ...] = (),
                  beacon: DrandChain | None = None, validator_criteria: str | None = None,
-                 governance: Governance | None = None) -> None:
+                 governance: Governance | None = None, branch: Branch | None = None,
+                 state: RegistryState | None = None) -> None:
         self.network_id = network_id
+        # The height the genesis stands at: that of the block a branch starts from (ADR 0017 §3.2 item 7), else 0.
+        self.start = branch.ancestor.height if branch is not None else 0
+        self.first_version = branch.version if branch is not None else versions.FIRST
         self.params = params or ConsensusParams()
         # The genesis's drand beacon, or None for the stand-in (ADR 0009 §3 items 1 and 9).
         self.beacon = beacon
@@ -340,7 +345,8 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         # From the genesis (Amendment 10): operator_id -> public key of the operators whose checkers
         # may attest. Empty: the open mode, in which any operator may (Amendment 8).
         self.checker_operators: dict[str, str] = dict(checker_operators)
-        self.state = RegistryState()
+        # A branch's begins with what goes along from its ancestor (:func:`dgi.branch.convert`).
+        self.state = state if state is not None else RegistryState()
         self.entries: list[dict[str, Any]] = []  # the applied operations, as the Phase 1 log (§3.5)
         self._block: BlockContext | None = None
         self._block_head = GENESIS_HASH  # the chain head at the end of the previous block
@@ -378,6 +384,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.member_events: list[tuple[Any, ...]] = []
         self._init_members()
         self._init_rules()
+        self._bring_in([op for _, _, op, _ in validators] + list(self.state.governance_members))
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
         # §11.10 item 1). Not state.

@@ -72,7 +72,7 @@ class RecoveryRefused(Exception):
 
 
 def _application(app_home: Path, genesis: Genesis) -> Application:
-    store = BlockStore(app_home / "application.sqlite", genesis.chain_id, "application")
+    store = BlockStore(app_home / "application.sqlite", genesis.chain_id, "application", genesis.start)
     app = Application(genesis.chain_id, store, None, genesis=genesis)
     app.load()  # every stored block, its results and app hash checked
     if app.needs is not None:  # it can't judge the block after the stop point (ADR 0016 §3.3 item 20)

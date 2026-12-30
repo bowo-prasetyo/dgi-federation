@@ -63,7 +63,7 @@ The first part is under [ADR 0015](docs/decisions/0015-validator-admission-and-t
 
 The second part is under [ADR 0016](docs/decisions/0016-changing-the-rules.md): how the network changes its own rules. A change needs two groups, the validators and separately admitted members. It is open to view first, then voted on, and takes effect after a wait. `dgi governance` shows the members, the rules in force and every vote. A new version of the software also waits until enough validators are ready, and only for the release whose source hash was voted on. A node with any other build stops before its first block, unless that build names the voted one. `dgi version` prints what a proposal of the installed release names.
 
-The third part is under [ADR 0017](docs/decisions/0017-leaving-and-branching.md): leaving the network, and going on separately. An operator can leave with everything it runs in one operation, and come back later with its old record. Branches aren't built yet.
+The third part is under [ADR 0017](docs/decisions/0017-leaving-and-branching.md): leaving the network, and going on separately. An operator can leave with everything it runs in one operation, and come back later with its old record. A group that can't accept a decision can go on as a branch of the network, from any block that the next one confirms: `dgi branch plan`, `sign` and `check` make it from their own copies of the ledger. Names, keys and records go along, unfinished work ends without blame, and each operator takes part only once it has signed for the branch.
 
 ### What Phase 1 built, and still runs
 

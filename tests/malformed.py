@@ -213,6 +213,19 @@ def _changed_path(a: Any, b: Any, path: tuple = ()) -> tuple | None:
     return None if a == b else path
 
 
+def check_other_network(machine: Any, operation: str, payload: Any) -> None:
+    """The same payload on another network with the very same state: a branch starts as one (ADR 0017, check 10 of §6)."""
+    own = machine.network_id
+    machine.network_id = f"{own}-0"
+    try:
+        machine._validate(operation, payload)
+    except RegistryError:
+        return
+    finally:
+        machine.network_id = own
+    raise AssertionError(f"{operation} of one network is taken in another")
+
+
 def check_resigned(machine: Any, operation: str, payload: Any) -> int:
     """As :func:`check_malformed`, for the re-signed copies of ``payload``; return how many."""
     n = 0

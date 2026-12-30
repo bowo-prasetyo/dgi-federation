@@ -59,17 +59,19 @@ from typing import Any
 
 from . import versions
 from .beacon import BACKLOG_WARN_DEFAULT, BACKLOG_WARN_ENV, RoundRelay, lowest_relayable
+from .branch import first_machine, machine_of
 from .canonical import canonical_bytes, hash_value, parse_json
 from .consensus import (
     MAX_BLOCK_BYTES,
+    Ancestor,
     Genesis,
     ReportsError,
     ValidatorSet,
     candidates,
+    check_identity,
     decode_extension,
     encode_extension,
     genesis_hash,
-    genesis_validators,
     is_certificate,
     verify_certificate,
     verify_reports,
@@ -85,6 +87,7 @@ from .registry import (
     BlockContext,
     Context,
     RegistryError,
+    RegistryState,
     Result,
     StateMachine,
     deadline_sensitive,
@@ -93,6 +96,7 @@ from .registry import (
 from .snapshot import (
     ChunkError,
     Restorer,
+    Snapshot,
     SnapshotError,
     SnapshotStore,
     encode_metadata,
@@ -103,6 +107,8 @@ from .snapshot import (
 )
 from .statetree import StateTree, canonical, full_root
 
+NO_ANCESTOR = ("this node of a branch has no snapshot of its ancestor, so it knows no state to start from. Put the snapshot beside "
+               "genesis.json, as ancestor.snapshot, or let the node start by state sync (ADR 0017 §3.2 item 10)")
 BACKLOG_LOG = logging.getLogger("dgi.beacon")
 VERSION_LOG = logging.getLogger("dgi.versions")
 
@@ -243,10 +249,11 @@ class Block:
 # ---------------------------------------------------------------------------
 
 class BlockStore:
-    """Blocks by height, without gaps. Each append is one transaction (§10.4 item 1)."""
+    """Blocks by height, without gaps. Each append is one transaction (§10.4 item 1). ``start``: the height before the
+    network's first block (:attr:`dgi.consensus.Genesis.start`)."""
 
-    def __init__(self, path: Path | None, network_id: str, kind: str) -> None:
-        self.path, self.network_id, self.kind = path, network_id, kind
+    def __init__(self, path: Path | None, network_id: str, kind: str, start: int = 0) -> None:
+        self.path, self.network_id, self.kind, self.start = path, network_id, kind, start
         self._memory: list[dict[str, Any]] = []
         self._memory_base: tuple[bytes, list[bytes]] | None = None
         self._memory_trusted: tuple[int, str] | None = None
@@ -284,6 +291,11 @@ class BlockStore:
         """The height of the snapshot the store starts from, 0 if it starts from the genesis."""
         return self._base_height
 
+    @property
+    def _before(self) -> int:
+        """The height before the store's first block."""
+        return self._base_height or self.start
+
     def base(self) -> tuple[bytes, list[bytes]] | None:
         """The snapshot's metadata and chunks, if the store starts from one."""
         if self.path is None:
@@ -313,7 +325,7 @@ class BlockStore:
     def set_base(self, metadata: bytes, chunks: list[bytes], trusted_app_hash: str) -> None:
         """Start an empty store from a snapshot, with the app hash it was accepted against, in one
         transaction."""
-        if self.last_height() or self.base() is not None or self.trusted() is not None:
+        if self.last_height() != self.start or self.base() is not None or self.trusted() is not None:
             raise RecoveryError(f"{self.kind} store: a snapshot is the base only of an empty store")
         height = json.loads(metadata)["height"]
         if self.path is None:
@@ -336,16 +348,16 @@ class BlockStore:
 
     def last_height(self) -> int:
         if self.path is None:
-            return self._base_height + len(self._memory)
+            return self._before + len(self._memory)
         db = self._connect()
         try:
-            return db.execute("SELECT COALESCE(MAX(height), ?) FROM blocks", (self._base_height,)).fetchone()[0]
+            return db.execute("SELECT COALESCE(MAX(height), ?) FROM blocks", (self._before,)).fetchone()[0]
         finally:
             db.close()
 
     def get(self, height: int) -> dict[str, Any] | None:
         if self.path is None:
-            i = height - self._base_height
+            i = height - self._before
             return self._memory[i - 1] if 1 <= i <= len(self._memory) else None
         db = self._connect()
         try:
@@ -360,7 +372,7 @@ class BlockStore:
             return
         db = self._connect()
         try:
-            expected = self._base_height + 1
+            expected = self._before + 1
             for height, record in db.execute("SELECT height, record FROM blocks ORDER BY height"):
                 if height != expected:
                     raise RecoveryError(f"{self.path.name} has a gap at height {expected}")
@@ -465,6 +477,33 @@ class _Restoring:
     trusted: str
 
 
+def open_snapshot(raw: bytes, chunks: list[bytes] | tuple[bytes, ...], *, chain_id: str, genesis_hash: str, height: int,
+                  app_hash: str) -> tuple[dict[str, Any], list[tuple[str, Any, Any]]]:
+    """The metadata and leaves of a snapshot, once it is found to be that network's at that height, with this app hash."""
+    meta = parse_metadata(raw, chain_id=chain_id, genesis_hash=genesis_hash, height=height)
+    if StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"]) != app_hash:
+        raise SnapshotError("its metadata does not seal to the trusted app hash")
+    restorer = Restorer(meta)
+    if len(chunks) != restorer.total:
+        raise SnapshotError(f"the store holds {len(chunks)} chunks, its metadata lists {restorer.total}")
+    for i, c in enumerate(chunks):
+        restorer.apply(i, c)
+    return meta, restorer.leaves
+
+
+def ancestor_state(snapshot: Snapshot, ancestor: Ancestor) -> RegistryState:
+    """The state that a branch starts from, if ``snapshot`` is the one its genesis names (ADR 0017 §3.2 item 10)."""
+    try:
+        meta, leaves = open_snapshot(snapshot.metadata, snapshot.chunks, chain_id=ancestor.chain_id,
+                                     genesis_hash=ancestor.genesis_hash, height=ancestor.height, app_hash=ancestor.app_hash)
+        if meta["block_hash"] != ancestor.block_hash:
+            raise SnapshotError(f"it is of block {meta['block_hash']}, not {ancestor.block_hash}")
+        return restore_state(leaves, meta["scalars"])
+    except SnapshotError as e:
+        raise RecoveryError(f"this isn't the ancestor's snapshot that the branch's genesis names: {e} "
+                            "(ADR 0017 §3.2 item 10)") from None
+
+
 class Application:
     """The registry as an ABCI++ application (§10.3), called in process."""
 
@@ -475,10 +514,14 @@ class Application:
         self.genesis = genesis or Genesis(network_id)
         if self.genesis.chain_id != network_id:
             raise RecoveryError(f"genesis is for chain {self.genesis.chain_id!r}, not {network_id!r}")
+        check_identity(self.genesis)
         self.params = self.genesis.params
-        self.machine = StateMachine(network_id, self.params, self.genesis.checker_operators,
-                                    genesis_validators(self.genesis), self.genesis.beacon, self.genesis.validator_criteria,
-                                    self.genesis.governance)
+        branch, origin = self.genesis.branch, self.genesis.origin
+        # A node of a branch that hasn't its ancestor's snapshot knows no state yet: it can only be given one, by a
+        # snapshot of the branch itself (ADR 0017 §3.2 item 10).
+        self.stateless = branch is not None and origin is None
+        self.machine = machine_of(self.genesis) if branch is None or origin is None else \
+            first_machine(self.genesis, ancestor_state(origin, branch.ancestor))
         self.hasher = StateHasher()
         self.store, self.view_path, self.fault = store, view_path, fault
         self.lock = threading.RLock()
@@ -489,7 +532,14 @@ class Application:
         self.backlog_warn = int(os.environ.get(BACKLOG_WARN_ENV, BACKLOG_WARN_DEFAULT))
         self._backlog_over = False
         self._check_hash = bool(os.environ.get(CHECK_APP_HASH_ENV))
-        self._committed = (0, self.hasher.app_hash(self.machine, GENESIS_HASH), GENESIS_HASH)  # height, app hash, block hash
+        # Height, app hash, block hash. A branch's chain goes on from its ancestor's block.
+        self._committed = (0, self.hasher.app_hash(self.machine, GENESIS_HASH), GENESIS_HASH)
+        if branch is not None and origin is not None:
+            block = branch.ancestor.block_hash
+            self._committed = (self.genesis.start, self.hasher.app_hash(self.machine, block), block)
+            if self._committed[1] != branch.first_state:
+                raise RecoveryError(f"the ancestor's state gives the first state {self._committed[1]}, and the branch's genesis "
+                                    f"names {branch.first_state} (ADR 0017 §3.2 item 10)")
         self._pending: tuple[Block, list[Result], str, int] | None = None
         # State sync (Amendment 18): the snapshots this node offers, and the one being restored.
         self.snapshots = snapshots
@@ -579,7 +629,7 @@ class Application:
         """Does the block at ``height`` carry inclusion reports? Not at the first height: there is
         no extended commit before it (§10.6.6, Details). After a recovery, the first block carries
         the recovery certificate in their place (Amendment 5)."""
-        return self.params.vote_extensions and height >= 2
+        return self.params.vote_extensions and height >= self.genesis.start + 2
 
     def extend_vote(self, block_hash: str, txs: list[str]) -> bytes:
         """The extension for a precommit on ``block_hash``: every reportable operation held, one per
@@ -896,10 +946,11 @@ class Application:
         with self.lock:
             self._not_stopped()
             self._restoring = None
-            if self._committed[0] != 0 or self.store.last_height() or self.store.base() is not None:
+            start = self.genesis.start
+            if self._committed[0] > start or self.store.last_height() > start or self.store.base() is not None:
                 return "the node already holds state"
-            if height < 1:
-                return "a snapshot is of a height of 1 or more"
+            if height <= start:
+                return f"a snapshot is of a height of {start + 1} or more"
             try:
                 meta = parse_metadata(metadata, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
                                       height=height)
@@ -949,9 +1000,7 @@ class Application:
         """Build the state machine on a restored state, and check it whole: its full app hash must
         be the one its metadata seals to, and its indexes must hold."""
         state = restore_state(leaves, meta["scalars"])
-        machine = StateMachine(self.network_id, self.params, self.genesis.checker_operators,
-                               genesis_validators(self.genesis), self.genesis.beacon, self.genesis.validator_criteria,
-                               self.genesis.governance)
+        machine = machine_of(self.genesis)
         try:
             machine.restore(state)
         except (KeyError, ValueError, TypeError, StopIteration, IndexError) as e:
@@ -968,7 +1017,7 @@ class Application:
             machine.check_indexes()
         except Exception as e:  # noqa: BLE001 (any failed check refuses the snapshot)
             raise SnapshotError(f"the restored state fails its checks: {e}") from None
-        self.machine, self.hasher = machine, hasher
+        self.machine, self.hasher, self.stateless = machine, hasher, False
         self._committed = (meta["height"], app_hash, meta["block_hash"])
 
     def _load_base(self) -> None:
@@ -984,27 +1033,22 @@ class Application:
                 raise SnapshotError("the store keeps no trusted app hash for it")
             if trusted[0] != self.store.base_height:
                 raise SnapshotError(f"its trusted app hash is of height {trusted[0]}, not {self.store.base_height}")
-            meta = parse_metadata(raw, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
-                                  height=self.store.base_height)
-            sealed = StateHasher.seal(meta["chain_head"], tree_root(meta["l1"]), meta["scalars"], meta["block_hash"])
-            if sealed != trusted[1]:
-                raise SnapshotError("its metadata does not seal to the trusted app hash")
-            restorer = Restorer(meta)
-            if len(chunks) != restorer.total:
-                raise SnapshotError(f"the store holds {len(chunks)} chunks, its metadata lists {restorer.total}")
-            for i, c in enumerate(chunks):
-                restorer.apply(i, c)
-            self._install(meta, restorer.leaves)
+            self._install(*open_snapshot(raw, chunks, chain_id=self.network_id, genesis_hash=self.chain_genesis_hash,
+                                         height=self.store.base_height, app_hash=trusted[1]))
         except SnapshotError as e:
             raise RecoveryError(f"the store's base snapshot does not restore: {e}") from None
 
     # -- restart ------------------------------------------------------------------------
-    def load(self) -> None:
+    def load(self, after: Callable[[int], None] | None = None) -> None:
         """Rebuild state from genesis by replaying the committed blocks (§10.4 item 6), checking each
         block's results and app hash. A store that starts from a snapshot (Amendment 18) restores
-        it first, and replays the blocks after it."""
+        it first, and replays the blocks after it. ``after`` is called at each height it has reached."""
         self._load_base()
+        if after is not None:
+            after(self.info()[0])
         for record in self.store.records():
+            if self.stateless:
+                raise RecoveryError(NO_ANCESTOR)
             block = Block.from_dict(record)
             if block.last_block_hash != self.last_block_hash or block.last_app_hash != self.info()[1]:
                 raise RecoveryError(f"stored block {block.height} does not extend the one before it")
@@ -1016,6 +1060,8 @@ class Application:
             self._committed = (block.height, app_hash, block.hash)
             self._pending = None
             self.look_ahead(replaying=True)
+            if after is not None:
+                after(block.height)
         self.look_ahead()
 
     def sync_view(self) -> None:
@@ -1063,6 +1109,8 @@ class Application:
 
     def _running(self) -> None:
         self._not_stopped()
+        if self.stateless:
+            raise RecoveryError(NO_ANCESTOR)
         if self.needs is not None:
             raise versions.UnknownVersion(self.needs)
 
@@ -1230,8 +1278,9 @@ class SingleValidatorOrderer:
             engine_path = path.with_name(path.stem + ".engine.sqlite")
             blocks_path = path.with_name(path.stem + ".blocks.sqlite")
         legacy = path is not None and path.exists() and not blocks_path.exists() and not engine_path.exists()
-        self.engine = BlockStore(engine_path, network_id, "engine")
-        self.app = Application(network_id, BlockStore(blocks_path, network_id, "application"), path, fault,
+        start = self.genesis.start if self.genesis is not None else 0
+        self.engine = BlockStore(engine_path, network_id, "engine", start)
+        self.app = Application(network_id, BlockStore(blocks_path, network_id, "application", start), path, fault,
                                genesis=self.genesis)
         self.pool = Mempool(self.max_mempool_txs, self.max_mempool_bytes)
         self.app.init_chain(network_id)
@@ -1242,12 +1291,13 @@ class SingleValidatorOrderer:
 
     # -- start (§10.4 items 3 and 4) -------------------------------------------------------
     def _handshake(self) -> None:
-        if self.app.info()[0] == 0:
+        start = self.app.genesis.start
+        if self.app.info()[0] == start:
             self.app.load()
         app_height = self.app.info()[0]
         engine_height = self.engine.last_height()
         if engine_height == app_height:
-            if app_height and Block.from_dict(self.engine.get(app_height)).hash != self.app.last_block_hash:
+            if app_height > start and Block.from_dict(self.engine.get(app_height)).hash != self.app.last_block_hash:
                 raise RecoveryError(f"the application's block {app_height} is not the engine's")
             return
         if engine_height == app_height + 1:  # stopped between deciding a block and committing it
