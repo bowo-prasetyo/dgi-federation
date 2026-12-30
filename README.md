@@ -5,7 +5,7 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 - Architecture spec: [`docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md`](docs/architecture/DGI_Architecture_System_Design_Specification_v0.4.md) (with the Phase 1 decisions; [v0.3](docs/architecture/DGI_Architecture_System_Design_Specification_v0.3.md) for history)
 - Phase 1 design: [`docs/phase1/PHASE1_DESIGN.md`](docs/phase1/PHASE1_DESIGN.md)
 - Phase 2: [`docs/phase2/START_HERE.md`](docs/phase2/START_HERE.md), the consensus boundary ([ADR 0007](docs/decisions/0007-consensus-boundary.md)), the randomness beacon ([ADR 0009](docs/decisions/0009-randomness-beacon.md)), and the operations' schemas ([OPERATION_SCHEMAS.md](docs/phase2/OPERATION_SCHEMAS.md))
-- Phases 3 to 5: the ADRs named under [Status](#status-phase-5-governance-in-progress)
+- Phases 3 to 6: the ADRs named under [Status](#status-phase-6-the-economic-layer-being-designed)
 - Every decision: [`docs/decisions`](docs/decisions/README.md)
 
 ## Status: Phase 6 (the economic layer), being designed
