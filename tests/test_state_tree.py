@@ -106,6 +106,12 @@ def populated() -> RegistryState:
     s.operator_presence["op-2"] = {"number": 1, "away_since": 9}  # ADR 0017
     s.ancestor_validator_keys["ed25519:Vk0"] = None
     s.rule_changes_objected["rc-1"] = None
+    s.offices["ethics"] = {"holder": "op-2", "since": 3, "ends": 90, "next": None, "votes": {}}  # ADR 0018
+    s.office_candidacies["oc-1"] = {"operator_id": "op-2", "offices": ["ethics"], "votes": {}}
+    s.office_supported["oc-1"] = None
+    s.office_candidates["op-2"] = {"number": 1, "open": "oc-1"}
+    s.office_served["op-2"] = {"terms": 1, "left": None}
+    s.office_draw["last"] = {"number": 1, "office": "ethics", "candidates": {"op-2": "oc-1"}, "drawn_at": None}
     s.validator_affiliations["op-1"] = {"group": "g", "version": 1, "dependencies": {}, "p2p_id": ""}
     s.node_keys.update({f"k{i}": f"node-{i}" for i in range(4)})  # Amendment 19
     s.gateways["gw-1"] = {"operator_id": "op-9", "public_key": "gk", "tls_public_key": "tk", "stopped_at": None,

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .keys import KeyPair
+from .offices import LEFT_NETWORK
 from .state import RegistryState
 from .validators import _error, _int, _signed, latest_power
 
@@ -101,6 +102,9 @@ class PresenceRules:
             aid = state.member_applicants.get(op, {}).get("open")
             if aid is not None:
                 self._end_member_application(aid)  # type: ignore[attr-defined]
+            cid = state.office_candidates.get(op, {}).get("open")
+            if cid is not None:  # an office that it holds ends with the block (ADR 0018 §3.1 item 8)
+                self._end_candidacy(cid, LEFT_NETWORK)  # type: ignore[attr-defined]
             if op in state.governance_members:
                 self._end_membership(op, "left")  # type: ignore[attr-defined]
             for book in (state.validator_proposals, state.member_removals):
@@ -137,6 +141,7 @@ class PresenceRules:
         still += [a["operator_id"] for book in (s.validator_applications, s.member_applications) for a in book.values()]
         still += [p["proposer"] for book in (s.validator_proposals, s.member_removals) for p in book.values()]
         still += [c["proposer"] for c in s.rule_changes.values() if not c["accepted"]]
+        still += [c["operator_id"] for c in s.office_candidacies.values()]
         if found := sorted(away & {*still, *s.governance_members}):
             raise RuntimeError(f"operator {found[0]} is away, and takes part")
 

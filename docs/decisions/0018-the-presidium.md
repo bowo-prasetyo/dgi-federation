@@ -1,6 +1,6 @@
 # ADR 0018: The Presidium, seven offices that coordinate and can't command
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built (§10), and its build record waits for the owner. Step 2 isn't built yet.
 - **Depends on:** [ADR 0009](0009-randomness-beacon.md) (the draw), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (seats and terms), [ADR 0016](0016-changing-the-rules.md) (members, votes), whose §7 item 2 left this open
 - **Date:** 2026-12-30
 - **Spec sections:** §7.2 to §7.6, §14.2, §16.4 item 6, §22 (Governance); the last part of Phase 5
@@ -208,3 +208,76 @@ All six were decided as recommended (2026-12-30).
 - **A deputy for each office.** Fourteen people have to be found instead of seven. The chair speaks for an absent one instead.
 - **Holders give up their vote as members** while in office. With few members, that could bring the group below `min_members`, and block every change.
 - **Each office held by an AI node instead of an operator.** A node can't be held to account, and its operator can replace it in a minute.
+
+## 10. Build record: step 1, seven offices and who holds them
+
+**Status: proposed (2026-12-30). It waits for the owner.**
+
+### 10.1 What was built
+
+- **The offices** are in `src/dgi/offices.py`: standing, the members' votes, the draw, the terms, the chair, and how a holder leaves (items 1 to 9). They exist only where the rules say `presidium`, in the genesis or by a later vote. By default they don't.
+- **Five operations** with their schemas: `standForOffice`, `voteOnCandidate`, `voteOnHolder`, `leaveOffice` and `announceAbsence`. There are 60 now.
+- **Four rules** that a vote can change: `presidium`, `office_term`, `office_terms_in_a_row` and `office_report_period`. The last one only limits an absence so far. Reports come with step 2.
+- **A branch** starts with seven empty offices, or with none, as its genesis says. An operator that leaves the network loses its office and its candidacy.
+
+There is no command yet that shows the offices. That is `dgi presidium`, in step 2.
+
+### 10.2 Choices made while building
+
+1. **One draw at a time.** The office that has waited longest, and that has an accepted candidate, goes first.
+2. **The next holder is drawn 12 blocks before the end of a term,** plus the time that the beacon needs, as for a validator's seat. An office filled later than that is held for the next term too, since there is no time left for another draw. Every other office filled late ends when it would have (check 3).
+3. **What is left of a term counts as a whole one** for the limit of two in a row. Otherwise somebody could go from one remainder to the next. In a new network, the first Research office is therefore a short one: 50 days.
+4. **An owner stands once at a time,** through whichever of its operators, and its terms are counted together.
+5. **If two holders turn out to be one owner,** it keeps the office that it has held longest.
+6. **`leaveOffice` also takes back a candidacy.** The design had no way to do that.
+7. **Votes that change after the list is fixed don't change the draw.** By then, voters could know who will be drawn. But a candidate that has left its group, or has no active node, isn't drawn. Without a node, its candidacy ends.
+8. **A holder keeps its office if its nodes exit.** Item 8 doesn't list this as a way out. In step 2 it can't sign reports then, and two missed ones end the office.
+9. **A vote that changes `office_term` leaves running terms as they are.** The next ones have the new length.
+10. **A genesis with a Presidium must name members,** and its term must be long enough for seven draws.
+
+### 10.3 The comparison of §2.2, with the build's own rules
+
+[`spikes/presidium/terms.py`](../../spikes/presidium/terms.py) runs the state machine itself over five terms, with signed operations. As in §2.2, the first number is how many of seven offices hostile owners hold, the second how many are empty. Whoever is turned down stands again, so it matters whether voters then judge anew or keep their opinion:
+
+| Hostile validators, members | Honest who vote | The model of §2.2 | The build, judged anew each time | The build, opinion kept |
+|---|---|---|---|---|
+| none | 60% | 0.0 / 3.6 | 0.0 / 3.0 | 0.0 / 3.7 |
+| 2 of 7, 8 of 24 | 50% | 0.2 / 6.8 | 0.2 / 6.7 | 0.2 / 6.8 |
+| 2 of 7, 8 of 24 | 90% | 1.4 / 2.6 | **2.6** / 0.2 | 0.9 / 3.4 |
+| 4 of 7, 8 of 24 | 90% | 1.7 / 2.3 | **2.7** / 4.3 | 0.8 / 6.1 |
+| 2 of 7, 13 of 24 | 90% | 7.0 / 0.0 | 7.0 / 0.0 | 7.0 / 0.0 |
+
+- **Standing again and again can pay.** The model had one vote for each candidate. With the build's rules, a hostile candidate can try until enough voters are wrong at the same time. Hostile owners then hold a majority of the offices 16% of the time, in the third row. If voters keep their opinion, it's 1%.
+- **More than half of the validators can empty most offices,** as fast as they are filled (fourth row). §4 accepts that: an empty office harms nobody.
+- **Nobody had more than two terms in a row,** in any run.
+
+The rules stay as decided. If this happens in practice, a pause after a candidacy that wasn't accepted would be a small change.
+
+### 10.4 The checks of §6
+
+The tests are in `tests/test_offices.py`.
+
+| Check | How |
+|---|---|
+| 1. Who can do what | each operation with its refusals; exactly half isn't enough, in each of the votes |
+| 2. One ticket, one office | with an owner known before, declared between the vote and the draw, or found later among two holders |
+| 3. Terms | ends with and without a draw, and with a round that is late; two in a row, and again after a full term outside; filled late |
+| 4. The chair | at every height of every test, and in turn through all seven |
+| 5. Out of a group | membership or validator lost, from one group to the other, left the network, nodes suspended |
+| 6. On and off by a vote | off with a holder, a candidate, and an open draw, and on again |
+| 7. The comparison | §10.3 |
+| 12. No power | **In every test of the whole suite, all other operations and the end of each block run with the offices out of reach.** Any other rule that looks at one fails the test. Beside that, two networks get the same operations, one of them without a Presidium: each is accepted or refused alike, and everything else in the state is the same |
+| 13. Seven hostile holders | in the same comparison, they propose, vote and stand. What offices can publish comes with step 2 |
+| 15. Malformed and repeated copies, schemas, ADR 0017 | by the checks that run for every operation and field |
+| 16. Nothing changes without one | the mock experiments give the same files as before, and the standing tests pass; two of their tables got the new operations and fields |
+| 17. Each rule taken out alone | 86 faults. The first run missed 4: a holder that gives up after it was drawn for its own next term, and candidates who lose their group before the draw or the start. Each has a test now, and all 86 are caught |
+
+Also: three random runs of 400 blocks each, with the Presidium abolished and established in between, and a copy that goes on alike; and a draw on a network with a drand beacon.
+
+**The suite:** 2,486 passed and 1 skipped without a CometBFT binary, and 128 passed in the files that CI runs with one. `test_round_attack.py` was skipped here, because it needs a patched binary that only CI builds.
+
+### 10.5 What to know before using it
+
+- **Seven people have to be found, and members have to vote.** At 60% turnout, three or four offices stay empty even without anybody hostile.
+- **It doesn't say anything yet.** Until step 2, a holder can only hold its office.
+- **Not yet run on real CometBFT nodes with a Presidium.** That is check 11, in step 2. The standing CometBFT tests pass with this build, and in all of them the Presidium is off.
