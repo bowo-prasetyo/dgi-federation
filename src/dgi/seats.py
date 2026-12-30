@@ -165,6 +165,29 @@ class SeatRules:
             self._set_power(key, now + by if target > now else now - by, height)  # type: ignore[attr-defined]
         return by == abs(target - now)
 
+    # -- an owner has one ticket, whenever it is known to be one ------------------------------------------------------------------
+    def _strike_tickets(self, draw: dict[str, Any], book: dict[str, dict[str, Any]], able: Any) -> dict[str, Any]:
+        """The open draw, with the tickets struck of whoever has another one, because a common owner was declared or found
+        since the list was fixed (ADR 0015 §13). An owner keeps its first application among those that ``able`` says can still
+        be drawn. It can know the round by now, so the ticket isn't chosen by the round, those left keep their names and so
+        their places in the order, and one that is struck stays so, whatever becomes of the other."""
+        gone = set(draw.get("struck", ()))
+        left = sorted((not able(book[aid]), book[aid]["applied_at"], aid, who) for who, aid in draw["candidates"].items()
+                      if who not in gone and aid in book)
+        kept: set[str] = set()
+        for _, _, aid, who in left:
+            group = self.group_of(book[aid]["operator_id"])  # type: ignore[attr-defined]
+            if group in kept:
+                gone.add(who)
+            kept.add(group)
+        return draw if len(gone) == len(draw.get("struck", ())) else {**draw, "struck": sorted(gone)}
+
+    @staticmethod
+    def _drawn_order(draw: dict[str, Any], value: str) -> list[str]:
+        """The candidates in the round's order, without the struck ones."""
+        struck = draw.get("struck", ())
+        return [draw["candidates"][who] for who in rank(value, draw["number"], list(draw["candidates"])) if who not in struck]
+
     # -- at the end of a block -------------------------------------------------------------------------------------------------
     def _run_seats(self, height: int) -> None:
         for i, seat in self._seats():
@@ -173,6 +196,8 @@ class SeatRules:
             return  # one seat changes at a time
         draw = self.state.validator_draw
         if draw is not None and draw["drawn_at"] is None:
+            apps = self.state.validator_applications
+            draw = self.state.validator_draw = self._strike_tickets(draw, apps, lambda a: self._may_take(draw["seat"], a, height))
             self._draw(draw, height)
         else:
             self._list(height)
@@ -228,8 +253,7 @@ class SeatRules:
             return
         self.release_use(SEAT, name)  # type: ignore[attr-defined]
         apps, i = self.state.validator_applications, draw["seat"]
-        order = [draw["candidates"][o] for o in rank(found["value"], draw["number"], list(draw["candidates"]))]
-        aid = next((a for a in order if a in apps and self._may_take(i, apps[a], height)), None)
+        aid = next((a for a in self._drawn_order(draw, found["value"]) if a in apps and self._may_take(i, apps[a], height)), None)
         self.state.validator_draw = {**draw, "drawn_at": height, "round": found, "winner": aid}
         if aid is None:
             return

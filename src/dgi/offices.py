@@ -19,7 +19,6 @@ from .affiliations import members as operators_in
 from .canonical import hash_value
 from .consensus import OFFICES, Governance, office_lead
 from .keys import KeyPair
-from .seats import rank
 from .validators import _error, _int, _signed, power_at
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -344,7 +343,11 @@ class OfficeRules:
                 self._takes(name, office["next"], height)
         draw = self.state.office_draw.get(LAST)
         if draw is not None and draw["drawn_at"] is None:
-            self._draw_office(draw, eligible, height)
+            struck = self._strike_tickets(  # type: ignore[attr-defined]
+                draw, self.state.office_candidacies, lambda c: self._may_hold(draw["office"], c["operator_id"], eligible, height))
+            if struck is not draw:
+                self.state.office_draw[LAST] = struck
+            self._draw_office(struck, eligible, height)
         else:
             self._list_office(eligible, height)
 
@@ -418,8 +421,7 @@ class OfficeRules:
             return
         self.release_use(OFFICE, key)  # type: ignore[attr-defined]
         book, winner = self.state.office_candidacies, None
-        for who in rank(found["value"], draw["number"], list(draw["candidates"])):
-            cid = draw["candidates"][who]
+        for cid in self._drawn_order(draw, found["value"]):  # type: ignore[attr-defined]
             if cid not in book or not self._may_hold(name, book[cid]["operator_id"], eligible, height):
                 continue
             if self._has_a_node(book[cid]["operator_id"], height + 1):

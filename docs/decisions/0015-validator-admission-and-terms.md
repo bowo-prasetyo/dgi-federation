@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted. A second fix (§13, 2026-12-30): an owner has one ticket in a draw, also if it is known to be one only after the list was fixed; it is built, and its build record is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -401,3 +401,49 @@ The state machine didn't know the criteria before. It now gets them from the gen
 **Faults put in one at a time:** 8, all caught.
 
 **The suite:** 2,206 tests pass and 1 is skipped without a CometBFT binary, and 112 pass, none skipped, in the CometBFT test files. In the full run, one new test failed, because its example broke another rule (the cap on power). It was corrected and its file run again. The mock experiments give the same files as before.
+
+## 13. Fix: one ticket for each owner, also after the list is fixed
+
+**Status: accepted (2026-12-30), by the owner.** It also covers the draws for the offices of the Presidium (ADR 0018), which work the same way.
+
+### 13.1 The fault
+
+§3.2 item 12 gives each owner one ticket. The list of candidates counted owners when it was fixed, and nothing did so after that. If two candidates on it were declared or found to have one owner before the round came, both tickets stayed. The review of ADR 0018 step 1 found it.
+
+With three candidates, two of them of one owner, that owner should win half of the draws. Over 3,000 rounds that could have come:
+
+| Draw | The two of one owner | It won before | Now |
+|---|---|---|---|
+| A validator's seat | two applicants | 67% | half |
+| An office | two validators' operators | 68% | half |
+| An office | two members, or a member and a validator's operator | 51% | half |
+
+The last row was right by accident: only one of them still counts in its group. Nobody could get two seats or two offices this way, only a better chance for one.
+
+### 13.2 The rule
+
+1. **At the end of each block with an open draw, and before the draw itself, every owner keeps one ticket.** The others are struck. That includes the block that brings the round.
+2. **It keeps the earliest application or candidacy** among those that can still be drawn. Its owner may know the round by then, so the round doesn't choose. For example, a holder that stands again keeps its ticket rather than a newcomer of the same owner, which couldn't take the seat.
+3. **Those left keep the names under which they were listed,** and so their places in the round's order. The name of a group is its owner's choice. With a new place for that name, the owner could try names until one wins.
+4. **A struck ticket stays struck,** also if the other one is withdrawn, or the validators find that the two are separate after all. Its application stays open for the next draw.
+5. **The list stays as it was fixed.** What was struck is recorded beside it, as `struck`, and `dgi admissions` shows it. So anyone can compute the draw again.
+
+### 13.3 What it doesn't do
+
+- **An owner that hides a second operator until after the draw still has two tickets** (§5). The vote on each applicant is the protection.
+- **The validators can take a ticket away** by finding a common owner, with more than two thirds of the power. The finding is on record. With that much power they can also remove the validator afterwards.
+
+**All validators must run this version.** A ledger without such a case replays as before, and its state is the same: `struck` is only there if something was struck.
+
+### 13.4 Build record
+
+| Rule | Where | Tests |
+|---|---|---|
+| 1 | `seats.py`, `_strike_tickets`, for both draws | declared, found by the validators, and in the block of the round, for a seat and for an office; three operators of one owner; two owners on one list. After every block of the tests for seats and offices, no owner has two tickets |
+| 2 | the same | five pairs in both orders, `test_a_holder_that_stands_again…` |
+| 3, 5 | `_drawn_order` | the winner is the first in the order of the list as it was fixed, without the struck ones |
+| 4 | `_strike_tickets` | withdrawn, left the network, found to stand alone, `test_a_struck_ticket_takes_none_from_another_owner` |
+
+**Faults put in one at a time:** 12. The first run missed 2, which showed two cases without a test. Both have one now, and all 12 are caught.
+
+**The suite:** 2,499 tests pass and 1 is skipped without a CometBFT binary, and 128 pass in the files that CI runs with one. `test_round_attack.py` was skipped here, because it needs a patched binary that only CI builds.

@@ -260,7 +260,7 @@ The tests are in `tests/test_offices.py`.
 | Check | How |
 |---|---|
 | 1. Who can do what | each operation with its refusals; exactly half isn't enough, in each of the votes |
-| 2. One ticket, one office | with an owner known before, declared between the vote and the draw, or found later among two holders |
+| 2. One ticket, one office | with an owner known before, declared between the vote and the list, or found later among two holders. **Corrected (2026-12-30):** this row first said "between the vote and the draw". An owner that was declared after the list was fixed kept two tickets, and no test covered it. [ADR 0015](0015-validator-admission-and-terms.md) §13 fixes it for both draws |
 | 3. Terms | ends with and without a draw, and with a round that is late; two in a row, and again after a full term outside; filled late |
 | 4. The chair | at every height of every test, and in turn through all seven |
 | 5. Out of a group | membership or validator lost, from one group to the other, left the network, nodes suspended |
