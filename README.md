@@ -18,7 +18,7 @@ This is a prototype for research and testing. No network runs it.
 | 2 | A minimal DGI blockchain | Built |
 | 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
-| 5 | Governance | Two parts built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); and how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Not yet designed: forks and exit, and the Presidium |
+| 5 | Governance | Three parts built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. The last part, the Presidium, is designed and not built yet, ADR [0018](docs/decisions/0018-the-presidium.md) |
 | 6, 7 | The economic layer, and a public federation | Not started |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
