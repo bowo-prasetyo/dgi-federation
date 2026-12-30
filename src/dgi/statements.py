@@ -197,8 +197,8 @@ class StatementRules:
             self.state.offices[own]["said"] = body["number"]
             if kind == REPORT:
                 self.state.office_period[NOW]["reported"] = sorted([*period["reported"], name])
-                if name == own:
-                    self.state.offices[own]["missed"] = 0
+                if self.state.offices[name]["holder"] is not None:  # also by the chair, for a holder that is absent
+                    self.state.offices[name]["missed"] = 0
             elif kind == JOINT:
                 self.state.office_period[NOW]["joint"] = True
             if kind in (REPORT, JOINT):

@@ -347,6 +347,40 @@ def test_an_absent_holder_owes_no_report_at_the_end_of_the_period_and_no_missed_
     assert c.holder(ETHICS) is None
 
 
+@pytest.mark.parametrize("by, after", [("holder", [1, 0, 1]), ("chair", [1, 0, 1]), ("nobody", [1, 1, None])])
+def test_missed_reports_with_one_between_are_not_in_a_row_whoever_gave_it(by, after):
+    c = Speaking()
+    c.next_period()
+    c.reports = False
+    op, seen = c.who[ETHICS], []
+    for turn in range(3):
+        c.ok(*[c.reports_on(n) for n in c.holders() if n != ETHICS])
+        if turn == 1 and by == "holder":
+            c.ok(c.reports_on(ETHICS))
+        elif turn == 1:
+            c.ok(c.absent(op, c.period["ends"]))
+            if by == "chair":
+                chair = c.m.chair()
+                c.ok(c.reports_on(ETHICS, c.holder(chair)))
+                assert c.office(ETHICS)["missed"] == 0 and c.office(chair)["missed"] == 0
+        c.next_period()
+        seen.append(c.office(ETHICS)["missed"])
+    assert seen == after and c.holder(ETHICS) == (None if by == "nobody" else op)
+
+
+def test_the_chairs_report_for_another_office_changes_nothing_of_its_own():
+    c = Speaking()
+    c.next_period()
+    c.reports = False
+    c.next_period()
+    chair = c.m.chair()
+    assert c.office(chair)["missed"] == 1
+    c.ok(c.gives_up(c.who[ETHICS]), c.reports_on(SECURITY))
+    c.ok(c.reports_on(ETHICS, c.holder(chair)))
+    assert c.office(chair)["missed"] == 1
+    assert c.office(ETHICS)["missed"] is None and c.office(ETHICS)["holder"] is None  # nobody's, so there is nothing to reset
+
+
 def test_a_holder_whose_nodes_the_validators_all_suspend_owes_no_report():
     c = Speaking()
     c.next_period()

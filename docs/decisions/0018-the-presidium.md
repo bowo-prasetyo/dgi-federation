@@ -1,6 +1,6 @@
 # ADR 0018: The Presidium, seven offices that coordinate and can't command
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2, what an office says, is built, and its build record (§11) is accepted (2026-12-30).
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2, what an office says, is built, and its build record (§11) is accepted (2026-12-30). A correction to it (§11.5) is **proposed** and waits for the owner.
 - **Depends on:** [ADR 0009](0009-randomness-beacon.md) (the draw), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (seats and terms), [ADR 0016](0016-changing-the-rules.md) (members, votes), whose §7 item 2 left this open
 - **Date:** 2026-12-30
 - **Spec sections:** §7.2 to §7.6, §14.2, §16.4 item 6, §22 (Governance); the last part of Phase 5
@@ -300,7 +300,7 @@ Also: three random runs of 400 blocks each, with the Presidium abolished and est
 1. **All seven offices report in the same periods,** counted from when the network has a Presidium. Whoever takes an office during a period owes no report for that one.
 2. **A second term doesn't wipe out a missed report.** Otherwise a holder could miss the last one of a term and the first of the next.
 3. **An absence counts if it covers the last block of the period.** Then no report is due, but one that was missed before still counts. The same holds while the validators suspend all of a holder's nodes. If its operator suspended them, the report is due.
-4. **A report by the chair for an absent holder stands for that period.** The holder can't add its own.
+4. **A report by the chair for an absent holder stands for that period.** The holder can't add its own. **Corrected (2026-12-30), see §11.5:** it also breaks a row of missed reports, as the holder's own does.
 5. **A new report ends the one before,** if that is still open. This is what keeps the limit of 29.
 6. **What an office can call for is a fixed list,** from the table of item 11, and each entry belongs to one office.
 7. **To disagree, one has to give the hash of its reasons.** To agree, one can.
@@ -334,3 +334,21 @@ The tests are in `tests/test_statements.py`, `tests/test_offices.py` and `tests/
 - **The ledger doesn't check that what a statement is about exists.** It only checks how the name is written.
 - **`dgi presidium` replays the blocks once more for every report that it checks.** On a long chain that takes time.
 - **A holder has to report in time, every period.** There is no tool yet that writes a report and signs it. The operations can be built with `build_statement`.
+
+### 11.5 Correction: the chair's report breaks a row of missed ones
+
+**Status: proposed (2026-12-30). It waits for the owner.**
+
+**What was wrong.** A holder missed a report, was absent in the next period, and missed the one after that. It lost its office, also if the chair had reported for it in between. The ledger took the chair's report as the office's for that period, but only the holder's own report set the count of missed ones back. Item 12 says that two in a row end an office, and these weren't in a row. No test had this case. It was found after pull request 237.
+
+**What holds now.** A report sets back the count of the office that it is for, whoever signed it. An empty office has no count.
+
+| The period between two missed reports | Before | Now |
+|---|---|---|
+| the holder reports | keeps its office | the same |
+| the holder is absent, and the chair reports | **lost its office** | keeps it |
+| the holder is absent, and nobody reports | loses it | the same (§11.2 item 3) |
+
+**What it costs.** A friendly chair can clear one missed report of an absent holder. An absence can be announced once a term, and the chair's report is on record. The other way is that the validators suspend all of the holder's nodes, which it can't decide itself.
+
+**Tests:** the three rows, the chair's own count, and an empty office, in `tests/test_statements.py`. The fix was undone or changed in five ways, and each made a test fail. 2,557 tests passed and 1 was skipped without a CometBFT binary. With one, only `tests/test_cometbft_presidium.py` was run here, and it passes. No other CometBFT test has a Presidium.
