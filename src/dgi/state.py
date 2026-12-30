@@ -245,7 +245,8 @@ class RegistryState:
     validator_seat_power: int = 0
     validator_draws: int = 0  # so far
     # The last draw: {"number", "seat", "listed_at", "candidates": owner -> application id, "drawn_at", "round", "winner"},
-    # the last three None while it waits for its beacon round. Replaced, never changed in place.
+    # the last three None while it waits for its beacon round. Replaced, never changed in place. "struck": the candidates that
+    # lost their ticket, since their owner turned out to have another one; only there if there are any (ADR 0015 §13).
     validator_draw: dict[str, Any] | None = None
     # In a branch (ADR 0017 §3.2 item 13): every key that was a validator's in the networks before it, or was to become one.
     ancestor_validator_keys: dict[str, None] = field(default_factory=dict)

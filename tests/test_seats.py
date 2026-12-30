@@ -25,6 +25,7 @@ from dgi.admission import (
     application_id,
     build_withdrawal_of_application,
 )
+from dgi.canonical import hash_value
 from dgi.consensus import ConsensusParams, GenesisError, genesis_validators
 from dgi.registry import BlockContext, StateMachine
 from dgi.seats import rank
@@ -32,6 +33,8 @@ from dgi.state import RegistryState
 from dgi.validators import (
     address_of,
     build_affiliation,
+    build_affiliation_proposal,
+    build_approval,
     build_exit,
     build_power_proposal,
     build_rotation,
@@ -69,6 +72,11 @@ class Seats(Chain):
         before = self.by_operator()
         out = super().block(*ops, misbehaviour=misbehaviour, signers=signers)
         after = self.by_operator()
+        d, apps = self.m.state.validator_draw, self.m.state.validator_applications
+        if d is not None and d["drawn_at"] is None:
+            owners = [self.m.group_of(apps[a]["operator_id"]) for who, a in d["candidates"].items()
+                      if a in apps and who not in d.get("struck", ())]
+            assert len(owners) == len(set(owners))
         moved = sum(abs(p - before.get(k, 0)) for k, p in after.items())
         assert self.exempt or 3 * moved <= sum(before.values()), (h, moved)
         keys = [k for k, _ in self.m.validator_updates]
@@ -390,6 +398,67 @@ def test_each_owner_is_drawn_equally_often_however_many_operators_it_has():
     c.say_yes(a, b, third)
     c.pass_until(50)
     assert c.m.state.validator_draw["candidates"] == {"c": third, "group/g": a}
+
+
+def finds(c: Seats, subject: str, group: str | None) -> None:
+    """The validators find who controls this operator."""
+    p = build_affiliation_proposal(NET, operator_id="op-0", operator_key=c.okey["op-0"], subject=subject, group=group,
+                                   evidence_hash=PROOF, version=1, valid_until=c.height + 30)
+    c.ok(("proposeAffiliation", p))
+    pid = proposal_id("proposeAffiliation", p["body"])
+    c.ok(*[("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=k)) for k in c.vkeys[:3]])
+
+
+def test_an_owner_keeps_one_ticket_if_it_is_known_to_be_one_after_the_list_was_fixed():
+    """ADR 0015 §13. A ticket that was struck doesn't come back once its owner can know the round."""
+    for how in ("declared", "same block", "found", "withdraws", "alone"):
+        c = Seats()
+        c.beacons = False
+        ids = {op: c.ask(op) for op in ("b", "a", "c")}
+        c.say_yes(*ids.values())
+        c.pass_until(51)
+        before = c.m.state.validator_draw
+        assert before["candidates"] == dict(sorted(ids.items())) and "struck" not in before
+        c.ok(("declareAffiliation", build_affiliation(NET, operator_id="a", operator_key=c.okey["a"], group="g", version=2)))
+        joins = ("declareAffiliation", build_affiliation(NET, operator_id="b", operator_key=c.okey["b"], group="g", version=2,
+                                                         member=("a", c.okey["a"])))
+        round_ = ("beaconRound", c.m.beacon_round("seed"))
+        order = rank(round_[1]["value"], before["number"], list(before["candidates"]))
+        if how == "same block":
+            c.ok(round_, joins)
+        elif how == "found":
+            finds(c, "b", "g")
+        else:
+            c.ok(joins)
+        assert c.m.state.validator_draw["struck"] == ["a"]  # "b" applied first
+        if how != "same block":
+            assert {**before, "struck": ["a"]} == c.m.state.validator_draw
+            won = Counter(next(iter(c.m._drawn_order(c.m.state.validator_draw, hash_value(str(i))))) for i in range(2000))
+            assert set(won) == {ids["b"], ids["c"]} and abs(won[ids["b"]] - 1000) < 100
+            if how == "withdraws":
+                c.ok((WITHDRAW, build_withdrawal_of_application(NET, operator_id="b", operator_key=c.okey["b"], application_id=ids["b"])))
+            if how == "alone":
+                finds(c, "a", None)
+                assert c.m.group_of("a") == "a"
+            c.ok(round_)
+        left = [w for w in order if w != "a" and (w, how) != ("b", "withdraws")]
+        assert c.m.state.validator_draw["winner"] == ids[left[0]], how
+
+
+def test_a_holder_that_stands_again_keeps_its_ticket_beside_a_newcomer_of_its_owner_that_applied_first():
+    """The newcomer can't take the seat of its own owner, so its ticket would be worth nothing."""
+    c = Seats()
+    c.beacons = False
+    c.pass_until(20)
+    ids = {op: c.ask(op) for op in ("b", "op-0")}
+    c.say_yes(*ids.values())
+    c.pass_until(51)
+    assert c.m.state.validator_draw["candidates"] == ids and c.m.state.validator_draw["seat"] == "0"
+    finds(c, "b", "g")
+    finds(c, "op-0", "g")
+    assert c.m.state.validator_draw["struck"] == ["b"]
+    c.ok(("beaconRound", c.m.beacon_round("seed")))
+    assert c.m.state.validator_draw["winner"] == ids["op-0"] and c.holder(0) == "op-0"
 
 
 # -- check 13: two terms in a row -----------------------------------------------------------------------------------------------------------------------------

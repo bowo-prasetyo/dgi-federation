@@ -49,13 +49,26 @@ from dgi.registry import (
 from dgi.seats import rank
 from dgi.state import RegistryState
 from dgi.statetree import full_root
-from dgi.validators import address_of
+from dgi.validators import (
+    address_of,
+    build_affiliation_proposal,
+    build_approval,
+    proposal_id,
+)
 
 DOCUMENT, PROOF = hash_value("what it intends to do"), hash_value("evidence")
 TERM, PERIOD = 210, 30
 ENDS = {name: TERM * (i + 1) // 7 for i, name in enumerate(OFFICES)}
 RESEARCH, OPERATIONS_, COORDINATION, SECURITY, KNOWLEDGE, INNOVATION, ETHICS = OFFICES
 FIELDS = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw")
+
+
+def one_ticket_each(m: StateMachine, draw: dict | None, book: dict) -> None:
+    """No owner has two in an open draw, whenever it was known to be one."""
+    if draw is not None and draw["drawn_at"] is None:
+        owners = [m.group_of(book[cid]["operator_id"]) for who, cid in draw["candidates"].items()
+                  if cid in book and who not in draw.get("struck", ())]
+        assert len(owners) == len(set(owners))
 
 
 class Presidium(Voting):
@@ -84,6 +97,7 @@ class Presidium(Voting):
             if e[0] == "drawn":
                 self.drawn.append(e[1])
         s, h = self.m.state, self.height
+        one_ticket_each(self.m, s.office_draw.get("last"), s.office_candidacies)
         held = {n: o for n, o in s.offices.items() if o["holder"]}
         chair = self.m.chair()
         assert (chair is None) == (not held)  # check 4
@@ -146,6 +160,15 @@ class Presidium(Voting):
     def returns(self, op: str) -> tuple[str, dict]:
         return "joinNetwork", build_join_network(NET, operator_id=op, operator_key=self.okey(op),
                                                  number=self.m.state.operator_presence[op]["number"] + 1)
+
+    def finds(self, subject: str, group: str | None) -> None:
+        """All validators find who controls this operator."""
+        p = build_affiliation_proposal(
+            NET, operator_id="op-0", operator_key=self.okeys[0], subject=subject, group=group, evidence_hash=PROOF,
+            version=self.m.state.validator_affiliations.get(subject, {}).get("findings", 0) + 1, valid_until=self.until())
+        self.ok(("proposeAffiliation", p))
+        pid = proposal_id("proposeAffiliation", p["body"])
+        self.ok(*[("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=k)) for k in self.vkeys[:5]])
 
     # -- what takes several blocks
     def stand(self, op: str, *offices: str, **kw) -> str:
@@ -554,6 +577,97 @@ def test_an_owner_has_one_ticket_also_if_the_common_owner_is_declared_later():
     c.ok()
     c.ok(*([c.gives_up(c.holder(ETHICS))] if c.holder(ETHICS) == "m-2" else []))
     c.refused(*c.stands("op-0", RESEARCH), "a candidate already") if b in c.m.state.office_candidacies else None
+
+
+def winners(c: Presidium, runs: int = 2000) -> Counter:
+    """Which owner the draw gives the office to, for ``runs`` rounds that could come: by the state machine's own rules."""
+    won, eligible = Counter(), c.m.in_a_group(c.height + 1)
+    draw = c.m.state.office_draw["last"]
+    for i in range(runs):
+        for cid in c.m._drawn_order(draw, hash_value(f"round {i}")):
+            op = c.m.state.office_candidacies.get(cid, {}).get("operator_id")
+            if op and c.m._may_hold(draw["office"], op, eligible, c.height):
+                won[c.m.group_of(op)] += 1
+                break
+    return won
+
+
+def listed(*ops: str) -> tuple[Presidium, dict[str, str]]:
+    """These are on the list for Ethics, in the order in which they stood, and no round has come. The first is ``acme``."""
+    c = Presidium(office_term=5 * TERM)
+    c.beacons = False
+    c.ok(c.says(ops[0], "acme"))
+    cids = {}
+    for op in ops:
+        cids[op] = c.stand(op, ETHICS)
+    c.accept(*cids.values())
+    assert sorted(c.m.state.office_draw["last"]["candidates"].values()) == sorted(cids.values())
+    return c, cids
+
+
+@pytest.mark.parametrize("a, b, struck", [("op-0", "op-1", "op-1"), ("op-1", "op-0", "op-0"), ("m-0", "m-1", None),
+                                          ("m-0", "op-0", "group/acme"), ("op-0", "m-0", "m-0")])
+def test_an_owner_keeps_one_ticket_if_it_is_known_to_be_one_after_the_list_was_fixed(a, b, struck):
+    c, _ = listed(a, b, "m-5")
+    before = c.m.state.office_draw["last"]
+    assert "struck" not in before and abs(winners(c)["m-5"] - 667) < 90
+    c.ok(c.says(b, "acme", a))
+    draw = c.m.state.office_draw["last"]
+    assert draw == {**before, "struck": draw["struck"]} and len(draw["struck"]) == 1  # the list stays as it was
+    assert struck is None or draw["struck"] == [struck]  # the first, or the one that can still be drawn
+    won = winners(c)
+    assert set(won) == {"group/acme", "m-5"} and abs(won["m-5"] - 1000) < 100
+    c.ok(("beaconRound", c.m.beacon_round("seed")))
+    assert c.holder(ETHICS) in (a, b, "m-5") and c.m.state.office_draw["last"]["struck"] == draw["struck"]
+
+
+def test_it_is_the_same_if_the_validators_find_it_or_in_the_block_of_the_round():
+    for found in (True, False):
+        c, _ = listed("op-0", "op-1", "m-5")
+        order = rank(c.m.beacon_round("seed")["value"], 1, list(c.m.state.office_draw["last"]["candidates"]))
+        if found:
+            c.finds("op-1", "acme")
+            assert c.m.state.office_draw["last"]["struck"] == ["op-1"]
+            c.ok(("beaconRound", c.m.beacon_round("seed")))
+        else:
+            c.ok(("beaconRound", c.m.beacon_round("seed")), c.says("op-1", "acme", "op-0"))
+        draw = c.m.state.office_draw["last"]
+        assert draw["struck"] == ["op-1"] and draw["winner"] == draw["candidates"][next(w for w in order if w != "op-1")]
+
+
+@pytest.mark.parametrize("how", ["takes the other back", "is found to stand alone", "leaves the network"])
+def test_a_struck_ticket_doesnt_come_back(how):
+    """By then its owner can know the round, and that this ticket is the one that would win."""
+    c, cids = listed("op-0", "op-1", "m-5")
+    c.ok(c.says("op-1", "acme", "op-0"))
+    if how == "is found to stand alone":
+        c.finds("op-1", None)
+        assert c.m.group_of("op-1") == "op-1"
+    else:
+        c.ok(c.leaves("op-0") if how == "leaves the network" else c.gives_up("op-0", candidacy_id=cids["op-0"]))
+    assert c.m.state.office_draw["last"]["struck"] == ["op-1"]
+    won = winners(c)
+    assert "op-1" not in won and (set(won) == {"m-5"}) == (how != "is found to stand alone")
+    assert cids["op-1"] in c.m.state.office_candidacies  # it can be drawn for the next office
+    c.ok(("beaconRound", c.m.beacon_round("seed")))
+    assert c.holder(ETHICS) != "op-1"
+
+
+def test_two_owners_on_one_list_and_three_operators_of_one():
+    c, _ = listed("op-0", "op-1", "op-2", "op-3", "op-4")
+    c.ok(c.says("op-1", "acme", "op-0"), c.says("op-3", "other"))
+    c.ok(c.says("op-2", "acme", "op-0"), c.says("op-4", "other", "op-3"))
+    assert c.m.state.office_draw["last"]["struck"] == ["op-1", "op-2", "op-4"]
+    won = winners(c)
+    assert set(won) == {"group/acme", "group/other"} and abs(won["group/acme"] - 1000) < 100
+
+
+def test_a_struck_ticket_takes_none_from_another_owner():
+    c, _ = listed("op-0", "op-1", "op-2")
+    c.ok(c.says("op-1", "acme", "op-0"), c.says("op-2", "other"))
+    c.finds("op-1", "other")  # it was the other's all along
+    assert c.m.group_of("op-1") == c.m.group_of("op-2") == "group/other"
+    assert c.m.state.office_draw["last"]["struck"] == ["op-1"] and set(winners(c)) == {"group/acme", "group/other"}
 
 
 def test_operators_of_one_owner_stand_once_at_a_time():
