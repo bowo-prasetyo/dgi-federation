@@ -1,6 +1,6 @@
 # ADR 0015: Who admits validators, and for how long
 
-- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted. A second fix (§13, 2026-12-30): an owner has one ticket in a draw, also if it is known to be one only after the list was fixed; it is built, and waits for the owner.
+- **Status:** **Accepted** (2026-12-28), by the owner, as a design, with the recommended answers to the five decisions of §8. Proposed on 2026-12-28. Step 1 is built, and its build record (§10) is accepted. Step 2 is built, and its build record (§11) is accepted. A fix (§12): nobody applies without published criteria; it is built, and its build record is accepted. A second fix (§13, 2026-12-30): an owner has one ticket in a draw, also if it is known to be one only after the list was fixed; it is built, and its build record is accepted.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) §34 (validators in the state, the cap, approvals), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one, dependencies), whose §7 item 2 left this question open
 - **Date:** 2026-12-28
 - **Spec sections:** §9.7 (admission and rotation), §9.3 to §9.5, §9.10 (accountability), and the first part of Phase 5
@@ -404,7 +404,7 @@ The state machine didn't know the criteria before. It now gets them from the gen
 
 ## 13. Fix: one ticket for each owner, also after the list is fixed
 
-**Status: proposed (2026-12-30). It waits for the owner.** It also covers the draws for the offices of the Presidium (ADR 0018), which work the same way.
+**Status: accepted (2026-12-30), by the owner.** It also covers the draws for the offices of the Presidium (ADR 0018), which work the same way.
 
 ### 13.1 The fault
 
