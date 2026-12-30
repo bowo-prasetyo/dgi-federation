@@ -1,6 +1,6 @@
 # ADR 0018: The Presidium, seven offices that coordinate and can't command
 
-- **Status:** **Proposed** (2026-12-30), as a design. It waits for the owner, with six decisions in §8. Nothing is built.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Nothing is built yet.
 - **Depends on:** [ADR 0009](0009-randomness-beacon.md) (the draw), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (seats and terms), [ADR 0016](0016-changing-the-rules.md) (members, votes), whose §7 item 2 left this open
 - **Date:** 2026-12-30
 - **Spec sections:** §7.2 to §7.6, §14.2, §16.4 item 6, §22 (Governance); the last part of Phase 5
@@ -188,6 +188,8 @@ In a branch (ADR 0017) all offices are empty, and candidacies and statements end
 4. **Where documents are kept.** The ledger holds hashes, as for proposals and reviews today.
 
 ## 8. The owner's decisions
+
+All six were decided as recommended (2026-12-30).
 
 1. **Do the offices get any binding power?** Recommended: **none** (§3). The alternative that comes closest is that Security and one other office together can keep a node out of new roles for a short time, until the validators have voted. It would be faster when validators are slow. But it gives two people chosen partly by chance what now takes more than two thirds of the power, and they could use it again and again.
 2. **Who can hold an office?** Recommended: **an operator from either group that runs an AI node** (item 2). The alternatives are any registered operator, which anyone can fill with false identities, or people without a node, which is simpler but isn't the AI Presidium of the spec.

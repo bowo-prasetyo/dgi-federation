@@ -141,7 +141,7 @@ A change that they can't accept passes. It waits 30 days (ADR 0016 §3.2 item 7)
 
 ## 7. What it does not settle
 
-1. **The Presidium** (the rest of Phase 5). ([ADR 0018](0018-the-presidium.md), proposed as a design.)
+1. **The Presidium** (the rest of Phase 5). ([ADR 0018](0018-the-presidium.md), accepted as a design.)
 2. **What a coin does in a branch.** Phase 6.
 3. **Merging two branches again.** Operators can join the other one. Records made on both sides aren't brought together.
 4. **Recognising each other's results.** A branch can cite an artifact of another by its hash. No rule here gives it any weight.
