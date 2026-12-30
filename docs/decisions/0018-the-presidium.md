@@ -1,6 +1,6 @@
 # ADR 0018: The Presidium, seven offices that coordinate and can't command
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2 isn't built yet.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2, what an office says, is built, and its build record (§11) is **proposed** and waits for the owner.
 - **Depends on:** [ADR 0009](0009-randomness-beacon.md) (the draw), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (seats and terms), [ADR 0016](0016-changing-the-rules.md) (members, votes), whose §7 item 2 left this open
 - **Date:** 2026-12-30
 - **Spec sections:** §7.2 to §7.6, §14.2, §16.4 item 6, §22 (Governance); the last part of Phase 5
@@ -281,3 +281,56 @@ Also: three random runs of 400 blocks each, with the Presidium abolished and est
 - **Seven people have to be found, and members have to vote.** At 60% turnout, three or four offices stay empty even without anybody hostile.
 - **It doesn't say anything yet.** Until step 2, a holder can only hold its office.
 - **Not yet run on real CometBFT nodes with a Presidium.** That is check 11, in step 2. The standing CometBFT tests pass with this build, and in all of them the Presidium is off.
+
+## 11. Build record: step 2, what an office says and who answers
+
+**Status: proposed (2026-12-30). It waits for the owner.**
+
+### 11.1 What was built
+
+- **Statements and answers** are in `src/dgi/statements.py` (items 10 to 14): reports, the chair's joint report, calls and assessments, who may answer, and when a statement counts as one of the Presidium.
+- **Two operations** with their schemas: `publishStatement` and `answerStatement`. There are 62 now.
+- **Missed reports.** At the end of each period the ledger records who owed a report and didn't give one. Two in a row end the office.
+- **`dgi presidium`** shows everything that item 15 lists. It also computes again what each report says it is based on, and marks a hash that the blocks don't give. It exits with 1 if a report was missed, if a hash is false, or if nothing came of a call.
+- **`dgi work`** is new too. It shows every workflow and what came of it. Research had no computed report to start from.
+- **In a branch** open statements end, as §3.3 says.
+
+### 11.2 Choices made while building
+
+1. **All seven offices report in the same periods,** counted from when the network has a Presidium. Whoever takes an office during a period owes no report for that one.
+2. **A second term doesn't wipe out a missed report.** Otherwise a holder could miss the last one of a term and the first of the next.
+3. **An absence counts if it covers the last block of the period.** Then no report is due, but one that was missed before still counts. The same holds while the validators suspend all of a holder's nodes. If its operator suspended them, the report is due.
+4. **A report by the chair for an absent holder stands for that period.** The holder can't add its own.
+5. **A new report ends the one before,** if that is still open. This is what keeps the limit of 29.
+6. **What an office can call for is a fixed list,** from the table of item 11, and each entry belongs to one office.
+7. **To disagree, one has to give the hash of its reasons.** To agree, one can.
+8. **An owner counts once among the four offices,** also if it changes office while a statement is open, or two holders turn out to be one owner.
+9. **An office's last word counts.** If somebody else takes the office and disagrees, the office disagrees, also with a statement of its own. If a holder leaves and says nothing more, what it said for the office stays.
+10. **What a report is based on is the report from the blocks alone,** without the gateways' logs. Copies of artifacts are only in those logs, so a report by Knowledge is shown as "needs the gateways' logs", and is neither confirmed nor called false.
+
+### 11.3 The checks of §6
+
+The tests are in `tests/test_statements.py`, `tests/test_offices.py` and `tests/test_cometbft_presidium.py`.
+
+| Check | How |
+|---|---|
+| 8. Each kind, every refusal, missed reports | each field of each kind with wrong values; one missed, two in a row, two with one between, with an absence, over two terms, with nodes suspended by the validators or by the operator |
+| 9. Four of seven | three and four, with three offices empty, with an office that changes hands, with two holders that turn out to be one owner |
+| 10. Figures computed again | six offices with the right hash, then one with another height and one with a false hash: both are shown |
+| 11. On CometBFT | four validators: a draw, a report that names what `dgi governance` gave from a stopped node's blocks, a call, a yes and a no, while a workflow runs. A fifth node joins by state sync. Two missed reports end the office. A full replay from two nodes shows the same |
+| 12. No power | as in step 1, now with the two new operations and state fields: no other rule can read them, in any test of the suite |
+| 13. Seven hostile holders | they now also publish and answer, in their own name and in others' |
+| 14. The limits | all seven at their limits, with the joint report: 29 statements, and the next one is refused. Never more than 29 in three random runs |
+| 15. Malformed and repeated copies, schemas, ADR 0017 | by the checks that run for every operation and field |
+| 16. Nothing changes without one | the mock experiments give the same files as `main` |
+| 17. Each rule taken out alone | 86 faults. The first run missed 12: 5 in the rules and 7 in the two reports. Each has a test now, and all 86 are caught |
+
+**The suite:** 2,553 passed and 1 skipped without a CometBFT binary, and 129 passed in the files that CI runs with one. `test_round_attack.py` was skipped here, because it needs a patched binary that only CI builds. The comparison of §10.3 was run again and gives the same numbers, with every holder taken to report in time.
+
+### 11.4 What to know before using it
+
+- **The holder chooses how long others can answer,** from one block to a whole period. A statement that was open for one block can hardly be answered. The record shows the times, but nothing prevents it. A shortest time would be a small change of a rule.
+- **"Nothing came of a call" is a hint.** The report looks for operations of the kind that was asked for, and if the call names something, for those that name it too. It can't tell whether they were done because of the call. For three calls (a review, more copies, reasons) the ledger shows nothing, and the report says so.
+- **The ledger doesn't check that what a statement is about exists.** It only checks how the name is written.
+- **`dgi presidium` replays the blocks once more for every report that it checks.** On a long chain that takes time.
+- **A holder has to report in time, every period.** There is no tool yet that writes a report and signs it. The operations can be built with `build_statement`.

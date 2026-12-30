@@ -48,6 +48,17 @@ from dgi.registry import (
 )
 from dgi.seats import rank
 from dgi.state import RegistryState
+from dgi.statements import (
+    ADDRESSEES,
+    ANSWER,
+    BASED_ON,
+    CALLS,
+    PUBLISH,
+    REPORT,
+    STATEMENT_OPERATIONS,
+    build_statement,
+    build_statement_answer,
+)
 from dgi.statetree import full_root
 from dgi.validators import (
     address_of,
@@ -60,7 +71,8 @@ DOCUMENT, PROOF = hash_value("what it intends to do"), hash_value("evidence")
 TERM, PERIOD = 210, 30
 ENDS = {name: TERM * (i + 1) // 7 for i, name in enumerate(OFFICES)}
 RESEARCH, OPERATIONS_, COORDINATION, SECURITY, KNOWLEDGE, INNOVATION, ETHICS = OFFICES
-FIELDS = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw")
+FIELDS = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw",
+          "office_statements", "office_period")
 
 
 def one_ticket_each(m: StateMachine, draw: dict | None, book: dict) -> None:
@@ -77,6 +89,7 @@ class Presidium(Voting):
 
     def __init__(self, m: int = 9, on: bool = True, nodes: bool = True, n: int = 6, **params) -> None:
         self.beacons, self.drawn = True, []
+        self.reports = True  # each holder with an active node reports in the last block of every period
         self.extra: list = []  # operations to go into the next block, whoever makes it
         self.results: dict[int, list] = {}
         params = {"office_term": TERM, "office_report_period": PERIOD, "block_interval_ms": 0, **params}
@@ -90,6 +103,9 @@ class Presidium(Voting):
         if self.beacons and draw is not None and draw["drawn_at"] is None:
             ops = (*ops, ("beaconRound", self.m.beacon_round("seed")))
         ops, self.extra = (*ops, *self.extra), []
+        period = self.m.state.office_period.get("now")
+        if self.reports and period and self.height + 1 == period["ends"]:
+            ops = (*[self.reports_on(n) for n in self.holders() if n not in period["reported"] and self.speaker(self.holder(n))], *ops)
         out = super().block(*ops, misbehaviour=misbehaviour, signers=signers)
         self.results[self.height] = [(r.code, r.log) for r in out]
         self.m.check_indexes()
@@ -169,6 +185,31 @@ class Presidium(Voting):
         self.ok(("proposeAffiliation", p))
         pid = proposal_id("proposeAffiliation", p["body"])
         self.ok(*[("approveValidatorChange", build_approval(NET, proposal_id=pid, validator_key=k)) for k in self.vkeys[:5]])
+
+    def speaker(self, op: str) -> str | None:
+        """A node of its that is active in the next block."""
+        return next((nid for nid, rec in self.m.state.nodes.items()
+                     if rec.operator_id == op and self.m.node_status(nid, self.height + 1) == "Active"), None)
+
+    def publishes(self, op: str, what: str, name: str | None, **kw) -> tuple[str, dict]:
+        """``name``: the office it speaks for."""
+        own = self.m.office_of(op)
+        node = kw.pop("node_id", None) or self.speaker(op) or self.node_of[op]
+        said = {"since": self.office(own)["since"], "number": self.office(own)["said"] + 1} if own else {"since": 1, "number": 1}
+        return PUBLISH, build_statement(NET, **{
+            "operator_id": op, "operator_key": self.okey(op), "node_id": node, "node_key": key(node), "kind": what, "office": name,
+            "document_hash": DOCUMENT, "valid_until": self.height + 11, **said, **kw})
+
+    def reports_on(self, name: str, op: str | None = None, **kw) -> tuple[str, dict]:
+        basis = {"report": BASED_ON[name][0], "height": self.height, "hash": PROOF}
+        return self.publishes(op or self.holder(name), REPORT, name, **{"basis": basis, **kw})
+
+    def answers(self, sid: str, op: str, agrees: bool = True, **kw) -> tuple[str, dict]:
+        said = self.m.state.office_statements.get(sid, {"answers": {}})["answers"]
+        last = max((a["number"] for who, a in said.items() if self.m.group_of(who) == self.m.group_of(op)), default=0)
+        return ANSWER, build_statement_answer(NET, **{
+            "operator_id": op, "operator_key": self.okey(op), "statement_id": sid, "number": last + 1,
+            "answer": "agree" if agrees else "disagree", "reasons_hash": None if agrees else PROOF, **kw})
 
     # -- what takes several blocks
     def stand(self, op: str, *offices: str, **kw) -> str:
@@ -276,7 +317,7 @@ def test_a_member_and_a_validators_operator_stand_are_accepted_drawn_and_hold_an
     at = c.height
     assert c.m.state.office_draw["last"] | {"drawn_at": at, "winner": a} == c.m.state.office_draw["last"]
     assert c.office(RESEARCH) == {"holder": "m-0", "since": at + 1, "ends": ENDS[RESEARCH], "empty_since": None, "next": None,
-                                  "absent_until": None, "votes": {}}
+                                  "absent_until": None, "votes": {}, "said": 0, "missed": None}
     assert a not in c.m.state.office_candidacies and c.m.state.office_candidates["m-0"] == {"number": 1, "open": None}
     c.ok()
     c.ok()
@@ -938,7 +979,9 @@ def test_a_vote_establishes_it_and_another_abolishes_it():
     c.ok()
     s = c.m.state
     assert not s.offices and not s.office_candidacies and not s.office_supported and s.office_draw["last"]["drawn_at"] == at
-    assert {("left", ETHICS, "m-0", "abolished"), ("ended", listed, "abolished"), ("ended", waiting, "abolished")} == set(c.m.office_events)
+    assert {("left", ETHICS, "m-0", "abolished"), ("ended", listed, "abolished"), ("ended", waiting, "abolished")} == {
+        e for e in c.m.office_events if e[0] != "closed"}
+    assert not s.office_statements and not s.office_period
     c.refused(*c.stands("m-3", ETHICS), "has no Presidium")
     c.beacons = True
     c.pass_until(at + 60)
@@ -964,11 +1007,26 @@ def test_a_change_that_leaves_no_time_for_the_draws_or_the_reports_is_refused():
 # -- checks 12 and 13: no power --------------------------------------------------------------------------------------------------------------------------------
 
 def beside(state: RegistryState) -> dict:
-    """Everything but the offices, and the ends of candidacies in the schedule."""
+    """Everything but the offices, and the ends of candidacies and statements in the schedule."""
     fields = {k: copy.deepcopy(v) for k, v in vars(state).items()
               if k in RegistryState.__dataclass_fields__ and k not in FIELDS}
-    fields["schedule"] = {h: rest for h, entries in fields["schedule"].items() if (rest := [e for e in entries if e[0] != "officeCandidacy"])}
+    fields["schedule"] = {h: rest for h, entries in fields["schedule"].items() if (rest := [e for e in entries if not e[0].startswith("office")])}
     return fields
+
+
+def says_and_answers(rng: random.Random, c: Presidium) -> list:
+    """Statements of every kind by some holders, in the name of their own office or of another, and answers by anybody."""
+    ops, everybody = [], list(c.keys)
+    for own, op in c.holders().items():
+        if op in c.node_of and rng.random() < 0.2:
+            name = own if rng.random() < 0.7 else rng.choice(OFFICES)
+            ops.append(rng.choice([
+                c.reports_on(name, op), c.publishes(op, "joint_report", None),
+                c.publishes(op, "call", name, call=CALLS[name][0], to=rng.choice(ADDRESSEES)),
+                c.publishes(op, "assessment", name, about={"kind": "node", "id": "node-1"})]))
+    for sid in c.m.state.office_statements:
+        ops += [c.answers(sid, op, rng.random() < 0.7) for op in rng.sample(everybody, 2)]
+    return ops
 
 
 @pytest.mark.parametrize("seed", range(2))
@@ -978,6 +1036,7 @@ def test_the_same_operations_do_the_same_with_and_without_seven_hostile_holders(
     from test_leaving import random_events
 
     rng, c = random.Random(seed), Presidium(6, n=7)
+    talk = random.Random(f"{seed}/talk")
     kept = {f"op-{i}": k for i, k in enumerate(c.vkeys)}
     c.fill_all()
     plain = StateMachine(NET, replace(c.params, presidium=False), (), c.genesis_records(), validator_criteria=c.genesis.validator_criteria,
@@ -990,7 +1049,7 @@ def test_the_same_operations_do_the_same_with_and_without_seven_hostile_holders(
             plain.begin_block(ctx)
             for i, (op, p) in enumerate(ops):
                 r = plain.apply(op, p, Context(ctx, i))
-                if op not in OPERATIONS:
+                if op not in (*OPERATIONS, *STATEMENT_OPERATIONS):
                     tried[op, r.applied] += 1
                     assert (ctx.height, i, r.code, r.log) == (ctx.height, i, *c.results[ctx.height][i])
             plain.end_block()
@@ -1003,6 +1062,7 @@ def test_the_same_operations_do_the_same_with_and_without_seven_hostile_holders(
                  ("standForOffice", c.stands(by, ETHICS)[1])] if rng.random() < 0.3 else []
         extra += [c.change_ballot(cid, by) for cid, x in c.open.items() if rng.random() < 0.5]
         extra += [c.against(n, by) for n in c.holders() if rng.random() < 0.05 and c.m.office_of(by) != n]
+        extra += says_and_answers(talk, c)
         c.extra = extra
         random_events(rng, c, kept, step)
         follow()
@@ -1022,6 +1082,8 @@ def test_a_random_run_keeps_the_rules_and_a_restored_node_goes_on_alike(seed):
     """Standing, votes, giving up, absences, leaving the network and the members, common owners, and the Presidium abolished and
     established. Whoever got an office was accepted by more than half, and held no other."""
     rng, c, twin, since = random.Random(seed), Presidium(8, office_term=140, office_report_period=20), None, 0
+    talk = random.Random(f"{seed}/talk")
+    said, answered = Counter(), 0
     how, took, chairs, off = Counter(), 0, set(), None
     everybody = list(c.keys)
     for step in range(400):
@@ -1049,6 +1111,8 @@ def test_a_random_run_keeps_the_rules_and_a_restored_node_goes_on_alike(seed):
         for name in c.holders():
             if rng.random() < 0.15 and step % 200 < 150:
                 ops += [c.against(name, op, rng.choice(["silent", "silent", None])) for op in rng.sample(everybody, 4)]
+        ops += says_and_answers(talk, c)
+        c.reports = step % 90 < 60
         if off is None and step >= 180 and len(c.holders()) > 1 or off == step - 40:
             force(c.m, h, presidium=off is not None)
             off = off or step
@@ -1056,6 +1120,10 @@ def test_a_random_run_keeps_the_rules_and_a_restored_node_goes_on_alike(seed):
         listed = s.office_draw.get("last")
         c.block(*ops)
         how.update(e[3] for e in c.m.office_events if e[0] == "left")
+        closed = [e[3] for e in c.m.office_events if e[0] == "closed"]
+        said.update(x["kind"] for x in closed)
+        answered += sum(len(x["answers"]) for x in closed)
+        assert len(c.m.state.office_statements) <= 29
         took += sum(e[0] == "holds" for e in c.m.office_events)
         chairs.add(c.m.chair())
         for e in c.m.office_events:
@@ -1083,5 +1151,6 @@ def test_a_random_run_keeps_the_rules_and_a_restored_node_goes_on_alike(seed):
             twin.apply(op, payload, Context(ctx, i))
         twin.end_block()
     assert full_root(twin.state.leaves()) == full_root(c.m.state.leaves()) and twin.state.scalars() == c.m.state.scalars()
+    assert min(said[k] for k in ("report", "joint_report", "call", "assessment")) >= 5 and answered >= 50, (said, answered)
     assert twin is not None and took > 20 and {"term_over", "gave_up", "voted_out", "left_network", "abolished"} <= set(how), how
     assert chairs >= {*OFFICES, None}
