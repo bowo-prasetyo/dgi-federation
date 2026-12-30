@@ -486,6 +486,13 @@ def _cmd_work(args: argparse.Namespace) -> int:
     return _report(args, lambda genesis, blocks, policy, logs: work(genesis, blocks))
 
 
+def _cmd_contributions(args: argparse.Namespace) -> int:
+    """What each owner did in each period (ADR 0019 §3.1)."""
+    from .contributions_report import contributions
+
+    return _report(args, lambda genesis, blocks, policy, logs: contributions(genesis, blocks, args.period))
+
+
 def _cmd_dependencies(args: argparse.Namespace) -> int:
     """What stops if everything that depends on one name fails (ADR 0014 §3.2 items 8 and 9)."""
     from .dependency_report import dependencies
@@ -1015,7 +1022,9 @@ def main(argv: list[str] | None = None) -> int:
                            "from the blocks; exits with 1 if a report was missed or names figures that the blocks don't give, or "
                            "nothing came of a call (ADR 0018)"), _cmd_presidium),
             ("work", ("every workflow and what came of it, from the blocks; exits with 1 if a result is disputed (ADR 0018)"),
-             _cmd_work)):
+             _cmd_work),
+            ("contributions", ("what each owner did in each period: work, requests, storage, votes on blocks and in governance, "
+                               "from the blocks (ADR 0019)"), _cmd_contributions)):
         p = sub.add_parser(name, help=about)
         p.add_argument("--state-dir", help="a state directory: its ledger, and its gateway's log if it has one")
         p.add_argument("--network-id", help="with --state-dir")
@@ -1023,6 +1032,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--blocks", help="with --genesis: a stopped node's application.sqlite, or a copy of it")
         if name == "dependencies":
             p.add_argument("--since", type=int, metavar="HEIGHT", help="also list what changed after this height")
+            p.set_defaults(log=None)
+        elif name == "contributions":
+            p.add_argument("--period", type=int, metavar="BLOCKS", help="the length of a period (default: how often an office "
+                                                                        "reports, by the genesis)")
             p.set_defaults(log=None)
         elif name in ("admissions", "governance", "presidium", "work"):
             p.set_defaults(log=None)

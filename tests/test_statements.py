@@ -97,7 +97,7 @@ class Speaking(Presidium):
                 yield ctx.height, None, m
 
         with pytest.MonkeyPatch.context() as mp:
-            for name in ("presidium", "governance", "admissions", "work", "dependency", "incident"):
+            for name in ("presidium", "governance", "admissions", "work", "dependency", "incident", "contributions"):
                 mp.setattr(f"dgi.{name}_report.replay", replay)
             return make(self.genesis, [{"height": b[0].height, "block": b} for b in self.blocks])
 
