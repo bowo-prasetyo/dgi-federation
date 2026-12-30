@@ -85,7 +85,9 @@ def test_what_the_report_says_of_a_provider_comes_true_when_it_fails(cfg, tasks,
         for op, key in d.fed.operator_keys.items():
             if op in {rec.operator_id for rec in registry.state.nodes.values()}:
                 _declare(d, op, key)  # on a machine of its own
-        _until("the declarations at every gateway", lambda: all(_height(d, i) >= d.net.committed(0) - 1 for i in range(3)))
+        last = d.net.committed(0) + 1  # the last declaration is in this block or before it
+        d.net.wait(lambda: all(d.net.committed(i) >= last for i in range(4)), timeout=60, what="every validator to have them")
+        _until("the declarations at every gateway", lambda: all(_height(d, i) >= last for i in range(3)))
 
         # The one provider fails. What its validator has on its disk says what that stops: nothing.
         _kill(d, NORTH)
