@@ -1,6 +1,6 @@
 # ADR 0018: The Presidium, seven offices that coordinate and can't command
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2, what an office says, is built, and its build record (§11) is **proposed** and waits for the owner.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the six decisions of §8. Proposed on 2026-12-30. Step 1, the seven offices, is built, and its build record (§10) is accepted (2026-12-30). Step 2, what an office says, is built, and its build record (§11) is accepted (2026-12-30).
 - **Depends on:** [ADR 0009](0009-randomness-beacon.md) (the draw), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (seats and terms), [ADR 0016](0016-changing-the-rules.md) (members, votes), whose §7 item 2 left this open
 - **Date:** 2026-12-30
 - **Spec sections:** §7.2 to §7.6, §14.2, §16.4 item 6, §22 (Governance); the last part of Phase 5
@@ -284,7 +284,7 @@ Also: three random runs of 400 blocks each, with the Presidium abolished and est
 
 ## 11. Build record: step 2, what an office says and who answers
 
-**Status: proposed (2026-12-30). It waits for the owner.**
+**Status: accepted (2026-12-30), by the owner.**
 
 ### 11.1 What was built
 
