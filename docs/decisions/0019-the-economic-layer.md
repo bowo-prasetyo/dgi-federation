@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Proposed** (2026-12-30), as a design. It waits for the owner's answers to the seven decisions of §8. Nothing is built.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Nothing is built yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -181,6 +181,8 @@ A network has a coin only if its genesis says so (`coin`, off by default), or if
 7. **What happens to coins whose owner is gone.** They stay where they are.
 
 ## 8. The owner's decisions
+
+All seven were decided as recommended (2026-12-30).
 
 1. **A coin at all, now?** Recommended: **build it, off by default** (§3). §2.1 item 1 shows a real gap that only a cost closes, and the spec asks for it. The alternative is step 1 only, until a network runs. This follows §14.5 most closely, and leaves Phase 6 half open.
 2. **Who pays for work?** Recommended: **the requester, at one price for all** (item 11). New coins for each workflow would be the easiest start, but they pay for made-up work (§2.2). Bids find the right price better, but let a requester steer the draw.
