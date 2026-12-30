@@ -8,7 +8,7 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 - Phases 3 to 5: the ADRs named under [Status](#status-phase-5-governance-in-progress)
 - Every decision: [`docs/decisions`](docs/decisions/README.md)
 
-## Status: Phase 5 (governance), in progress
+## Status: Phase 6 (the economic layer), being designed
 
 This is a prototype for research and testing. No network runs it.
 
@@ -19,7 +19,8 @@ This is a prototype for research and testing. No network runs it.
 | 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
-| 6, 7 | The economic layer, and a public federation | Not started |
+| 6 | The economic layer | Designed, and not decided or built yet: ADR [0019](docs/decisions/0019-the-economic-layer.md) |
+| 7 | A public federation | Not started |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
 

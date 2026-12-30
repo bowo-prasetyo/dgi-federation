@@ -1,0 +1,203 @@
+# ADR 0019: The economic layer, a coin that pays for work and buys no power
+
+- **Status:** **Proposed** (2026-12-30), as a design. It waits for the owner's answers to the seven decisions of §8. Nothing is built.
+- **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
+- **Date:** 2026-12-30
+- **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
+
+## 1. Context
+
+The spec wants an economic layer that keeps people taking part, "without allowing economic wealth to purchase constitutional sovereignty". It lists a coin, contribution accounting, incentives for validators, resource allocation, rules for a treasury, an analysis of attacks, and rules for a fork.
+
+It also warns (§14.5) that details should follow demonstrated use, and no network runs this software yet. So this ADR decides as little as possible, puts what needs no coin first, and leaves the coin off by default.
+
+## 2. What was found
+
+### 2.1 In what is built
+
+Items 1 and 2 were tried on `main` after pull request 238. The others were read.
+
+1. **One requester can block everybody, for nothing.** With the cap on open roles set to 12, four workflows of one requester filled it, and the next draw was refused. The real cap is 1,000 roles, so 333 workflows. Registering one costs nothing. For a task without a check, the requester doesn't even have to belong to a registered operator.
+2. **A requester can make right answers count as wrong.** It commits to a false answer key. Two right answers were then settled as `failed`, and both nodes got a failed check on their record. The commitment only proves that the key wasn't changed later.
+3. **The ledger already records most contributions:** who did which role and when, what each check gave, who gave up, whose vote each block's reports contain, and which gateway confirmed that it stored what. Nothing adds it up for each owner.
+4. **It can't tell honest work from work on a task that one asks oneself.** One owner can be the requester and own some of the nodes.
+5. **An operator's key can't be replaced** (ADR 0007 §36). Today a leaked one costs an operator its nodes. With a coin it would also cost its money.
+
+### 2.2 In how to pay for work
+
+Four ways were compared in [`spikes/economy/pay.py`](../../spikes/economy/pay.py). The unit is what one role costs an honest node. A role pays 1.5, and a workflow of three roles pays a fee of 1.5 on top. The table shows what each way of cheating is worth:
+
+| Way | A workflow that one asks oneself, owning 1/6 of the roles | Owning 1/2 | A false answer key: the requester saves | An honest solver then loses | A node that answers nonsense, with a check | Without a check |
+|---|---|---|---|---|---|---|
+| New coins for each workflow | **+0.75** | **+2.25** | 0 | 0 | **+1.00** | **+1.00** |
+| The requester pays for what is delivered | -5.25 | -3.75 | 0 | 0 | **+1.00** | **+1.00** |
+| The requester pays for what is right, and keeps the rest | -5.25 | -3.75 | **3.00** | 1.50 | -0.50 | **+1.00** |
+| The requester always pays, and what is wrong goes to the treasury | -5.25 | -3.75 | 0 | 1.50 | -0.50 | **+1.00** |
+
+- **New coins for work are free money for whoever makes up work.** This is the one way that can't be repaired by changing the amounts.
+- **Paying only for right answers rewards a false key,** unless the requester pays the same either way.
+- **No way stops nonsense where there is no check.** Paying for agreement would, but then a node earns most by saying what others will say. The spec says that agreement isn't proof, so it shouldn't be what pays.
+
+### 2.3 In where the coins end up
+
+The same model runs a closed network of 40 owners over 60 periods. Ten only ask, twenty mostly work, ten do both:
+
+| Coins | Wanted work that is paid, first 5 periods | Last 10 of 60 | Held by the twenty that mostly work | All coins, start = 1 |
+|---|---|---|---|---|
+| A fixed number, fees stay in the treasury | 48% | **2%** | 2% | 1.0 |
+| Fees are given out again | 62% | 25% | 95% | 1.0 |
+| The same, and a few new coins | 70% | 37% | 98% | 4.0 |
+| The same, and many new coins | 94% | 75% | 99% | **13.0** |
+| Fees are given out again, and workers sell half of what they gain | 85% | **97%** | 78% | 1.0 |
+
+- **A treasury that only takes stops the network.** Its fees have to come out again.
+- **If coins can't be passed on, they pile up with those who work,** and those who only ask run dry. New coins hide that for a while, and make every coin worth less.
+- **What keeps it going is that workers can pass coins on** for something they want.
+
+### 2.4 In what a price does against blocking
+
+Filling the cap once costs as much as 333 usual workflows with a fixed fee, and 602 with a fee that doubles with each eighth of the cap above half of it. Today it costs nothing. The roles close within their deadlines, so whoever wants to block has to pay again and again. A rich attacker still can.
+
+The numbers in §2.2 to §2.4 are made up. They compare ways, and predict nothing.
+
+## 3. Decision
+
+**The one rule behind all the others: a balance decides nothing but whether its owner can pay.** No rule that admits, votes, draws, suspends, removes or ends anything reads a balance or a payment. The coin gives no vote, no seat, no office, no better place in a draw and no earlier turn.
+
+A network has a coin only if its genesis says so (`coin`, off by default), or if both groups introduce it by a change of a rule (ADR 0016). While it is off, the network works as today.
+
+### 3.1 Step 1: who contributed what, without a coin
+
+1. **`dgi contributions`** computes from the blocks, for each owner and period: roles done, given up and missed; what the checks gave; workflows asked for; blocks whose reports contain its validator's vote; what its gateways confirmed as stored; reviews, votes and statements in governance.
+2. **It shows what can't be known.** Work for one's own requests is counted apart. For work without a check it says that nobody has shown it to be good. It gives **no total score**, since adding unlike things would be a judgement.
+3. It needs no new operation and no state, and is of use without a coin.
+
+### 3.2 Step 2: the coin and the treasury
+
+4. **Whole numbers only.** An account belongs to an operator, or is the treasury. The unit is a millionth of a coin. At every height, all balances, what is locked and the treasury add up to all coins that there are.
+5. **At the start all coins are in the treasury** (`coin_supply`, in the genesis or in the vote that introduces it). Nobody is appointed rich, the founders included.
+6. **No new coins,** except by a change of a rule: `coin_new`, per period, 0 by default. The code allows at most 2% of all coins in twelve periods. New ones go to the treasury.
+7. **The treasury has no key.** Coins leave it only by a vote or by item 13. A proposal names up to 16 operators and an amount for each, one purpose out of a fixed list (work requests, validators, gateways and storage, software, security, research), and the hash of a document with the reasons and interests.
+8. **More than half of each group has to agree,** validators by power and members by number, with the times of a setting (ADR 0016 §3.2): one day to look, seven to vote, three to wait, and either group can stop it with more than half in that time. **Owners that would be paid don't vote,** and aren't counted.
+9. **At most a tenth of the treasury in one period.** So nobody can empty it in one go, also with both groups captured.
+10. **Nobody can take coins from an account.** There is no operation for it, no fine and no stake. A vote can introduce the coin, but not abolish it, since that would take everybody's.
+
+### 3.3 Step 3: paying for work and for validators
+
+11. **The requester's operator pays, at a price that is the same for everybody:** `coin_role_price` for each role, `coin_fee` for the workflow. Both are rules, changed by a vote. The registration says what it accepts to pay at most. The amount for all roles, a third solver included if the policy may ask for one, is locked.
+    - **No bids.** With bids, a requester could choose the price at which only its friends' nodes take part, and so steer the draw.
+    - **The fee doubles with each eighth of the cap on open roles above half of it.** What it is above the usual fee goes to the treasury, so no validator gains when the network is full.
+
+12. **When the workflow ends, each role is paid or not:**
+
+    | What happened | The role's price goes to |
+    |---|---|
+    | A review, or an answer to a task without a check, was delivered | the node's operator |
+    | An answer passed its check, also a partial one | the node's operator |
+    | The check gave no result, or the requester didn't reveal its key | the node's operator |
+    | An answer failed its check, or wasn't published in time | **the treasury, never back to the requester** |
+    | Nobody did the role, or the validators stopped the workflow before it was done | back to the requester |
+
+    A review is paid whatever it says. The fee is never paid back.
+
+13. **Validators share half of the usual fees of a period,** and the treasury gets the other half. Each owner with a validator gets the same, however much power it has, if its votes are in the reports of at least half of the period's blocks. A proposer chooses which votes it reports, so a sharper measure could be used against a rival.
+14. **Members and holders of an office aren't paid** for being one. Otherwise people would seek a seat for the money, and whoever pays would have a say.
+
+### 3.4 Step 4: passing coins on
+
+15. **`transferCoins`** moves coins from one operator to another. It is a rule of its own, `coin_transfers`, **off by default** also where there is a coin.
+16. **An operator's key can be replaced before that,** by `rotateOperatorKey`, signed by the old key and the new one. This closes §2.1 item 5 for a key that is only at risk. A stolen one can be used by the thief first.
+
+### 3.5 In a branch
+
+17. **Every balance goes along, and so does the treasury.** What is locked goes back to the requester, since work under way ends (ADR 0017 item 12). An operator that is away keeps its balance and can't use it.
+18. **The two are different coins.** Each is named after its network, and an operation signed for one is refused in the other. Nobody outside is bound to accept either.
+19. **A branch can't change the balances of some.** Its genesis can say that it has no coin, for everybody. Otherwise it takes all as they are.
+
+## 4. Every limit, and its way out
+
+| Limit | Way out | Depends on |
+|---|---|---|
+| A requester has no coins | work, ask for a grant, or get some from another operator | itself; both groups; `coin_transfers` |
+| The price is too low, and nodes leave | a vote changes it; an operator can suspend its nodes until then | more than two thirds of both groups |
+| The price is too high, and nobody asks | the same | the same |
+| The treasury is empty | fees fill it, or a vote allows new coins | time; both groups |
+| Coins are needed fast | none beyond the tenth of item 9 | time |
+| Both groups are captured | they can give themselves a tenth of the treasury in each period; balances are safe, and others can branch | nobody |
+| A key is lost | the coins are lost | nobody |
+| A balance came by fraud outside the network | none in the protocol | courts |
+
+## 5. What it proves, and what it does not
+
+- **Proved by the ledger:** every coin and where it came from, what was paid for which role, and who voted for each grant.
+- **Not proved: that paid work without a check was any good** (§2.2). A lazy node earns there until requesters or validators act. Tasks with a check are the better buy.
+- **A false key still hurts honest solvers.** They aren't paid, and their record suffers as today. The requester gains nothing and pays in full, so it is spite, not profit. The report of step 1 shows requesters whose keys fail unusually many answers.
+- **Hidden owners can be paid twice as validators.** Admission is the protection, as before.
+- **Wealth still has influence.** It buys work, attention and favours outside the network. The rule in §3 stops it from buying anything inside.
+- **It doesn't show that the coin is worth anything.** If nobody wants one, nobody works for it.
+- **A coin that can be passed on may be regulated,** as a payment or as an investment, and can bring taxes and duties to check on people. It differs by country. Nobody should switch on transfers in a public network without legal advice. This ADR gives none.
+
+## 6. Checks, fixed before the build
+
+**Step 1**
+
+1. The report equals a count by hand for a run with each kind of contribution, and for each owner with several operators. Work for oneself is apart.
+
+**Step 2**
+
+2. At every height of every test, all coins add up. No operation makes a balance negative.
+3. A grant with every refusal: exactly half in each group, an owner that would be paid, more than a tenth, more than 16 operators, a stop during the wait, two grants that together exceed the tenth.
+4. The coin is introduced by a vote while work is under way. It can't be abolished. New coins stay within 2%.
+
+**Step 3**
+
+5. Every row of item 12, with a third solver, a replaced node, a stopped workflow and a missed reveal.
+6. The cheating of §2.2 with the build's own rules: asking oneself, a false key, nonsense. The signs are those of the fourth row.
+7. The cap is filled with a rising fee, and the cost is that of §2.4.
+8. Validators: present in half of the blocks and in one less, two of one owner, a term that ends during the period, a proposer that leaves out a rival.
+
+**Step 4**
+
+9. Transfers: every refusal, off and on, to oneself, to an unknown operator, sent twice.
+10. A key is replaced while the operator has nodes, a validator, a membership, an office, open work and coins. The old key can do nothing afterwards.
+
+**All steps**
+
+11. **Balances give no power.** In every test of the suite, all operations but those that pay run with the balances out of reach. Two networks, one with all coins at one hostile owner, accept and refuse the same votes, admissions and draws.
+12. A branch from a network with open work, locked coins and a treasury: everything adds up, before and after.
+13. On CometBFT: a grant, a paid workflow, a transfer, state sync and a full replay.
+14. Schemas, malformed and repeated copies, limits of the state, and each rule taken out alone.
+15. A network without a coin has the same results as before.
+16. The model of §2.3 with the build's own rules, over several periods.
+
+## 7. What it does not settle
+
+1. **The amounts.** What a role costs depends on models and prices, which no network has shown yet. The defaults will be placeholders, and the genesis has to name them.
+2. **Different prices for different work.** Code can cost more than a short question. One price is the start.
+3. **Paying gateways by the byte or by time.** A receipt proves that something was stored once, not that it still is. Until there is a better proof, grants pay for storage.
+4. **Paying checkers** that attest results.
+5. **Exchange with other chains or with money.** Outside this ADR.
+6. **Privacy.** All balances and payments are public.
+7. **What happens to coins whose owner is gone.** They stay where they are.
+
+## 8. The owner's decisions
+
+1. **A coin at all, now?** Recommended: **build it, off by default** (§3). §2.1 item 1 shows a real gap that only a cost closes, and the spec asks for it. The alternative is step 1 only, until a network runs. This follows §14.5 most closely, and leaves Phase 6 half open.
+2. **Who pays for work?** Recommended: **the requester, at one price for all** (item 11). New coins for each workflow would be the easiest start, but they pay for made-up work (§2.2). Bids find the right price better, but let a requester steer the draw.
+3. **What is paid?** Recommended: **what is delivered, except an answer that failed its check, and the requester never gets that money back** (item 12). The alternative is to pay for everything delivered. This protects honest solvers from a false key, and pays for nonsense everywhere.
+4. **Who has the coins at the start?** Recommended: **the treasury, all of them, and no new ones** (items 5 and 6). The alternative is a list in the genesis. It gets going faster, and those who write it are rich from the first block.
+5. **Can coins be passed on?** Recommended: **build it, off by default, together with replacing a key** (§3.4). §2.3 shows that a network of askers and workers dries up without it. But it brings legal duties, so both groups should switch it on knowingly. The alternatives are never, which makes the coin a credit for those who work themselves, or on from the start.
+6. **Who decides on the treasury?** Recommended: **more than half of both groups, at most a tenth per period** (items 7 to 9). More than two thirds would be safer, and with few voters nothing might ever be paid out. §2.3 shows what that does.
+7. **What happens to coins in a branch?** Recommended: **all balances go along, as another coin** (§3.5). The alternative is that a branch starts at zero. Then leaving costs everything one has, and the right to leave is worth less.
+
+**Order of the build:** the four steps as above, each with its own pull request and build record.
+
+## 9. Considered and not chosen
+
+- **Stake, and losing it as a penalty.** The spec wants it only if measured needs call for it (§9.9). It would give seats to those who have coins, and validators are chosen by admission. Removal is the penalty.
+- **Pay by power or by the number of nodes.** That rewards splitting up and piling up. Validators get the same for each owner.
+- **Paying for agreement** where there is no check (§2.2).
+- **Coins that lose value when they lie idle,** so that they circulate. It takes from those who save for a large task, and those who only ask still depend on others.
+- **A limit on open work for each requester instead of a price.** New requesters cost nothing to make, so it stops nobody.
+- **Another chain's coin or a stablecoin.** The network would depend on it, which the spec rules out (§2.3).
+- **A fee on every operation.** Then votes, answers, reports of incidents and leaving would cost money. Only asking for work does.
