@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31). §16 corrects it for two operators that had one key, and §17 counts them as one owner in all of governance.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31). §16 corrects it for two operators that had one key, §17 counts them as one owner in all of governance, and §18 does so for the validators' open proposals too.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -535,7 +535,7 @@ The last two needed no upgrade.
 **What was built**
 
 - **All rules of governance ask one function who the owner is** (`group_of`, now in `src/dgi/operator_keys.py`). An owner is a declared group, or an operator that stands alone, together with all that it has or had a key in common with, and so on from there.
-- **It covers** which members count and who votes on whom, applications of members and validators, the power of an owner, seats and terms, reviews and proposals of rules, grants, and the Presidium's candidates, offices and statements.
+- **It covers** which members count and who votes on whom, applications of members and validators, the power of an owner, seats and terms, reviews and proposals of rules (not yet the validators' own proposals: §18), grants, and the Presidium's candidates, offices and statements.
 - **Nothing in the ledger is rewritten.** Of two members of one owner, the one that has been a member longest counts, and the other rests until the first has left. If too few count then, the validators decide on applications, as they always do in that case.
 - **Of two offices that one owner has, it keeps the one held longest.** The other becomes empty in the next block. A state in which an owner still has two is accepted, also from a snapshot. The check of a state used to refuse two offices of one owner. With the wider meaning of an owner, a node could then not have started from such a snapshot.
 - **Of two seats that one owner has, it can't renew the first whose term ends.** After that it has one.
@@ -552,3 +552,23 @@ Two stolen keys don't make one owner of two operators that exist already. An ope
 - **While a thief's application is open, the owner can't apply,** for a seat as well as for a membership. It ends at the latest after `application_life`, but the thief can open another.
 - **What one owner was let in with before counts less from the first block of this release on.** So a network that had such members should look at `min_members` first: if too few count, no rule can change until there are enough.
 - **All nodes of a network have to run the same release,** since the rules changed.
+
+## 18. Correction: an owner has one validators' proposal open
+
+**Status:** built on 2026-12-31, at the owner's request. The owner found it.
+
+**The gap.** The operator of an active validator has one proposal open at a time (ADR 0007 §34, ADR 0012 §3.1 item 1). This was asked of the operator, not of its owner. An owner with two such operators could have two open, whether they shared a key or a declared group. Rule changes, grants and removals of members asked the owner already. ADR 0014 made one owner count as one and left this out, and so did §17.
+
+It gave no votes: each proposal needs more than two thirds of the power all the same, and keeps nobody else from proposing.
+
+**What was built.** `_one_open` in `src/dgi/validators.py` compares owners. It is asked for every kind of proposal by validators: power, removal and return of a validator, findings about operators, suspension, return, containment and release of nodes, revoking a grant, stopping a workflow, and the list of gateways. The refusal names the operator whose proposal is open.
+
+**What to know**
+
+- **Proposals that are open already go on** until they pass or end. Their owner can make the next one once none is left.
+- **In an emergency an owner can't use its second operator** while it has a proposal open. This holds for a new notice at a gateway too, since a gateway takes only what the ledger would take. Another owner can propose instead. A notice that a gateway has taken already isn't ended by an open proposal.
+- **All nodes of a network have to run the same release,** since the rules changed.
+
+**Tests.** `tests/test_one_owner.py` tries eight kinds, with a shared key and with a group, and two proposals that were open before. The return and the release of a node use the same code as suspension and containment. Nine faults were put into the code, among them the check left out at each of its places, and all were found.
+
+The suite found one mistake of §17: on a deep copy of a state, which has plain collections, asking for the owner raised an error. Only tests make such copies. It works now, and is tested. The suite passes: 2,803 tests and one skipped, and the 130 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. One of the 130 failed at first, because another program had taken a port that the test meant to use, and passed when run again.

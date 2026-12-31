@@ -3,7 +3,12 @@ work or gateways (ADR 0019 §17)."""
 
 from __future__ import annotations
 
+import copy
+
 import pytest
+from test_containment import WHY
+from test_gateway import OKEYS, REASON, VKEYS, World
+from test_ledger_gateways import policy
 from test_members import APPLY, REMOVE, Members
 from test_offices import ETHICS, KNOWLEDGE, RESEARCH, Presidium
 from test_operator_keys import NEW, NEWER, replaces, twins
@@ -12,12 +17,21 @@ from test_rule_changes import Voting
 from test_seats import Seats
 from test_statements import Speaking
 from test_treasury import PROPOSE, Coins
-from test_validators import key
+from test_validators import NET, key
 
 from dgi.affiliations import owner_of
+from dgi.incidents import build_contain, build_stop
 from dgi.membership import HAS_VALIDATOR, SAME_OWNER
+from dgi.nodes import BY_VALIDATORS, build_revoke, build_suspend
 from dgi.registry import RegistryState
 from dgi.statetree import TrackedDict
+from dgi.validators import (
+    build_affiliation,
+    build_affiliation_proposal,
+    build_power_proposal,
+    build_removal_proposal,
+    proposal_id,
+)
 
 
 def had_one_key(c, *ops: str) -> None:
@@ -61,6 +75,19 @@ def test_what_is_kept_of_shared_keys_is_never_out_of_date():
         object.__setattr__(c.m.state, name, getattr(other, name))
         assert isinstance(getattr(c.m.state, name), TrackedDict)
         assert c.m.group_of("m-6") == "m-5" and (c.m.group_of("m-4") == "m-3") == (name == "operators")
+
+
+def test_a_deep_copy_of_a_state_is_asked_like_the_state():
+    """Its collections are plain dicts, which don't say when they change."""
+    c = Members(7)
+    had_one_key(c, "m-1", "m-2")
+    c.m.state = copy.deepcopy(c.m.state)
+    assert not isinstance(c.m.state.operators, TrackedDict)
+    assert c.m.group_of("m-2") == "m-1" and c.m.group_of("m-3") == "m-3"
+    had_one_key(c, "m-2", "m-3")
+    assert c.m.group_of("m-3") == "m-1"
+    c.m.state.operators["m-4"] = c.okey("m-5").public
+    assert c.m.group_of("m-5") == "m-4"
 
 
 # -- members ----------------------------------------------------------------------------------------------------------------------
@@ -220,6 +247,68 @@ def test_the_power_of_operators_that_shared_a_key_is_one_owners():
     assert not c.m._would_break(vkey.public, "twin", 10)
     had_one_key(c, "twin", "op-1", "op-2")
     c.refused("applyValidator", ask(), "above max_operator_power_permille")
+
+
+def proposals(w: World, i: int) -> dict[str, dict]:
+    """One of each kind that validators' operators open, by ``val-op-<i>``."""
+    h, who = w.registry.height, {"operator_id": f"val-op-{i}", "operator_key": OKEYS[i]}
+    node, grant = w.role("hypothesis")
+    who["valid_until"] = h + 20
+    target = VKEYS[3].public
+    on = {"validator_key": target, "last_change": w.registry.machine.state.validators[target]["last_change"]}
+    named = {"nodes": {node: 0}, "roles": ["hypothesis"], "authority": BY_VALIDATORS, "until": h + 30}
+    return {
+        "proposeValidatorPower": build_power_proposal(w.net, power=11, **on, **who),
+        "proposeValidatorRemoval": build_removal_proposal(w.net, action="remove", reason_code="other", evidence_hash=REASON, **on, **who),
+        "proposeAffiliation": build_affiliation_proposal(w.net, subject="val-op-3", group="g3", version=1, evidence_hash=REASON, **who),
+        "suspendNode": build_suspend(w.net, node_id=node, reason_hash=REASON, version=0, authority=BY_VALIDATORS, until=h + 30, **who),
+        "revokeCapability": build_revoke(w.net, workflow_id=w.wid, grant_id=grant, reason_hash=REASON, **who),
+        "containNodes": build_contain(w.net, open_work=True, **named, **WHY, **who),
+        "stopWorkflow": build_stop(w.net, workflow_id=w.wid, **WHY, **who),
+        "proposeGatewayPolicy": policy(1, "g9", new=("g9",), net=w.net, proposer=i, until=h + 20, operator="val-op-{}")}
+
+
+@pytest.mark.parametrize("by", ["key", "group"])
+def test_an_owner_has_one_validators_proposal_open_of_whatever_kind(monkeypatch, by):
+    """The owner's example: A and B have one owner and an active validator each, and A has a proposal open (§18)."""
+    w = World(monkeypatch)
+    m = w.registry.machine
+
+    def answers(i: int) -> dict[str, str]:
+        """Which are refused because one is open. With four validators, some would be for what they do to the set."""
+        logs = {op: m.check(op, p, keep=False).log for op, p in proposals(w, i).items()}
+        assert all("has proposal" in log or "power" in log for log in logs.values() if log), logs
+        return {op: log for op, log in logs.items() if "has proposal" in log}
+
+    w.registry._append("proposeAffiliation", proposals(w, 0)["proposeAffiliation"])
+    assert set(answers(0)) == set(proposals(w, 0)) and answers(1) == {}
+    if by == "key":
+        m.state.former_operator_keys[key("once theirs").public] = {"val-op-0": 1, "val-op-1": 1}
+    else:
+        for i, member in ((0, None), (1, ("val-op-0", OKEYS[0]))):
+            w.registry._append("declareAffiliation", build_affiliation(w.net, operator_id=f"val-op-{i}", operator_key=OKEYS[i], group="g",
+                                                                       version=1, member=member))
+    refused = answers(1)
+    assert set(refused) == set(proposals(w, 1))
+    assert all("operator val-op-0 has proposal" in log and "an owner has one at a time" in log for log in refused.values())
+    assert answers(2) == {}  # it keeps nobody else from theirs
+
+
+def test_two_proposals_that_one_owner_has_open_already_both_go_on():
+    c = Voting(term=1000)
+
+    def finding(i: int, about: int) -> tuple[str, dict]:
+        return "proposeAffiliation", build_affiliation_proposal(NET, operator_id=f"op-{i}", operator_key=c.okeys[i], subject=f"op-{about}",
+                                                                group="x", evidence_hash=REASON, version=1, valid_until=c.height + 9)
+    first, second = finding(1, 3), finding(2, 4)
+    c.ok(first, second)
+    had_one_key(c, "op-1", "op-2")
+    c.approve(proposal_id(first[0], first[1]["body"]), 0, 1, 2, 3, 4)
+    assert c.m.state.validator_affiliations["op-3"]["group"] == "x" and len(c.m.state.validator_proposals) == 1
+    c.refused(*finding(1, 5), "operator op-2 has proposal")
+    c.pass_until(second[1]["body"]["valid_until"] + 1)
+    assert not c.m.state.validator_proposals
+    c.ok(finding(2, 5))
 
 
 # -- offices ------------------------------------------------------------------------------------------------------------------------
