@@ -45,7 +45,8 @@ class CalibrationRules:
             raise RegistryError(f"supplier {sid} is bound to a different key")
         if not isinstance(op, str) or op not in self.state.operators:
             raise RegistryError(f"operator {op} is not registered")
-        if not verify(self.state.operators[op], self.network_id, "registerSupplier", body, payload["operator_signature"]):
+        if not verify(self.signing_key(op), self.network_id, "registerSupplier", body,  # type: ignore[attr-defined]
+                      payload["operator_signature"]):
             raise RegistryError("invalid operator signature")
         if not isinstance(skey, str) or not verify(skey, self.network_id, "registerSupplier/proof-of-possession",
                                                    body, payload["supplier_signature"]):

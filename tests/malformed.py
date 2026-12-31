@@ -248,6 +248,13 @@ def check_resigned(machine: Any, operation: str, payload: Any) -> int:
 
 # -- an operator that has replaced its key (ADR 0019 §6 check 10) ---------------------------------
 
+def signed_how(operation: str, payload: Any) -> tuple:
+    """Some operations are signed in more than one way: by the validators or an operator, or by a second operator too."""
+    body = payload.get("body") if isinstance(payload, dict) else None
+    body = body if isinstance(body, dict) else {}
+    return operation, str(body.get("authority")), "member" in body
+
+
 def signed_by_operators(machine: Any, payload: Any) -> dict[str, str]:
     """The operators whose key signed a part of ``payload``: key -> operator, but for a key that two of them have."""
     state = machine.state
@@ -258,8 +265,8 @@ def signed_by_operators(machine: Any, payload: Any) -> dict[str, str]:
 
 def check_replaced_key(machine: Any, operation: str, payload: Any) -> int:
     """``payload``, which the state machine would apply, in the same state but for one thing: an operator whose key signed it has
-    replaced that key. As it is, it must be refused. Signed anew by the new key, it must be taken. Return for how many operators
-    that was tried."""
+    replaced that key. As it is, it must be refused. Signed anew by the new key, it must be taken. It must also be refused if only
+    another operator that had the same key has replaced it (§16). Return for how many operators that was tried."""
     state = machine.state
     keys, former = state.operators, state.former_operator_keys
     n = 0
@@ -268,6 +275,15 @@ def check_replaced_key(machine: Any, operation: str, payload: Any) -> int:
         anew = _signed_anew(payload, old, new)
         if operation == "recordWithdrawal":  # who takes the role over is drawn from the signature: as it is asked for, without that
             anew = {k: anew[k] for k in ("body", "signature")}
+        former[old] = {"another operator": 1}
+        try:
+            machine._validate(operation, payload)
+        except RegistryError as e:
+            assert "has replaced it" in str(e) or "has been replaced" in str(e), f"{operation}: {e}"
+        else:
+            raise AssertionError(f"{operation}: a key that another operator has replaced still signs for operator {op}")
+        finally:
+            del former[old]
         keys[op], former[old] = new.public, {op: 1}
         try:
             try:

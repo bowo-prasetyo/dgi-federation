@@ -143,10 +143,13 @@ class MemberRules:
         return {"yes": yes, "no": no, "of": len(voters), "enough": 3 * yes > 2 * len(voters) and not self.too_few(counted),
                 "not_voted": sorted(op for op in voters if op not in votes)}
 
+    def _of_one_owner(self, op: str, group: str | None) -> set[str]:
+        return self.shared_a_key({op, *(operators_in(self.state, group) if group else ())})  # type: ignore[attr-defined]
+
     def _owner_is_member(self, op: str, group: str | None, height: int) -> str | None:
-        """The member that this operator's owner has already."""
+        """The member that this operator's owner has already. Operators that had one key have one owner (ADR 0019 §16)."""
         held = self.state.governance_members
-        return next((o for o in sorted({op, *(operators_in(self.state, group) if group else ())})
+        return next((o for o in sorted(self._of_one_owner(op, group))
                      if o in held and held[o]["until"] >= height), None)
 
     # -- the operations -----------------------------------------------------------------------------------------
@@ -185,7 +188,7 @@ class MemberRules:
             raise _error(f"operator {twin} has the same key: they are one owner")
         if other := self._owner_is_member(op, group, h):
             raise _error(f"operator {other} is a member: an owner has one membership (ADR 0016 §3.1 item 3)")
-        for o in sorted({op, *(operators_in(self.state, group) if group else ())}):
+        for o in sorted(self._of_one_owner(op, group)):
             if self.state.member_applicants.get(o, {}).get("open") is not None:
                 raise _error(f"operator {o} has an application open: an owner has one at a time (ADR 0016 §3.1 item 3)")
         aid = member_application_id(body)

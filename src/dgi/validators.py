@@ -299,10 +299,10 @@ class ValidatorRules:
         return body
 
     def _operator_signed(self, body: dict[str, Any], payload: dict[str, Any], purpose: str,
-                         new_key: str | None = None) -> str:
-        """``new_key``: of an operator that this very operation registers."""
+                         new_key: str | None = None, replacing: bool = False) -> str:
+        """``new_key``: of an operator that this very operation registers. ``replacing``: this operation replaces its key."""
         op = body["operator_id"]
-        key = self.state.operators.get(op, new_key) if isinstance(op, str) else None
+        key = self.signing_key(op, new_key, replacing=replacing) if isinstance(op, str) else None  # type: ignore[attr-defined]
         if key is None:
             raise _error(f"operator {op} is not registered")
         if not verify(key, self.network_id, purpose, body, payload["operator_signature"]):
@@ -605,7 +605,7 @@ class ValidatorRules:
         if not isinstance(body["member"], str) or body["member"] not in inside:
             raise _error(f"operator {body['member']} is not in group {group}: it can't let another in "
                          "(ADR 0014 §3.1 item 2)")
-        if not verify(self.state.operators[body["member"]], self.network_id, MEMBER_PURPOSE, body,
+        if not verify(self.signing_key(body["member"]), self.network_id, MEMBER_PURPOSE, body,  # type: ignore[attr-defined]
                       payload["member_signature"]):
             raise _error("invalid member signature")
 

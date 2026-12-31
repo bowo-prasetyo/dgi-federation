@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31).
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31). §16 corrects it for two operators that had one key.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -436,7 +436,7 @@ It doesn't go by the money that is given back, since a workflow whose roles were
 The rules are in `src/dgi/transfers.py` and `src/dgi/operator_keys.py`.
 
 - **The new key signs for everything that the operator has:** nodes, validators, membership, office, gateways, coins, and what it has open.
-- **The old key signs nothing any more, and nobody can use it again** for anything: no operator, node, validator, gateway or new requester.
+- **The old key signs nothing any more, and nobody can use it again** for anything: no operator, node, validator, gateway or new requester. (This wasn't true for another operator that had the same key. Corrected in §16.)
 - **The new key must never have been used** in the network.
 
 ### 15.2 What had to be decided on the way
@@ -447,7 +447,7 @@ The rules are in `src/dgi/transfers.py` and `src/dgi/operator_keys.py`.
 4. **A list of checker operators that names the old key still means that operator.** Otherwise an operator could stop a vote on such a list by replacing its key.
 5. **An open gateway policy that names the old key is dropped,** and has to be proposed again.
 6. **A notice to a gateway about a proposal that the ledger already has** may carry the signature of the old key. The ledger took it when it was valid.
-7. **If two operators had one key,** each has to replace it. Once the first has, the other can't register anything with it. A requester whose own key was the operator's old one can't ask for work any more.
+7. **If two operators had one key,** each has to replace it. Once the first has, the other can't register anything with it. (Changed by §16: it can only replace it.) A requester whose own key was the operator's old one can't ask for work any more.
 8. **In a branch,** old keys stay refused. A branch made from an earlier block still has the old key, and the operator has to replace it there too. The check of a branch lists this.
 
 ### 15.3 Where the coins end up, with the build's own rules
@@ -489,3 +489,31 @@ These numbers are as made up as those of §2.3. `tests/test_circulation.py` prin
 - **A requester's own key can't be replaced.** Whoever steals it can spend its operator's coins on work, but not send them. The way out is to leave the network, or not to keep more in that account than needed.
 - **Every replaced key stays in the state for good,** as a node's old key does. Nothing limits how often an operator replaces it.
 - **Every network's state changes,** so all nodes of a network have to run the same release.
+
+## 16. Correction: a key that two operators had signs nothing once one has replaced it
+
+**Status:** built on 2026-12-31, at the owner's request. The owner found the first gap. The second was found while the first was reproduced.
+
+**The first gap.** Two operators can have one key, since a new operator can register with the key of another. When one of them replaced it, the old key went on signing for the other: it could send that operator's coins, suspend its nodes and say who owns it. §15.1 says that a replaced key signs nothing any more. Whoever replaced a key at risk for one operator, and forgot the other, wasn't protected there.
+
+**The second gap.** An operator that has the same key as another can't become a member, since the two have one owner (ADR 0016 §3.1 item 3). Once one of them had replaced its key, nothing showed this any more, and both could be members, if the members voted for it.
+
+**What was built**
+
+- **A key that was replaced signs only one thing: `rotateOperatorKey`,** for another operator that still has it. After that this operator can do everything again, from the next operation on. It works while the operator is away too.
+- **All rules ask one function which key signs for an operator** (`signing_key` in `src/dgi/operator_keys.py`). Before, a dozen places read the key themselves. The registrations that bring a key along already refused a replaced one.
+- **Operators that have or had a key in common have one owner,** as far as membership goes, also through a third one. If one is a member or has an application open, no other can apply. This is asked again when the votes are counted.
+- **That another operator once had the key isn't enough to refuse an application.** Otherwise a thief could register an operator with a stolen key, and so keep the owner out for good.
+
+Two operators can still start with one key. It shows at least that they have one owner.
+
+**Tests.** The check that tries each operation in every test file as if the key had been replaced (§15.4) also tries it with a key that only another operator has replaced. It has to be refused for that reason. `tests/test_operator_keys.py` covers the way back, one block with both keys, an operator that is away, and the membership.
+
+21 faults were put into the code one at a time. Two weren't found at first: another operator's signature on joining a group, and an operator's containment of its own nodes. The check now tries each way of signing an operation, and finds both. The suite passes: 2,780 tests and one skipped, and the 130 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.
+
+**What stays open**
+
+- **Whoever has the old key can still replace it for the other operator first.** Both should be replaced at once.
+- **A thief who becomes a member with a stolen key** keeps its owner from becoming one, until the members remove the thief.
+- **If a listed checker operator that isn't registered yet has the same key,** it can't register once that is replaced. It can't replace the key either, so a vote has to change the list.
+- **All nodes of a network have to run the same release,** since the rules changed.

@@ -345,7 +345,7 @@ class GatewayRules:
             raise _error(f"no gateway {gid}")
         if body["operator_id"] != record["operator_id"]:
             raise _error(f"gateway {gid} is operator {record['operator_id']}'s: only its operator stops it")
-        if not verify(self.state.operators[record["operator_id"]], self.network_id, "exitGateway", body,
+        if not verify(self.signing_key(record["operator_id"]), self.network_id, "exitGateway", body,  # type: ignore[attr-defined]
                       payload["operator_signature"]):
             raise _error("invalid operator signature")
         if record["stopped_at"] is not None:

@@ -28,7 +28,7 @@ MALFORMED_CHECKED: dict[str, int] = {}  # operation -> malformed copies checked,
 RESIGNED_CHECKED: dict[str, int] = {}  # operation -> of them, copies signed again (§41 item 3)
 _malformed_seen: set[str] = set()  # the operations checked in the current module
 REPLACED_CHECKED: dict[str, int] = {}  # operation -> times tried with an operator's key replaced just before (ADR 0019 §6 check 10)
-_replaced_seen: set[str] = set()
+_replaced_seen: set[tuple] = set()
 
 
 def _check_malformed_on_apply() -> None:
@@ -40,6 +40,7 @@ def _check_malformed_on_apply() -> None:
         check_resigned,
         log_signatures,
         signed_by_operators,
+        signed_how,
     )
 
     from dgi.operator_keys import ROTATE
@@ -70,7 +71,7 @@ def _check_malformed_on_apply() -> None:
                 RESIGNED_CHECKED[operation] = RESIGNED_CHECKED.get(operation, 0) + \
                     check_resigned(self, operation, payload)
         if operation != INCLUSION_REPORTS and isinstance(operation, str) and operation in self.handlers() \
-                and operation not in _replaced_seen and operation != ROTATE \
+                and signed_how(operation, payload) not in _replaced_seen and operation != ROTATE \
                 and self._block is not None and os.environ.get("DGI_CHECK_MALFORMED") == "1" and signed_by_operators(self, payload):
             try:
                 self._validate(operation, payload)
@@ -78,7 +79,7 @@ def _check_malformed_on_apply() -> None:
                 pass
             else:
                 if n := check_replaced_key(self, operation, payload):
-                    _replaced_seen.add(operation)
+                    _replaced_seen.add(signed_how(operation, payload))
                     REPLACED_CHECKED[operation] = REPLACED_CHECKED.get(operation, 0) + n
         result = real(self, operation, payload, context)
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1" and result.code == CODE_APPLIED \

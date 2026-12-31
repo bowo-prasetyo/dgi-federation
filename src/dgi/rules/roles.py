@@ -819,8 +819,7 @@ class RoleRules:
                 raise RegistryError("the grant's policy asks for no copies: a node says 'no_answer' (ADR 0013 §3.1 item 5)")
             if body["reason"] in ("no_answer", UNAVAILABLE) and not self.is_active(body["node_id"]):
                 raise RegistryError(f"node {body['node_id']} is not Active: it signs nothing (ADR 0007 §36.3 item 1)")
-            key = self.state.operators[operator] if body["reason"] == "withdrawn" \
-                else self.state.nodes[body["node_id"]].public_key
+            key = self.signing_key(operator) if body["reason"] == "withdrawn" else self.state.nodes[body["node_id"]].public_key  # type: ignore[attr-defined]
             if not verify(key, self.network_id, "recordWithdrawal", body, payload["signature"]):
                 raise RegistryError("invalid withdrawal signature")
         full = self.prepare_withdrawal({"body": body, "signature": payload["signature"]})
