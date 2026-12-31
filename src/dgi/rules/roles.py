@@ -322,6 +322,7 @@ class RoleRules:
                 self.state.open_grants.pop(grant_id, None)
                 wf_state.contributed[first["role"]] = self._exec_height()
                 self._was_possible(wf_state, first["role"])
+                self._role_delivered(wf_state, first["role"])  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 12)
                 if set(selection.ROLES) <= set(wf_state.contributed):  # the last role closes, or the third solver's
                     wf_state.independence = self._independence_now(wf_state)
                 if first["role"] == selection.CORROBORATION:
@@ -502,7 +503,7 @@ class RoleRules:
         body = payload.get("body")
         keys = {"comparison", "network_id", "register_by", "requester_id", "requester_public_key", "requirements",
                 "seed_delay", "task_hash", "task_id", "workflow_id", "workflow_type"}
-        if not isinstance(body, dict) or set(body) - {"checks_commitment"} != keys \
+        if not isinstance(body, dict) or set(body) - {"checks_commitment", "pay_at_most"} != keys \
                 or set(payload) != {"operation", "body", "requester_signature"}:
             raise RegistryError("malformed workflow registration")
         if body["network_id"] != self.network_id:
@@ -560,10 +561,12 @@ class RoleRules:
                 probation.append(self.state.reveal_records)
         elif "checks_commitment" in body:
             raise RegistryError("a task without a real check commits to no checks")
+        cost = self._check_payment(body)  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 11)
         pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
             self.state.requesters.setdefault(rid, rkey)
+            self._lock_payment(body, cost)  # type: ignore[attr-defined]
             for kept in probation:
                 kept[self.state.requester_operators[rid]]["probation"] = wid
             self.state.workflows[wid] = WorkflowState(workflow_id=wid, height=self._exec_height(), body=body,
@@ -612,6 +615,7 @@ class RoleRules:
             wf.current = [dict(a) for a in payload["assignments"]]
             wf.weakened = list(payload["weakened"])
             self._commit_grants(wf, payload["grants"])
+            self._work_drawn(wf.workflow_id)  # type: ignore[attr-defined]
             if wf.checks is not None and wf.outcome != "insufficient":
                 self.state.unclosed[wf.workflow_id] = None
             if wf.outcome == "insufficient":  # it issues no grants and is finished (Amendment 14, §31.3 item 3)

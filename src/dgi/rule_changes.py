@@ -46,11 +46,12 @@ PERIODS = ("setting_notice", "setting_voting", "setting_wait", "rule_notice", "r
 RULES = ("max_operator_power_permille", "min_validator_operators", "application_notice", "application_life",
          "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "min_members",
          "member_term", "presidium", "office_term", "office_terms_in_a_row", "office_report_period",
-         "coin", "coin_supply", "coin_new", *PERIODS)
+         "coin", "coin_supply", "coin_new", "coin_role_price", "coin_fee", *PERIODS)
 FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "vote_extensions", "block_interval_ms",
          "beacon_margin_ms", "beacon_skew_ms", "validator_seats", "validator_term", "checkpoints_without_grant",
          "local_mock_finality", "coin_period")  # the last: a shorter one would loosen both limits that it measures
-FROM_ZERO = ("coin_supply", "coin_new")  # these begin at 0, and have limits of their own (ADR 0019 §3.2)
+PRICES = ("coin_role_price", "coin_fee")  # 0 until there is a coin, then changed like the others (ADR 0019 §3.3)
+FROM_ZERO = ("coin_supply", "coin_new", *PRICES)  # these begin at 0. The first two have limits of their own (ADR 0019 §3.2)
 CHECKERS, VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION = OTHERS = (
     "checker_operators", "validator_criteria", "member_criteria", "constitution")  # rules that are no parameters
 VERSION = "version"  # of the software (§3.3): a rule, alone in its proposal
@@ -316,7 +317,7 @@ class ChangeRules:
             raise _error(f"{name} isn't {now} now, but {self.rule(name)}")
         if _same(now, to):
             raise _error(f"{name} is {to} already")
-        if _int(to) and name not in FROM_ZERO and not now <= 2 * to <= 4 * now:
+        if _int(to) and (name not in FROM_ZERO or name in PRICES and now) and not now <= 2 * to <= 4 * now:
             raise _error(f"one change at most doubles or halves {name}, which is {now} (ADR 0016 §3.2 item 14)")
 
     def _rules_broken(self, changes: list[dict[str, Any]], height: int, params: ConsensusParams | None = None) -> str | None:

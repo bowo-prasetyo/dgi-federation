@@ -293,7 +293,7 @@ class RegistryState:
     office_period: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The coin (ADR 0019 §3.2), all empty where there is none, in millionths of one. operator_id -> its balance; and under
     # "now" the treasury: {"balance", "new": how many were made since the start, "period": its number, "from", "ends", "start":
-    # the balance when the period began, "granted": what grants have paid in it}. Open grants, by id -> {"proposer", "purpose",
+    # the balance when the period began, "granted": what grants have paid in it, "fees": the usual fees of it, not shared yet}. Open grants, by id -> {"proposer", "purpose",
     # "payments": [{"operator_id", "amount"}], "document_hash", "proposed_at", "opens", "closes", "effective_at", "accepted",
     # "votes", "stops"}, as ``rule_changes``; and as there, the proposers, and the waiting grants that somebody wants stopped.
     accounts: dict[str, int] = field(default_factory=dict)
@@ -301,6 +301,12 @@ class RegistryState:
     treasury_grants: dict[str, dict[str, Any]] = field(default_factory=dict)
     treasury_proposers: dict[str, dict[str, Any]] = field(default_factory=dict)
     treasury_grants_objected: dict[str, None] = field(default_factory=dict)
+    # What is paid for work (ADR 0019 §3.3). Workflow that runs -> {"operator_id": who pays, "price": of a role, "roles": how many
+    # it was locked for, "settled": those whose price has gone somewhere}; those of them without a draw yet; and operator_id -> how many
+    # blocks of the treasury's period its validators have signed.
+    coins_locked: dict[str, dict[str, Any]] = field(default_factory=dict)
+    work_undrawn: dict[str, None] = field(default_factory=dict)
+    blocks_signed: dict[str, int] = field(default_factory=dict)
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -383,6 +389,7 @@ COLLECTIONS = (
     "rule_changes_objected", "operator_presence", "ancestor_validator_keys", "offices", "office_candidacies",
     "office_supported", "office_candidates", "office_served", "office_draw", "office_statements", "office_period",
     "accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected",
+    "coins_locked", "work_undrawn", "blocks_signed",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

@@ -88,6 +88,8 @@ class SettlementRules:
                 continue
             if self._treasury_schedule(kind, wid, height):  # type: ignore[attr-defined]  (a grant is counted, or paid)
                 continue
+            if self._payment_schedule(kind, wid):  # type: ignore[attr-defined]  (nobody attested its answers in time, ADR 0019 §3.3)
+                continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)
                 if wf is not None and wf.assignment is None and wf.outcome is None:
@@ -105,7 +107,9 @@ class SettlementRules:
                 if role not in cr["answers"]:
                     cr["missed"].append(role)
                     # Gateways signed that they had it: its author held nothing back (ADR 0013 §3.1 item 4).
-                    if "storage" not in self._role_checkpoint(wf, role):  # type: ignore[attr-defined]
+                    stored = "storage" in self._role_checkpoint(wf, role)  # type: ignore[attr-defined]
+                    self._answer_missed(wf, role, stored)  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 12)
+                    if not stored:
                         records.apply_liveness(self.state.records, node_id=cr["answer_roles"][role]["node_id"],
                                                reason=records.WITHHELD_ANSWER, height=height)
             self._settle_answers(wf, height)
@@ -318,6 +322,8 @@ class SettlementRules:
         if not wf.checks["attest_roles"]:
             self._settled(wf, height)
             self.touched["workflows"].add(wf.workflow_id)
+        else:
+            self._await_attestation(wf, height)  # type: ignore[attr-defined]
 
     def attestations_needed(self, wf: WorkflowState) -> int:
         return wf.requirements.get("attestations", MIN_ATTESTATIONS)
@@ -354,6 +360,7 @@ class SettlementRules:
         (§11.5.2 item 3), and the synthesis deadline starts."""
         cr = wf.checks
         cr["outcomes_settled_at"] = height
+        self._delivered_settled(wf)  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 12)
         cr["synthesis_deadline"] = height + self._window(wf, "synthesis_deadline")
         holders = {role: cr["answer_roles"][role]["node_id"] for role in cr["outcomes"]}
         errors = {role for role in cr["outcomes"]

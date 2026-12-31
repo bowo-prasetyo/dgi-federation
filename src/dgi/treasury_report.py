@@ -1,5 +1,5 @@
 """The report on the coin and the treasury (ADR 0019 §3.2): how many coins there are and where, each account and what was paid into
-it, and every grant with its votes. A pure computation from the blocks.
+it or from it, every workflow that somebody paid for (§3.3), and every grant with its votes. A pure computation from the blocks.
 """
 
 from __future__ import annotations
@@ -13,8 +13,9 @@ from .canonical import hash_value
 from .consensus import Genesis
 from .gateway.reconcile import replay
 from .governance_report import WAITING, _said
+from .payments import LOCKED, RETURNED, ROLE, SHARES, WORK_EVENTS
 from .rule_changes import ACCEPTED, PROPOSED, REFUSED, STOPPED
-from .treasury import NOW, PAID, PROPOSE, VOTE, coins_of, grant_id, total
+from .treasury import NOW, PAID, PROPOSE, VOTE, coins_of, grant_id, locked, total
 
 
 class _Treasury:
@@ -22,7 +23,34 @@ class _Treasury:
         self.grants: dict[str, dict[str, Any]] = {}
         self.periods: list[dict[str, Any]] = []
         self.received: dict[str, list[dict[str, Any]]] = {}
+        self.work: dict[str, dict[str, Any]] = {}
+        self.moved: dict[str, dict[str, int]] = {}  # operator -> what came in or went out, by why
         self.entries = 0
+        self.under_way: set[str] = set()
+
+    def _moves(self, op: str, why: str, amount: int) -> None:
+        row = self.moved.setdefault(op, dict.fromkeys(("for_work", "for_validating", "for_requests", "fees"), 0))
+        row[why] += amount
+
+    def _paid(self, how: str, wid: str | None, found: dict[str, Any], height: int) -> None:
+        """What was paid for work, and to validators (§3.3)."""
+        if how == SHARES:
+            self.periods[-1]["shared"] = found
+            for op in found["to"]:
+                self._moves(op, "for_validating", found["each"])
+            return
+        if how == LOCKED:
+            self.work[wid] = {"workflow_id": wid, "operator_id": found["operator_id"], "registered_at": height, "price": found["price"],
+                              "roles": found["roles"], "fee": found["fee"], "extra": found["extra"], "paid": [], "returned": 0, "ended_at": None}
+            self._moves(found["operator_id"], "for_requests", -found["price"] * found["roles"])
+            self._moves(found["operator_id"], "fees", -found["fee"] - found["extra"])
+        elif how == ROLE:
+            self.work[wid]["paid"].append({"height": height, **found})
+            if found["to"] is not None:
+                self._moves(found["to"], "for_work", found["amount"])
+        elif how == RETURNED:
+            self.work[wid]["returned"] = found["amount"]
+            self._moves(found["operator_id"], "for_requests", found["amount"])
 
     def block(self, machine: Any, height: int) -> None:
         proposed = {gid: found for how, gid, found in machine.treasury_events if how == PROPOSED}
@@ -38,8 +66,11 @@ class _Treasury:
                 self.grants[body["grant_id"]]["votes"].append({"operator_id": body["operator_id"], **_said(body, height)})
         self.entries = len(machine.entries)
         for how, gid, found in machine.treasury_events:
+            if how in WORK_EVENTS:
+                self._paid(how, gid, found, height)
+                continue
             if gid is None:
-                self.periods.append({**{k: machine.state.treasury[NOW][k] for k in ("period", "from", "ends", "start")}, "new": found, "granted": 0})
+                self.periods.append({**{k: machine.state.treasury[NOW][k] for k in ("period", "from", "ends", "start")}, "new": found, "granted": 0, "fees": 0, "shared": None})
                 continue
             if how == PROPOSED:
                 continue
@@ -62,7 +93,10 @@ class _Treasury:
             elif height > now["opens"]:
                 row["status"], row["count"] = VOTING, machine.grant_tally(now, height)
         if self.periods:
-            self.periods[-1]["granted"] = machine.state.treasury[NOW]["granted"]
+            self.periods[-1] |= {k: machine.state.treasury[NOW][k] for k in ("granted", "fees")}
+        for wid in self.under_way - set(machine.state.coins_locked):
+            self.work[wid]["ended_at"] = height
+        self.under_way = set(machine.state.coins_locked)
 
 
 def treasury(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -79,11 +113,16 @@ def treasury(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, An
                   for gid, g in book.grants.items() if g["status"] == WAITING],
         "coins": None if now is None else {
             "all": coins_of(state), "at_the_start": params.coin_supply, "new": now["new"], "treasury": now["balance"],
-            "accounts": sum(state.accounts.values())},
+            "accounts": sum(state.accounts.values()), "locked_for_work": sum(locked(x) for x in state.coins_locked.values()),
+            "fees_to_share": now["fees"]},
         "this_period": None if now is None else {
-            "from": now["from"], "ends": now["ends"], "granted": now["granted"], "grants_at_most": machine.grant_limit()},
+            "from": now["from"], "ends": now["ends"], "granted": now["granted"], "grants_at_most": machine.grant_limit(),
+            "blocks_signed": dict(sorted(state.blocks_signed.items()))},
+        "prices": None if now is None else {"role": params.coin_role_price, "fee": params.coin_fee, "fee_now": machine.work_fee()},
         "periods": book.periods,
-        "accounts": [{"operator_id": op, "owner": owner_of(state, op), "balance": b, "left_the_network": machine.is_away(op),
-                      "received": book.received.get(op, [])} for op, b in sorted(state.accounts.items())],
+        "accounts": [{"operator_id": op, "owner": owner_of(state, op), "balance": state.accounts.get(op, 0),
+                      "left_the_network": machine.is_away(op), "received": book.received.get(op, []), "moved": book.moved.get(op)}
+                     for op in sorted({*state.accounts, *book.received, *book.moved})],
+        "work": list(book.work.values()),
         "grants": list(book.grants.values())}
     return {**report, "report_hash": hash_value(report)}

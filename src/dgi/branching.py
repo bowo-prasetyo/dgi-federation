@@ -124,7 +124,7 @@ def plan(copy: Copy, choices: dict[str, Any]) -> Genesis:
                           f"{{operator_id, public_key}}: {e!r}") from None
     new = replace(copy.params, **params)
     if copy.params.coin:  # all coins go along, or none (ADR 0019 §3.5): the genesis says how many
-        new = replace(new, **{**({"coin_supply": coins_of(copy.state)} if new.coin else {"coin_supply": 0, "coin_new": 0}), **params})
+        new = replace(new, **{**({"coin_supply": coins_of(copy.state)} if new.coin else dict.fromkeys(("coin_supply", "coin_new", "coin_role_price", "coin_fee"), 0)), **params})
     draft = Genesis(
         choices["name"], validators, new, checker_operators=checkers, validator_operators=operators,
         beacon=beacon, validator_criteria=choices.get("validator_criteria"), governance=Governance.from_dict(choices["governance"]),

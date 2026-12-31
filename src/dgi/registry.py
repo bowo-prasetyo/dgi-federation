@@ -104,6 +104,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     rounded_register_by,
     task_key,
 )
+from .payments import PaymentRules
 from .presence import PresenceRules
 from .rule_changes import ChangeRules
 from .rules import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
@@ -327,8 +328,8 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, OfficeRules, StatementRules, TreasuryRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
-                   SettlementRules):
+                   PresenceRules, OfficeRules, StatementRules, TreasuryRules, PaymentRules, BeaconRules, RoleRules, CommitRevealRules,
+                   CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -455,6 +456,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
     def end_block(self) -> None:
         if self._block is None:
             raise RuntimeError("no block is open")
+        self._count_votes(self._block.signers)  # ADR 0019 §3.3 item 13
         self._end_validators(self._block.height, self._block.misbehaviour, self._block.signers)
         self._run_members(self._block.height)  # ADR 0016 §3.1
         self._run_changes(self._block.height)  # and §3.2
@@ -491,6 +493,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
                 if status == "active":
                     wf.grant_status[gid] = "closed"
                     self.state.open_grants.pop(gid, None)
+            self._work_ended(wf)  # ADR 0019 §3.3 item 12
             self.touched["workflows"].add(wid)
         self._ending = {}
 

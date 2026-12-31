@@ -19,7 +19,7 @@ This is a prototype for research and testing. No network runs it.
 | 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
-| 6 | The economic layer | In progress: ADR [0019](docs/decisions/0019-the-economic-layer.md). Two of its four steps are built: a report of who contributed what, and a coin with a treasury, off by default. The coin pays for nothing yet |
+| 6 | The economic layer | In progress: ADR [0019](docs/decisions/0019-the-economic-layer.md). Three of its four steps are built: a report of who contributed what, a coin with a treasury, off by default, and paying with it for work and for validators. Coins can't be passed on yet |
 | 7 | A public federation | Not started |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
@@ -179,7 +179,7 @@ This says what each owner did in each period: roles taken, done and given up, wh
 dgi contributions --state-dir .dgi --network-id dgi-local-mock --period 100
 ```
 
-A network can have a coin, which is off by default. All coins start in a treasury that nobody has a key to, and leave it only by a vote of both the validators and the members. A balance gives no vote, no seat and no better place in a draw. This shows all coins, accounts and grants ([ADR 0019 §11](docs/decisions/0019-the-economic-layer.md)):
+A network can have a coin, which is off by default. All coins start in a treasury that nobody has a key to, and leave it only by a vote of both the validators and the members. Whoever asks for work pays one price for each role, the same for everybody, and a fee that the validators share with the treasury. An answer that fails its check isn't paid, and the requester doesn't get that money back. A balance gives no vote, no seat and no better place in a draw. This shows all coins, accounts, paid work and grants ([ADR 0019 §11 and §13](docs/decisions/0019-the-economic-layer.md)):
 
 ```bash
 dgi treasury --state-dir .dgi --network-id dgi-local-mock

@@ -115,7 +115,10 @@ def populated() -> RegistryState:
     s.office_statements["os-1"] = {"office": "ethics", "kind": "call", "answers": {}, "offices": {"ethics": {"operator_id": "o", "answer": "agree"}}}
     s.office_period["now"] = {"number": 1, "from": 1, "ends": 9, "reported": [], "joint": False}
     s.accounts["op-1"] = 5  # ADR 0019
-    s.treasury["now"] = {"balance": 95, "new": 0, "period": 1, "from": 1, "ends": 9, "start": 100, "granted": 5}
+    s.treasury["now"] = {"balance": 95, "new": 0, "period": 1, "from": 1, "ends": 9, "start": 100, "granted": 5, "fees": 3}
+    s.coins_locked["wf-1"] = {"operator_id": "op-1", "price": 2, "roles": 3, "settled": ["review"]}
+    s.work_undrawn["wf-1"] = None
+    s.blocks_signed["op-1"] = 4
     s.treasury_grants["tg-1"] = {"proposer": "op-1", "payments": [{"operator_id": "op-2", "amount": 1}], "votes": {}, "stops": {}}
     s.treasury_proposers["op-1"] = {"number": 1, "open": "tg-1"}
     s.treasury_grants_objected["tg-1"] = None

@@ -183,7 +183,7 @@ def test_every_parameter_is_a_setting_a_rule_or_fixed():
     assert len(SETTINGS) == 10 and set(PERIODS) < set(RULES)
 
 
-COIN = ("coin", "coin_supply", "coin_new")  # not one at a time: tests/test_treasury.py
+COIN = ("coin", "coin_supply", "coin_new", "coin_role_price", "coin_fee")  # not one at a time: tests/test_treasury.py
 
 
 @pytest.mark.parametrize("name", [n for n in (*SETTINGS, *RULES, *OTHERS) if n not in COIN])
@@ -998,7 +998,7 @@ def test_a_node_with_another_parameter_is_found_out_in_its_first_block():
             continue  # not alone: the genesis is refused
         other = replace(genesis, params=replace(genesis.params, **{name: not now if isinstance(now, bool) else now - 1 if now > 5 else now + 1}))
         assert first(other) != want, name
-    coin = replace(genesis, params=replace(genesis.params, coin=True, coin_supply=600))
+    coin = replace(genesis, params=replace(genesis.params, coin=True, coin_supply=600, coin_role_price=1, coin_fee=1))
     more = replace(coin, params=replace(coin.params, coin_supply=601)), replace(coin, params=replace(coin.params, coin_new=1))
     assert len({want, first(coin), *map(first, more)}) == 4
     for change in ({"validator_criteria": DOC}, {"governance": replace(genesis.governance, constitution=NEW_TEXT)}):

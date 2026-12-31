@@ -23,7 +23,7 @@ from .rules.settlement import SettlementRules
 from .snapshot import restore_state
 from .state import NodeRecord, RegistryState, WorkflowState
 from .statetree import canonical
-from .treasury import coins_go_along
+from .treasury import add_to, coins_go_along, locked
 
 GOES, ENDS = "goes along", "ends"
 
@@ -144,10 +144,18 @@ def _presence(old: RegistryState) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _accounts(old: RegistryState) -> dict[str, int]:
+    """What was locked for work goes back to who paid: the work ends here (ADR 0019 §3.5)."""
+    out = dict(old.accounts.items())
+    for x in old.coins_locked.values():
+        add_to(out, x["operator_id"], locked(_only(x, "operator_id", "price", "roles", "settled")))
+    return out
+
+
 def _treasury(old: RegistryState) -> dict[str, dict[str, int]]:
-    """What is in it. The branch counts its periods, and what is new, from its own start (ADR 0019 §3.5)."""
-    known = ("balance", "new", "period", "from", "ends", "start", "granted")
-    return {k: {"balance": _only(t, *known)["balance"], "new": 0, "period": 0, "ends": old.height} for k, t in old.treasury.items()}
+    """What is in it, and the fees that nobody has a share in yet. The branch counts its periods, and what is new, from its own start (ADR 0019 §3.5)."""
+    known = ("balance", "new", "period", "from", "ends", "start", "granted", "fees")
+    return {k: {"balance": _only(t, *known)["balance"], "new": 0, "period": 0, "ends": old.height, "fees": t["fees"]} for k, t in old.treasury.items()}
 
 
 def _validator_keys(old: RegistryState) -> dict[str, None]:
@@ -161,10 +169,10 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         # Heights, the chain of entries and the counters go on, so nothing that names one means something else.
         "height", "head_hash", "authorization_epoch", "issuer_sequence", "signer_sequences",
         "operators", "node_keys", "requesters", "requester_operators", "suppliers", "supplier_operators", "checkers",
-        "withdrawals_by_operator", "missed_syntheses", "task_first_registered", "accounts")},
+        "withdrawals_by_operator", "missed_syntheses", "task_first_registered")},
     "nodes": _nodes, "records": _records, "reveal_records": _reveal_records, "claim_records": _claim_records,
     "calibration_sets": _calibration_sets, "validator_affiliations": _affiliations, "operator_presence": _presence,
-    "ancestor_validator_keys": _validator_keys, "treasury": _treasury,
+    "ancestor_validator_keys": _validator_keys, "treasury": _treasury, "accounts": _accounts,
     **{name: ENDS for name in (
         # Work, and what was to happen to it.
         "workflows", "checkpoints", "checkpoints_by_workflow", "workflows_by_task", "open_grants", "unclosed", "answer_pending",
@@ -180,7 +188,8 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         "governance_members", "member_applications", "member_supported", "member_applicants", "member_removals",
         "rules_in_force", "rule_changes", "rule_proposers", "rule_changes_objected",
         "offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw", "office_statements",
-        "office_period", "treasury_grants", "treasury_proposers", "treasury_grants_objected",
+        "office_period", "treasury_grants", "treasury_proposers", "treasury_grants_objected", "coins_locked", "work_undrawn",
+        "blocks_signed",
         "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants")}}
 
 

@@ -480,7 +480,7 @@ def _cmd_presidium(args: argparse.Namespace) -> int:
 
 
 def _cmd_treasury(args: argparse.Namespace) -> int:
-    """How many coins there are and where, and what the treasury paid to whom (ADR 0019 §3.2)."""
+    """How many coins there are and where, what was paid for work, and what the treasury paid to whom (ADR 0019 §3.2 and §3.3)."""
     from .treasury_report import treasury
 
     return _report(args, lambda genesis, blocks, policy, logs: treasury(genesis, blocks))
@@ -1030,7 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
                            "nothing came of a call (ADR 0018)"), _cmd_presidium),
             ("work", ("every workflow and what came of it, from the blocks; exits with 1 if a result is disputed (ADR 0018)"),
              _cmd_work),
-            ("treasury", ("how many coins there are and where, every account, and every grant of the treasury with its votes, from "
+            ("treasury", ("how many coins there are and where, every account, what was paid for work, and every grant of the treasury with its votes, from "
                           "the blocks; exits with 1 if a grant waits to be paid (ADR 0019)"), _cmd_treasury),
             ("contributions", ("what each owner did in each period: work, requests, storage, votes on blocks and in governance, "
                                "from the blocks (ADR 0019)"), _cmd_contributions)):

@@ -45,7 +45,7 @@ from dgi.consensus import (
 from dgi.membership import APPLY
 from dgi.membership import VOTE as MEMBER_VOTE
 from dgi.orderer import encode_operation
-from dgi.registry import StateMachine
+from dgi.registry import RegistryError, StateMachine
 from dgi.rule_changes import PROPOSE as PROPOSE_CHANGE
 from dgi.simnet import SimulatedNetwork
 from dgi.treasury import (
@@ -72,7 +72,9 @@ from dgi.validators import (
 
 SUPPLY, PERIOD = 1_000_000, 60
 N, V, W = (TIMES[f"setting_{x}"] for x in ("notice", "voting", "wait"))
-COIN = {"coin": True, "coin_supply": SUPPLY, "coin_period": PERIOD}
+PRICES = {"coin_role_price": 100, "coin_fee": 60}
+COIN = {"coin": True, "coin_supply": SUPPLY, "coin_period": PERIOD, **PRICES}
+NO_COIN = dict.fromkeys(("coin_supply", "coin_role_price", "coin_fee"), 0) | {"coin": False}
 
 
 class Coins(Voting):
@@ -164,7 +166,7 @@ def c() -> Coins:
 
 def test_at_the_start_all_coins_are_in_the_treasury():
     c = Coins(declared=())
-    assert c.t == {"balance": SUPPLY, "new": 0, "period": 1, "from": 1, "ends": PERIOD, "start": SUPPLY, "granted": 0}
+    assert c.t == {"balance": SUPPLY, "new": 0, "period": 1, "from": 1, "ends": PERIOD, "start": SUPPLY, "granted": 0, "fees": 0}
     assert c.held_coins == {} and coins_of(c.m.state) == SUPPLY
     c.pass_until(PERIOD)
     assert c.t["period"] == 1
@@ -175,7 +177,10 @@ def test_at_the_start_all_coins_are_in_the_treasury():
 @pytest.mark.parametrize("wrong, match", [
     ({"coin": 1}, "coin must be true or false"), ({"coin_supply": 0}, "says how many coins"), ({"coin_supply": -1}, "whole numbers"),
     ({"coin_supply": True}, "whole numbers"), ({"coin_supply": 5.0}, "whole numbers"), ({"coin_supply": MAX_COINS + 1}, "says how many coins"),
-    ({"coin": False}, "are 0 where there is no coin"), ({"coin": False, "coin_supply": 0, "coin_new": 1}, "are 0 where"),
+    ({"coin": False}, "are 0 where there is no coin"), ({**NO_COIN, "coin_new": 1}, "are 0 where"),
+    ({**NO_COIN, "coin_fee": 1}, "are 0 where"), ({**NO_COIN, "coin_role_price": 1}, "are 0 where"),
+    ({"coin_role_price": 0}, "what a role and a workflow cost"), ({"coin_fee": 0}, "what a role and a workflow cost"),
+    ({"coin_fee": True}, "whole numbers"), ({"coin_role_price": SUPPLY + 1}, "what a role and a workflow cost"),
     ({"coin_new": -1}, "whole numbers"), ({"coin_new": SUPPLY // 600 + 1}, "coin_new is at most 1666"), ({"coin_period": 0}, "positive integer")])
 def test_a_genesis_names_the_amounts_or_has_no_coin(wrong, match):
     genesis = Voting(**COIN).genesis
@@ -185,7 +190,8 @@ def test_a_genesis_names_the_amounts_or_has_no_coin(wrong, match):
 
 def test_what_a_genesis_may_say():
     genesis = Voting(**COIN).genesis
-    for ok in ({"coin_supply": 1}, {"coin_supply": MAX_COINS}, {"coin_new": SUPPLY // 600}, {"coin_supply": 600, "coin_new": 1}):
+    for ok in ({"coin_supply": 1, "coin_role_price": 1, "coin_fee": 1}, {"coin_supply": MAX_COINS}, {"coin_new": SUPPLY // 600},
+               {"coin_supply": 600, "coin_new": 1}, {"coin_role_price": SUPPLY, "coin_fee": SUPPLY}):
         replace(genesis, params=replace(genesis.params, **ok))
     with pytest.raises(GenesisError, match="a genesis with a coin names members"):
         replace(genesis, governance=None)
@@ -193,7 +199,7 @@ def test_what_a_genesis_may_say():
 
 
 def test_where_there_is_no_coin_nothing_of_it_is_there():
-    c = Coins(coin=False, coin_supply=0)
+    c = Coins(**NO_COIN)
     c.refused(PROPOSE, c.grant(a=1), "this network has no coin")
     c.refused(VOTE, build_grant_vote(NET, operator_id="m-0", operator_key=c.okey("m-0"), grant_id="tg-1", number=1, vote="yes"), "has no coin")
     c.pass_until(2 * PERIOD)
@@ -463,7 +469,7 @@ def test_more_than_half_of_one_group_stops_an_accepted_grant(group):
 # -- check 4: the coin by a vote, and new coins ---------------------------------------------------------------------------------------------------------
 
 def test_a_vote_introduces_the_coin_and_none_abolishes_it():
-    c = Coins(coin=False, coin_supply=0)
+    c = Coins(**NO_COIN)
 
     def refused(match: str, **to) -> None:
         c.refused(PROPOSE_CHANGE, c.proposal("m-1", **to), match)
@@ -471,15 +477,15 @@ def test_a_vote_introduces_the_coin_and_none_abolishes_it():
     refused("says how many coins", coin=True)
     refused("are 0 where there is no coin", coin_supply=SUPPLY)
     refused("are 0 where there is no coin", coin_new=1)
-    refused("coin_new is at most", coin=True, coin_supply=SUPPLY, coin_new=SUPPLY // 600 + 1)
-    refused("is a whole number", coin=True, coin_supply=-5)
-    refused("is a whole number", coin=True, coin_supply=True)
-    refused("true or false", coin=1, coin_supply=SUPPLY)
-    at = c.accept(c.moves(coin=True, coin_supply=SUPPLY))
+    refused("coin_new is at most", coin=True, coin_supply=SUPPLY, **PRICES, coin_new=SUPPLY // 600 + 1)
+    refused("is a whole number", coin=True, coin_supply=-5, **PRICES)
+    refused("is a whole number", coin=True, coin_supply=True, **PRICES)
+    refused("true or false", coin=1, coin_supply=SUPPLY, **PRICES)
+    at = c.accept(c.moves(coin=True, coin_supply=SUPPLY, **PRICES))
     c.pass_until(at - 1)
     assert not c.m.state.treasury
     c.ok()
-    assert c.t == {"balance": SUPPLY, "new": 0, "period": 1, "from": at, "ends": at + PERIOD - 1, "start": SUPPLY, "granted": 0}
+    assert c.t == {"balance": SUPPLY, "new": 0, "period": 1, "from": at, "ends": at + PERIOD - 1, "start": SUPPLY, "granted": 0, "fees": 0}
     for to in ({"coin": False, "coin_supply": 0}, {"coin": False}, {"coin_supply": SUPPLY + 1}, {"coin_supply": 1}, {"coin_supply": 0}):
         refused("a coin can't be abolished", **to)
     c.pays(a=5)
@@ -487,8 +493,8 @@ def test_a_vote_introduces_the_coin_and_none_abolishes_it():
 
 
 def test_two_votes_cannot_both_introduce_it():
-    c = Coins(coin=False, coin_supply=0)
-    first, second = c.moves("m-0", coin=True, coin_supply=SUPPLY), c.moves("m-1", coin=True, coin_supply=5)
+    c = Coins(**NO_COIN)
+    first, second = c.moves("m-0", coin=True, coin_supply=SUPPLY, **PRICES), c.moves("m-1", coin=True, coin_supply=5, coin_role_price=1, coin_fee=1)
     c.accept(first)
     c.pass_until(c.height + 2)
     assert c.open[first]["accepted"] and second not in c.open
@@ -502,11 +508,13 @@ def test_the_coin_begins_while_work_is_under_way(mock_config, tasks):
     govern(machine, coin_period=20)
     fed.workflow.run(tasks[0])
     at = reg.height + 5
-    force(machine, at, coin=True, coin_supply=SUPPLY)
+    force(machine, at, coin=True, coin_supply=SUPPLY, **PRICES)
     wf = reg.workflow(fed.workflow.run(tasks[1]).workflow_id)
     assert wf.height < at < wf.ended_at and machine.params.coin and machine.state.treasury["now"]["balance"] == SUPPLY
     assert machine.state.treasury["now"]["from"] == at
-    fed.workflow.run(tasks[2])
+    assert not machine.state.accounts and not machine.state.coins_locked  # what was registered before costs nothing, and pays nobody
+    with pytest.raises(RegistryError, match="it costs 360, and operator operator-1 has 0"):
+        fed.workflow.run(tasks[2])
     pass_to(fed, reg.height + 40)
     machine.check_indexes()
     assert coins_of(machine.state) == SUPPLY and not machine.state.accounts
@@ -607,7 +615,7 @@ def test_a_wrong_waiting_grant_is_found():
     c.m._schedule(c.grants[gid]["effective_at"], COUNT, gid)
     with pytest.raises(RuntimeError, match="not scheduled"):
         c.m.check_treasury()
-    d = Coins(coin=False, coin_supply=0)
+    d = Coins(**NO_COIN)
     d.m.state.accounts["a"] = 1
     with pytest.raises(RuntimeError, match="the network has none"):
         d.m.check_treasury()
@@ -665,12 +673,19 @@ def test_all_coins_at_one_owner_change_no_draw(mock_config, tasks):
         fed = build_federation(mock_config, tasks[:6])
         govern(fed.registry.machine, **COIN)
         fed.registry.machine._init_treasury()
+        s = fed.registry.state
         if owner is not None:
-            rich(fed.registry.machine, min(fed.registry.state.operators))
+            rich(fed.registry.machine, max(s.operators))
+        else:
+            s.treasury["now"]["balance"] -= 10_000
+        payer = s.requester_operators[fed.requester.requester_id]  # both can pay for their work
+        assert payer != max(s.operators)
+        s.accounts[max(s.operators)] = s.accounts.get(max(s.operators), 10_000) - 10_000
+        s.accounts = {op: n for op, n in {**s.accounts, payer: 10_000}.items() if n}
         return [fed.workflow.run(t).status for t in tasks[:6]], fed.registry
     (one, a), (other, b) = run(None), run("rich")
     assert one == other and a.state.head_hash == b.state.head_hash and but_coins(a.state) == but_coins(b.state)
-    assert b.state.accounts and not a.state.accounts
+    assert max(b.state.accounts.values()) > SUPPLY * 9 // 10 and a.state.treasury["now"]["balance"] >= SUPPLY - 10_000
 
 
 def test_the_guard_of_the_suite_sees_a_rule_that_reads_a_balance(c, monkeypatch):
@@ -754,7 +769,7 @@ def test_a_branch_takes_every_coin_as_it_is(ancestor):
     s = net.validators[0].app.machine.state
     assert dict(s.accounts.items()) == {"anc-0": 300, "anc-8": 700} and coins_of(s) == before
     first = genesis.start + 1
-    assert s.treasury["now"] == {"balance": before - 1000, "new": 0, "period": 1, "from": first, "ends": first + 8, "start": before - 1000, "granted": 0}
+    assert s.treasury["now"] == {"balance": before - 1000, "new": 0, "period": 1, "from": first, "ends": first + 8, "start": before - 1000, "granted": 0, "fees": 0}
     assert not s.treasury_grants and not s.treasury_proposers and not any(k in (COUNT, EFFECT) for e in s.schedule.values() for k, *_ in e)
     told = branching.goes_along(genesis, copy_)
     assert told["goes_along"]["coins"] == before and told["goes_along"]["accounts"] == 2 and told["ends"]["treasury_grants"] == 1
@@ -791,19 +806,19 @@ def test_a_branch_without_a_coin_has_it_for_nobody(ancestor):
     state = copy_.state
     state.accounts["b-4"] = 5
     with pytest.raises(GenesisError, match="a branch takes all coins"):
-        coins_go_along(replace(genesis.params, coin=True, coin_supply=coins_of(copy_.state)), state)
+        coins_go_along(replace(genesis.params, coin=True, coin_supply=coins_of(copy_.state), **PRICES), state)
 
 
 def test_a_branch_of_a_network_without_a_coin_can_have_one():
-    a = Ancestor(coin=False, coin_supply=0, coin_new=0)
+    a = Ancestor(**NO_COIN, coin_new=0)
     a.until(3)
     copy_ = branching.read_copy(a.genesis, a.net.validators[1].store, 2)
     group = Group("d")
-    genesis = group.genesis(copy_, params={**copy_params(), "coin": True, "coin_supply": 77})
+    genesis = group.genesis(copy_, params={**copy_params(), "coin": True, "coin_supply": 77, "coin_role_price": 1, "coin_fee": 1})
     s = group.network(genesis).validators[0].app.machine.state
     assert s.treasury["now"]["balance"] == 77 and not s.accounts
     with pytest.raises(GenesisError, match="says how many coins"):
-        branching.plan(copy_, group.choices(params={**copy_params(), "coin": True}))
+        branching.plan(copy_, group.choices(params={**copy_params(), "coin": True, **PRICES}))
 
 
 # -- replay, snapshots and long runs ----------------------------------------------------------------------------------------------------------------------------------------
@@ -854,7 +869,8 @@ def test_the_report_shows_every_coin_and_every_grant(c):
     c.ok(c.says("a", "of-a"))
     first = c.asks_for(a=700, b=300)
     r = c.shows(treasury)
-    assert r["network_id"] == NET and r["coins"] == {"all": SUPPLY, "at_the_start": SUPPLY, "new": 0, "treasury": SUPPLY, "accounts": 0}
+    assert r["network_id"] == NET and r["coins"] == {"all": SUPPLY, "at_the_start": SUPPLY, "new": 0, "treasury": SUPPLY, "accounts": 0,
+                                                 "locked_for_work": 0, "fees_to_share": 0}
     [row] = r["grants"]
     assert (row["status"], row["count"], row["amount"], row["purpose"], row["proposer"]) == ("notice", None, 1000, "software", "m-0")
     c.grant_votes(first, *ALL_V[:4], *ALL_M[:3])
@@ -882,9 +898,9 @@ def test_the_report_shows_every_coin_and_every_grant(c):
     assert r["grants"][2]["stop_count"]["members"]["stop"] == 4 and "left the network" in r["grants"][3]["why"] and r["grants"][0]["ended_at"] == at
     assert r["grants"][1]["count"]["members"]["yes"] == 0
     assert r["accounts"] == [
-        {"operator_id": "a", "owner": "group/of-a", "balance": 700, "left_the_network": False, "received": [{"height": at, "grant_id": first, "amount": 700}]},
-        {"operator_id": "b", "owner": "b", "balance": 300, "left_the_network": True, "received": [{"height": at, "grant_id": first, "amount": 300}]}]
-    assert r["this_period"] == {"from": 1, "ends": PERIOD, "granted": 1000, "grants_at_most": SUPPLY // 10} and r["periods"][0]["granted"] == 1000
+        {"operator_id": "a", "owner": "group/of-a", "balance": 700, "left_the_network": False, "received": [{"height": at, "grant_id": first, "amount": 700}], "moved": None},
+        {"operator_id": "b", "owner": "b", "balance": 300, "left_the_network": True, "received": [{"height": at, "grant_id": first, "amount": 300}], "moved": None}]
+    assert r["this_period"] == {"from": 1, "ends": PERIOD, "granted": 1000, "grants_at_most": SUPPLY // 10, "blocks_signed": {}} and r["periods"][0]["granted"] == 1000
     assert r["report_hash"] == hash_value({k: v for k, v in r.items() if k != "report_hash"})
 
 
