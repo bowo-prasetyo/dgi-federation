@@ -64,14 +64,15 @@ class OperatorKeyRules:
     def _with_one_key(self) -> list[set[str]]:
         """The operators that have or had a key in common, for each such key. Kept until an operator or a former key changes."""
         operators, former = self.state.operators, self.state.former_operator_keys
+        # A deep copy of a state has plain dicts, which don't say when they change: nothing is kept for one.
+        now = (getattr(operators, "noted", None), getattr(former, "noted", None))
         kept = self._shared_keys
         # The dicts themselves are kept too: those of another state are never taken for these.
-        if kept is None or kept[0] is not operators or kept[1] is not former or kept[2] != (operators.noted, former.noted):  # type: ignore[attr-defined]
+        if kept is None or None in now or kept[0] is not operators or kept[1] is not former or kept[2] != now:
             holders: dict[str, set[str]] = {key: set(held) for key, held in former.items()}
             for op, key in operators.items():
                 holders.setdefault(key, set()).add(op)
-            kept = self._shared_keys = (operators, former, (operators.noted, former.noted),  # type: ignore[attr-defined]
-                                        [held for held in holders.values() if len(held) > 1])
+            kept = self._shared_keys = (operators, former, now, [held for held in holders.values() if len(held) > 1])
         return kept[3]
 
     def _declared_owner(self, op: str) -> str:

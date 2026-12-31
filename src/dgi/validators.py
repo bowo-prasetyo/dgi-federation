@@ -356,12 +356,13 @@ class ValidatorRules:
                    for r in self.state.validators.values())
 
     def _one_open(self, operator_id: str) -> None:
-        """One open proposal for each proposer, and any number for a subject: a single one would let a hostile
+        """One open proposal for each owner (ADR 0019 §18), and any number for a subject: a single one would let a hostile
         validator hold the place and keep the others from theirs. What a proposal is based on is checked again
         when it passes, so the first to pass takes effect and the rest are dropped (ADR 0012 §3.1 item 1)."""
+        own = self.group_of(operator_id)  # type: ignore[attr-defined]
         for pid, p in self.state.validator_proposals.items():
-            if p["proposer"] == operator_id:
-                raise _error(f"operator {operator_id} has proposal {pid} open: one at a time")
+            if self.group_of(p["proposer"]) == own:  # type: ignore[attr-defined]
+                raise _error(f"operator {p['proposer']} has proposal {pid} open: an owner has one at a time")
 
     def _open_proposal(self, operation: str, body: dict[str, Any], record: dict[str, Any]) -> Any:
         pid = proposal_id(operation, body)
