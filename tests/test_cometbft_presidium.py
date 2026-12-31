@@ -107,6 +107,22 @@ def test_an_office_is_drawn_reports_calls_and_is_answered(cfg, tasks, tmp_path, 
     assert first["basis_is"] == "same" and first["published_at"] == reported and second["agrees"] == ["m-1"] and second["disagrees"] == [op]
     assert second["status"] == "time_up" and second["followed_by"] == [] and len(shown["flags"]) == 3
     assert _dgi(capsys, "presidium", net, 0)[1]["statements"] == shown["statements"]
+    # Who contributed what (ADR 0019 §3.1): from two nodes' blocks, over all periods. The votes are those of a real engine.
+    code, one = _dgi(capsys, "contributions", net, 0)
+    total: dict = {}
+    for p in one["periods"]:
+        assert p["to"] - p["from"] < PERIOD and p["unknown_validators"] == {}
+        for owner, row in p["owners"].items():
+            for part in ("validator", "governance"):
+                for what, n in row.get(part, {}).items():
+                    total[owner, what] = total.get((owner, what), 0) + n
+    # The first block has no reports, and the last one's votes would be in the next.
+    assert code == 0 and all(total[net.validator_operator(i), "blocks"] == one["height"] - 1 for i in range(4))
+    assert all(total[net.validator_operator(i), "voted"] > one["height"] / 2 for i in range(4))
+    assert total["m-0", "publishStatement"] == 2 and total["m-1", "answerStatement"] == total[op, "answerStatement"] == 1
+    other = _dgi(capsys, "contributions", net, 3)[1]
+    n = min(sum(p["over"] for p in r["periods"]) for r in (one, other))
+    assert n > 2 and [p for p in one["periods"] if p["over"]][:n] == [p for p in other["periods"] if p["over"]][:n]
 
 
 def _since(chain: Chain) -> int | None:

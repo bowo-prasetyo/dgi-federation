@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Nothing is built yet.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Steps 2 to 4 aren't built, so there is no coin.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -203,3 +203,59 @@ All seven were decided as recommended (2026-12-30).
 - **A limit on open work for each requester instead of a price.** New requesters cost nothing to make, so it stops nobody.
 - **Another chain's coin or a stablecoin.** The network would depend on it, which the spec rules out (§2.3).
 - **A fee on every operation.** Then votes, answers, reports of incidents and leaving would cost money. Only asking for work does.
+
+## 10. Build record: step 1, who contributed what
+
+**Status: accepted (2026-12-31), by the owner.** Proposed on 2026-12-30.
+
+### 10.1 What was built
+
+`dgi contributions` (`src/dgi/contributions_report.py`) replays the blocks and counts, for each owner and period:
+
+| Part | What is counted |
+|---|---|
+| Work, for each role | given, done, given up or taken away, by reason; then what came of what was done |
+| Requests | workflows with and without a check, what their checks gave, missed reveals and syntheses, claims of agreement that were false or never proved |
+| Storage | artifacts and bytes that its gateways signed for |
+| Validator | blocks whose reports could have had its vote, and those that had it |
+| Checkers | attestations |
+| Governance | votes, approvals, reviews, challenges, statements and answers |
+
+- **Work and storage are split** into for others, for oneself, and for requesters that no operator has registered.
+- **What came of an answer** is one of: passed, passed in part, failed, withheld, no check, no result. A review is right, wrong or unclear if the check of the hypothesis settled it. A sealed answer that is revealed later is counted on top of "no check".
+- **It names four things that it can't show,** in the report itself (`not_shown`). There is no total score.
+- The length of a period is `--period`, in blocks. By default it is how often an office reports, by the genesis.
+- No operation, rule or state was added. The command always exits with 0 if the blocks replay, since a count is no alarm.
+
+### 10.2 What had to be decided on the way
+
+1. **Everything counts when it happened.** An answer given in one period and judged in the next shows in both. So a period that is over doesn't change, and payments can be based on it.
+2. **Who has one owner is the exception: it is as known at the last block.** If two operators turn out to be one, their work for each other becomes work for oneself, in the past too. Otherwise hiding an owner until the end of a period would pay. **Steps 2 and 3 can't work like that:** what was paid stays paid.
+3. **An owner with several validators counts once in a block.** It is expected if any of them has power, and has voted if any of their votes is there.
+4. **A vote that is changed later is still one.** Otherwise changing one's mind often would look like work.
+5. **An answer that nobody published isn't held back if gateways had signed for it.** This is the rule of ADR 0013. It counts as no result.
+
+### 10.3 The check of §6
+
+| Check | Result |
+|---|---|
+| 1. The report equals a count by hand | one workflow in full, and each kind of contribution on its own, in `tests/test_contributions.py` |
+| 1. Owners with several operators, and work for oneself apart | operators that declare one owner after the work was done, and an owner with two validators |
+
+Beyond that check:
+
+- **Against counts by other code.** The ledger keeps performance records for its draws. Over 12 workflows, roles given and done, answers passed and failed, and reviews right and wrong are the same in both.
+- **Nothing is lost or counted twice.** Every role given is done, given up, closed or open. Every role done has one outcome or waits for it. This is checked in most tests, and the periods add up to the whole.
+- **A branch** counts from its own first block.
+- **On CometBFT,** with four real validators: the votes come from the engine, and two nodes' blocks give the same periods.
+- **Faults:** 35, each made alone in the report. The first run missed 12, and each got a test. 34 are caught now. The last one changes nothing that can happen today: it drops a guard against scoring an answer twice, and an empty answer is never scored.
+
+**The suite:** 2,589 passed and 1 skipped without a CometBFT binary. Of the files that need one, only `tests/test_cometbft_presidium.py` was run here, since only it uses the report. It passes, and CI runs the rest.
+
+### 10.4 What to know before using it
+
+- **Votes on blocks are only known where the genesis turns on vote extensions.** Without them, no block has reports, and the validators have no row.
+- **The next block carries a block's votes,** so they count in the period of that next block. The last block's votes aren't there yet.
+- **A proposer can leave out votes** as long as more than two thirds of the power is there. So a few missing votes say little about a validator (item 13).
+- **It reads the whole chain each time,** as the other reports do. A node that started from a snapshot doesn't have the first blocks, and can't make it.
+- **In a branch, what happened in the ancestor isn't in the report.** Run it on the ancestor's blocks for that.
