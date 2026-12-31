@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/voteOnTreasuryGrant.schema.json",
+  "title": "voteOnTreasuryGrant",
+  "description": "A vote on a proposed grant of the treasury, or on stopping one that waits; the last one counts (ADR 0019 \u00a73.2 item 8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidence_hash",
+        "grant_id",
+        "network_id",
+        "number",
+        "operator_id",
+        "reason_code",
+        "vote"
+      ],
+      "properties": {
+        "evidence_hash": {
+          "anyOf": [
+            {
+              "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grant_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "reason_code": {
+          "enum": [
+            "conflict_of_interest",
+            "harmful",
+            "mistake",
+            "other",
+            "premature",
+            "unclear",
+            "unconstitutional",
+            null
+          ]
+        },
+        "vote": {
+          "enum": [
+            "yes",
+            "no",
+            "abstain",
+            "stop",
+            "keep"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

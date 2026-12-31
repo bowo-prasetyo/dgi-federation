@@ -142,7 +142,7 @@ A change that they can't accept passes. It waits 30 days (ADR 0016 §3.2 item 7)
 ## 7. What it does not settle
 
 1. **The Presidium** (the rest of Phase 5). ([ADR 0018](0018-the-presidium.md), accepted as a design.)
-2. **What a coin does in a branch.** Phase 6.
+2. **What a coin does in a branch.** Phase 6. (Since decided: [ADR 0019 §3.5](0019-the-economic-layer.md).)
 3. **Merging two branches again.** Operators can join the other one. Records made on both sides aren't brought together.
 4. **Recognising each other's results.** A branch can cite an artifact of another by its hash. No rule here gives it any weight.
 5. **A new key for an operator.** There is none today, and a branch doesn't change that.
@@ -290,4 +290,4 @@ Beyond §6: terms, seats and rule changes run in a branch exactly as in a new ne
 - **Keep `ancestor.snapshot`.** Without it, a node can join only by state sync, as long as somebody offers a snapshot of the branch.
 - **`genesis_time` isn't part of the record**, since it changes nothing in the state. With different ones, nodes can't agree on the first block, so the group uses one file.
 - **A branch keeps the ancestor's drand beacon** unless the choices name another.
-- **There is no coin yet, so nothing refuses an ancestor that has one** (§5). That comes with Phase 6.
+- **There is no coin yet, so nothing refuses an ancestor that has one** (§5). That comes with Phase 6. (Since built: all coins go along, or none, [ADR 0019 §11](0019-the-economic-layer.md).)

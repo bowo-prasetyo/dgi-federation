@@ -31,7 +31,7 @@ GOVERNANCE: dict[str, tuple[str, ...]] = {
     "answerStatement": ("statement_id",), "approveValidatorChange": ("proposal_id",), "challengeApplication": ("application_id",),
     "publishStatement": ("office", "since", "number"), "reviewRuleChange": ("change_id",), "voteAsMember": ("ballot_id",),
     "voteOnApplication": ("application_id",), "voteOnCandidate": ("candidacy_id",), "voteOnHolder": ("office", "since"),
-    "voteOnRuleChange": ("change_id",)}
+    "voteOnRuleChange": ("change_id",), "voteOnTreasuryGrant": ("grant_id",)}
 NOT_SHOWN = ("whether work on a task without a check was any good (no_check)",
              "whether a check's answer key was right: its requester chose it",
              "whether operators have one owner, where nobody declared or found it",

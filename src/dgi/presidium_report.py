@@ -42,12 +42,14 @@ FOLLOWS: dict[str, tuple[str, ...] | None] = {
     "variety": ("applyValidator", "declareAffiliation", "exitGateway", "proposeGatewayPolicy", "registerNode", "updateProvenance"),
     "candidates": ("applyMember", "applyValidator", "standForOffice"),
     "reviewers": ("challengeApplication", "reviewRuleChange"),
-    "votes": ("approveValidatorChange", "voteAsMember", "voteOnApplication", "voteOnCandidate", "voteOnHolder", "voteOnRuleChange"),
+    "votes": ("approveValidatorChange", "voteAsMember", "voteOnApplication", "voteOnCandidate", "voteOnHolder", "voteOnRuleChange",
+              "voteOnTreasuryGrant"),
     "containment": ("approveValidatorChange", "containNodes", "revokeCapability", "stopWorkflow", "suspendNode"),
     "end_of_containment": ("approveValidatorChange", "reinstateNode", "releaseNodes"),
     "renewal": ("approveValidatorChange", "containNodes", "suspendNode"), "review": None, "copies": None,
     "changes": ("proposeRuleChange",), "reasons": None,
-    "second_thoughts": ("voteAsMember", "voteOnApplication", "voteOnCandidate", "voteOnHolder", "voteOnRuleChange")}
+    "second_thoughts": ("voteAsMember", "voteOnApplication", "voteOnCandidate", "voteOnHolder", "voteOnRuleChange",
+                        "voteOnTreasuryGrant")}
 
 
 def _names(value: Any, wanted: str) -> bool:

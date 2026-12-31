@@ -45,10 +45,12 @@ SETTINGS = ("max_comparisons_per_block", "max_retirements_per_block", "max_beaco
 PERIODS = ("setting_notice", "setting_voting", "setting_wait", "rule_notice", "rule_voting", "rule_wait")
 RULES = ("max_operator_power_permille", "min_validator_operators", "application_notice", "application_life",
          "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "min_members",
-         "member_term", "presidium", "office_term", "office_terms_in_a_row", "office_report_period", *PERIODS)
+         "member_term", "presidium", "office_term", "office_terms_in_a_row", "office_report_period",
+         "coin", "coin_supply", "coin_new", *PERIODS)
 FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "vote_extensions", "block_interval_ms",
          "beacon_margin_ms", "beacon_skew_ms", "validator_seats", "validator_term", "checkpoints_without_grant",
-         "local_mock_finality")
+         "local_mock_finality", "coin_period")  # the last: a shorter one would loosen both limits that it measures
+FROM_ZERO = ("coin_supply", "coin_new")  # these begin at 0, and have limits of their own (ADR 0019 §3.2)
 CHECKERS, VALIDATOR_CRITERIA, MEMBER_CRITERIA, CONSTITUTION = OTHERS = (
     "checker_operators", "validator_criteria", "member_criteria", "constitution")  # rules that are no parameters
 VERSION = "version"  # of the software (§3.3): a rule, alone in its proposal
@@ -302,13 +304,13 @@ class ChangeRules:
         elif isinstance(self.rule(name), bool):
             if not isinstance(to, bool):
                 raise _error(f"{name} is true or false")
-        elif not _int(to) or to < 1:
-            raise _error(f"{name} is a positive integer")
+        elif not _int(to) or to < (0 if name in FROM_ZERO else 1):
+            raise _error(f"{name} is a {'whole number' if name in FROM_ZERO else 'positive integer'}")
         if not _same(now, self.rule(name)):
             raise _error(f"{name} isn't {now} now, but {self.rule(name)}")
         if _same(now, to):
             raise _error(f"{name} is {to} already")
-        if _int(to) and not now <= 2 * to <= 4 * now:
+        if _int(to) and name not in FROM_ZERO and not now <= 2 * to <= 4 * now:
             raise _error(f"one change at most doubles or halves {name}, which is {now} (ADR 0016 §3.2 item 14)")
 
     def _rules_broken(self, changes: list[dict[str, Any]], height: int, params: ConsensusParams | None = None) -> str | None:
@@ -318,6 +320,8 @@ class ChangeRules:
         for c in changes:
             if not _same(self.rule(c["name"]), c["from"]):
                 return f"{c['name']} has been changed since"
+        if self.params.coin and {"coin", "coin_supply"} & set(new):
+            return "a coin can't be abolished, nor begun again: that would take everybody's (ADR 0019 §3.2 item 10)"
         try:
             p = _with(params or self.params, changes)
             check_params(p, sum(power_at(r, height) > 0 for r in state.validators.values()))

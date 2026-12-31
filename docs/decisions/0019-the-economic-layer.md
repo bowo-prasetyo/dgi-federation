@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Steps 2 to 4 aren't built, so there is no coin.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Steps 3 and 4 aren't built: the coin pays for nothing yet, and can't be passed on.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -78,7 +78,7 @@ A network has a coin only if its genesis says so (`coin`, off by default), or if
 5. **At the start all coins are in the treasury** (`coin_supply`, in the genesis or in the vote that introduces it). Nobody is appointed rich, the founders included.
 6. **No new coins,** except by a change of a rule: `coin_new`, per period, 0 by default. The code allows at most 2% of all coins in twelve periods. New ones go to the treasury.
 7. **The treasury has no key.** Coins leave it only by a vote or by item 13. A proposal names up to 16 operators and an amount for each, one purpose out of a fixed list (work requests, validators, gateways and storage, software, security, research), and the hash of a document with the reasons and interests.
-8. **More than half of each group has to agree,** validators by power and members by number, with the times of a setting (ADR 0016 §3.2): one day to look, seven to vote, three to wait, and either group can stop it with more than half in that time. **Owners that would be paid don't vote,** and aren't counted.
+8. **More than half of each group has to agree,** validators by power and members by number, with the times of a setting (ADR 0016 §3.2): one day to look, seven to vote, three to wait, and either group can stop it with more than half in that time. **Owners that would be paid don't vote,** and aren't counted. (Changed by §11.2: they can't say yes, but are counted.)
 9. **At most a tenth of the treasury in one period.** So nobody can empty it in one go, also with both groups captured.
 10. **Nobody can take coins from an account.** There is no operation for it, no fine and no stake. A vote can introduce the coin, but not abolish it, since that would take everybody's.
 
@@ -259,3 +259,66 @@ Beyond that check:
 - **A proposer can leave out votes** as long as more than two thirds of the power is there. So a few missing votes say little about a validator (item 13).
 - **It reads the whole chain each time,** as the other reports do. A node that started from a snapshot doesn't have the first blocks, and can't make it.
 - **In a branch, what happened in the ancestor isn't in the report.** Run it on the ancestor's blocks for that.
+
+## 11. Build record: step 2, the coin and the treasury
+
+**Status: accepted (2026-12-31), by the owner,** with the change of one rule of the design in §11.2. Proposed on 2026-12-31.
+
+### 11.1 What was built
+
+| Part | What it does |
+|---|---|
+| `coin` | whether there is a coin. Off by default |
+| `coin_supply` | how many there are at the start, in millionths. The genesis, or the vote that introduces the coin, has to name it. At most 9·10¹⁵ |
+| `coin_new` | new ones for the treasury with each period, 0 by default |
+| `coin_period` | the length of a period, 2,600,000 blocks by default, about 30 days. It is fixed by the genesis |
+| `proposeTreasuryGrant` | names 1 to 16 operators, an amount for each, one of six purposes, and the hash of a document |
+| `voteOnTreasuryGrant` | yes, no or abstain, then stop or keep during the wait |
+| `dgi treasury` | shows all coins and where they are, each account with what was paid into it, and each grant with its votes. It exits with 1 while a grant waits, so that people look at it in time |
+
+The rules are in `src/dgi/treasury.py`. There are now 64 operations.
+
+- **A coin needs members,** since they vote on every grant. A genesis without them can't have one.
+- **The coin, once there, can't be voted away.** Nor can `coin_supply` be changed again.
+- **A branch says how many coins go along,** in its own `coin_supply`. Every node counts them again, and refuses the genesis if the number differs. `dgi branch` fills it in. With `coin` off, nobody's coins go along. Open grants end, and periods begin anew.
+
+### 11.2 A change of the accepted design
+
+Item 8 says that owners that would be paid don't vote, and aren't counted. **That could be abused.** A proposal could name its opponents and give each a millionth of a coin. They would lose their vote, and their right to stop it. With six members, two could then win the members' vote against four, by naming three of them. The same works among the validators.
+
+The build does this instead: **such an owner can't say yes. It is counted, and can say no, abstain or stop.** So naming somebody never makes a grant easier to pass.
+
+**What it costs:** a grant can't pay half of a group or more, since too few would be left to agree. Paying all validators for their work isn't meant to be done by a grant anyway, but by item 13.
+
+### 11.3 What had to be decided on the way
+
+1. **Whoever is paid has said who owns it.** Otherwise nobody could tell that a voter pays itself. One operation, `declareAffiliation`, is enough. If the validators find out during the vote that a payee and a voter have one owner, that voter's yes no longer counts.
+2. **The tenth is that of what the treasury held when the period began.** It is checked when a grant is proposed, counted and paid. If two accepted grants together exceed it, the later one ends unpaid, and can be proposed again.
+3. **The 2% is measured by `coin_supply`,** so by the coins at the start. This is a little stricter than item 6, needs no balance, and makes the growth even instead of compound.
+4. **`coin_period` can't be changed by a vote.** Halving it would double both limits of items 6 and 9.
+5. **`coin_new` may go from 0 to any allowed value, and back to 0.** The rule that one change at most doubles or halves a value can't work from 0, and the 2% limits it.
+6. **A payee that leaves the network during the vote is still paid.** Otherwise one of them could end a grant for all.
+7. **If the proposer leaves before the count, the grant ends.** Once accepted, it goes on, as with a change of the rules.
+
+### 11.4 The checks of §6
+
+| Check | Result |
+|---|---|
+| 2. All coins add up, none is negative | checked after every block of every test of the suite (`tests/conftest.py`) |
+| 3. A grant with every refusal | exactly half in each group, an owner that would be paid, more than a tenth, 17 operators, a stop by each group, grants that together exceed the tenth, the attack of §11.2 |
+| 4. Introduced by a vote while work is under way | yes; it can't be abolished; new coins over twelve periods are 1.9992% |
+| 11. Balances give no power | in every test, all other operations and rules run with the coin's part of the state out of reach. Three random runs of applications, votes, renewals and rule changes, and a run with draws, give the same results when all coins belong to one member or operator |
+| 12. A branch | adds up before and after; also without a coin, and with one that the ancestor didn't have. No work locks coins yet, so that part comes with step 3 |
+| 13. On CometBFT | a grant is voted on while a workflow runs, a node joins by state sync during the wait, and two nodes' blocks replay to the same report |
+| 14. Schemas, malformed and repeated copies, each rule taken out alone | both operations, as for all others. 71 faults, each made alone: the first run of the new tests missed five. Four got a test, and an older test catches the fifth |
+| 15. A network without a coin is as before | the mock experiments give the same results as `main` |
+
+**The suite:** 2,659 passed and 1 skipped without a CometBFT binary. The 130 tests that use one pass too, but for `tests/test_round_attack.py`, which needs a special binary and runs in CI.
+
+### 11.5 What to know before using it
+
+- **The coin does nothing yet.** Nobody can spend it until step 3, or pass it on until step 4.
+- **Every network's state changes,** since the new rules are in it. So all nodes of a network have to run the same release, as with each step before.
+- **A lost key means lost coins,** since keys of operators can't be replaced before step 4.
+- **A hidden owner can still vote for its own grant.** The declarations can be false. The three days of waiting are there so that others can look.
+- **Both groups together can pay themselves** a tenth of the treasury in each period. That is the limit of item 9, not a fault.
