@@ -55,6 +55,7 @@ class Book(_Treasury):
             left = row["roles"] - len(row["paid"])
             assert len({p["role"] for p in row["paid"]}) == len(row["paid"]) and row["returned"] in (0, left * row["price"])
             assert row["ended_at"] is None or row["returned"] == left * row["price"]
+            assert (row["ended_at"] is None) == (row["workflow_id"] in s.coins_locked), row
 
 
 def with_a_coin(mp: Any) -> Setup:

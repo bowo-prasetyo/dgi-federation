@@ -42,6 +42,7 @@ class _Treasury:
         if how == LOCKED:
             self.work[wid] = {"workflow_id": wid, "operator_id": found["operator_id"], "registered_at": height, "price": found["price"],
                               "roles": found["roles"], "fee": found["fee"], "extra": found["extra"], "paid": [], "returned": 0, "ended_at": None}
+            self.under_way.add(wid)  # it can end in this very block (§14)
             self._moves(found["operator_id"], "for_requests", -found["price"] * found["roles"])
             self._moves(found["operator_id"], "fees", -found["fee"] - found["extra"])
         elif how == ROLE:
