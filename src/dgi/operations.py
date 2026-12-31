@@ -116,13 +116,15 @@ def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_t
                                 requester_id: str, requester_key: KeyPair,
                                 comparison: dict[str, Any] | None = None,
                                 checks_commitment: str | None = None,
-                                register_by: int | None = None) -> dict[str, Any]:
+                                register_by: int | None = None, pay_at_most: int | None = None) -> dict[str, Any]:
     """``comparison``: how two answers to the task are compared (``verification.comparison_spec``),
     fixed before any answer exists, so the registry can recompute agreement (ADR 0006).
     ``checks_commitment``: for a task with a real check, the salted hash of its checks (ADR 0007
     §7.1 item 1, :func:`checks_commitment`); required for such a task, and only for one.
     ``register_by``: the last height at which the registration is valid (Amendment 14); by default,
-    the one ``workflow_id`` carries (:func:`expiring_workflow_id`)."""
+    the one ``workflow_id`` carries (:func:`expiring_workflow_id`).
+    ``pay_at_most``: where there is a coin, what the requester pays at most for the workflow, in millionths of one
+    (ADR 0019 §3.3; ``StateMachine.work_cost`` says what it costs now)."""
     if register_by is None:
         register_by = register_by_of(workflow_id)
         if register_by is None:
@@ -142,6 +144,8 @@ def build_workflow_registration(network_id: str, *, workflow_id: str, workflow_t
     }
     if checks_commitment is not None:
         body["checks_commitment"] = checks_commitment
+    if pay_at_most is not None:
+        body["pay_at_most"] = pay_at_most
     return {"operation": "registerWorkflow", "body": body,
             "requester_signature": requester_key.sign(network_id, "registerWorkflow", body)}
 

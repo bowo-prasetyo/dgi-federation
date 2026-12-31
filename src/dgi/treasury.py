@@ -48,7 +48,8 @@ NOW = "now"  # the one key of ``treasury``
 PAID = "paid"  # how a grant ends, besides REFUSED, INVALID, STOPPED and WITHDRAWN
 # In the schedule.
 COUNT, EFFECT = "treasuryCount", "treasuryPays"
-FIELDS = ("accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected")
+FIELDS = ("accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected", "coins_locked", "work_undrawn",
+          "blocks_signed")
 
 
 def build_grant(network_id: str, *, operator_id: str, operator_key: KeyPair, number: int, purpose: str,
@@ -77,9 +78,23 @@ def total(payments: list[dict[str, Any]]) -> int:
     return sum(p["amount"] for p in payments)
 
 
+def locked(lock: dict[str, Any]) -> int:
+    """What is still locked for a workflow (§3.3 item 11)."""
+    return lock["price"] * (lock["roles"] - len(lock["settled"]))
+
+
+def add_to(accounts: dict[str, int], op: str, amount: int) -> None:
+    """An account that is empty isn't there."""
+    if balance := accounts.get(op, 0) + amount:
+        accounts[op] = balance
+    else:
+        accounts.pop(op, None)
+
+
 def coins_of(state: RegistryState) -> int:
     """All coins there are, wherever they are."""
-    return sum(state.accounts.values()) + (state.treasury[NOW]["balance"] if state.treasury else 0)
+    return sum(state.accounts.values()) + sum(locked(x) for x in state.coins_locked.values()) \
+        + (state.treasury[NOW]["balance"] + state.treasury[NOW]["fees"] if state.treasury else 0)
 
 
 def coins_go_along(params: ConsensusParams, state: RegistryState) -> None:
@@ -99,7 +114,7 @@ class TreasuryRules:
     network_id: str
     start: int
     # For the report, not state: (what became of a grant, its id, the count, the reason, or when it was
-    # proposed its times), or ("period", None, its new coins).
+    # proposed its times), or ("period", None, its new coins), or what :mod:`dgi.payments` tells about work and validators.
     treasury_events: list[tuple[str, str | None, Any]]
 
     def _init_treasury(self) -> None:
@@ -229,15 +244,16 @@ class TreasuryRules:
             return
         now, new = self.state.treasury.get(NOW), 0
         if now is None:
-            now = {"balance": self.params.coin_supply, "new": 0, "period": 0, "ends": height - 1}
+            now = {"balance": self.params.coin_supply, "new": 0, "period": 0, "ends": height - 1, "fees": 0}
         if height <= now["ends"]:
             return
         if now["period"]:
             new = min(self.params.coin_new, MAX_COINS - self.params.coin_supply - now["new"])
-        balance = now["balance"] + new
+        left = self._share_fees(now) if now["period"] else now["fees"]  # type: ignore[attr-defined]
+        balance = now["balance"] + left + new
         self.state.treasury[NOW] = {
             "balance": balance, "new": now["new"] + new, "period": now["period"] + 1, "from": height,
-            "ends": height + self.params.coin_period - 1, "start": balance, "granted": 0}
+            "ends": height + self.params.coin_period - 1, "start": balance, "granted": 0, "fees": 0}
         self._checked.clear()  # type: ignore[attr-defined]  (what check() found was about the period before)
         self.treasury_events.append(("period", None, new))
 
@@ -283,7 +299,7 @@ class TreasuryRules:
             return
         now["balance"], now["granted"] = now["balance"] - total(payments), now["granted"] + total(payments)
         for p in payments:  # also one that has left the network since: it keeps what it has, and this was decided
-            self.state.accounts[p["operator_id"]] = self.state.accounts.get(p["operator_id"], 0) + p["amount"]
+            add_to(self.state.accounts, p["operator_id"], p["amount"])
         self._end_grant(gid, PAID, None)
 
     def _run_grants(self, height: int) -> None:
@@ -302,7 +318,7 @@ class TreasuryRules:
                 raise RuntimeError("there are coins, and the network has none")
             return
         now = s.treasury[NOW]
-        if any(not _int(b) or b < 1 or op not in s.operators for op, b in s.accounts.items()) or now["balance"] < 0:
+        if any(not _int(b) or b < 1 or op not in s.operators for op, b in s.accounts.items()) or now["balance"] < 0 or now["fees"] < 0:
             raise RuntimeError("an account is empty, or nobody's")
         if coins_of(s) != self.params.coin_supply + now["new"]:
             raise RuntimeError(f"there are {coins_of(s)} coins, and {self.params.coin_supply + now['new']} were made")
@@ -314,6 +330,7 @@ class TreasuryRules:
         s = self.state
         if not self.params.coin:
             return
+        self.check_payments()  # type: ignore[attr-defined]
         if not s.treasury[NOW]["from"] <= s.height + 1 <= s.treasury[NOW]["ends"] + 1:
             raise RuntimeError("the period of the treasury is over, or hasn't begun")
         due = {(int(at), kind, name) for at, entries in s.schedule.items() for kind, name, *_ in entries}

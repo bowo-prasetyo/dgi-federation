@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Steps 3 and 4 aren't built: the coin pays for nothing yet, and can't be passed on.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is proposed, with a change to item 12 that §13.2 describes. Step 4 isn't built: coins can't be passed on yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -88,7 +88,7 @@ A network has a coin only if its genesis says so (`coin`, off by default), or if
     - **No bids.** With bids, a requester could choose the price at which only its friends' nodes take part, and so steer the draw.
     - **The fee doubles with each eighth of the cap on open roles above half of it.** What it is above the usual fee goes to the treasury, so no validator gains when the network is full.
 
-12. **When the workflow ends, each role is paid or not:**
+12. **When the workflow ends, each role is paid or not:** (Proposed change in §13.2: as soon as its result is final.)
 
     | What happened | The role's price goes to |
     |---|---|
@@ -338,3 +338,72 @@ The build does this instead: **such an owner can't say yes. It is counted, and c
 **Tests** (`tests/test_reports_in_one_block.py`): 14 ways to open something, each followed by leaving in the same block, and all seven reports that need only the blocks. Such a proposal is shown as withdrawn, with the times that it has if its proposer stays. A new operation that proposes something has to be added to the list, or a test fails.
 
 With the old reports, nine of the new tests fail. With the new ones all pass, as does the suite: 2,679 tests, and one skipped, without a CometBFT binary. Of those that use one, four files that read these reports were run, and pass.
+
+## 13. Build record: step 3, paying for work and for validators
+
+**Status: proposed.** Built on 2026-12-31. It decides one thing differently from item 12, in §13.2.
+
+### 13.1 What was built
+
+| Part | What it does |
+|---|---|
+| `coin_role_price` | what one role costs, in millionths. Wherever there is a coin, it has to be named |
+| `coin_fee` | the usual fee for one workflow, the same way |
+| `pay_at_most` in `registerWorkflow` | what the requester pays at most, for all roles and the fee. Required where there is a coin, refused where there is none |
+| `dgi treasury` | also shows each workflow with what was paid for each role, the fees of each period and who shared them, what came into and went out of each account, and the fee right now |
+
+The rules are in `src/dgi/payments.py`. No operation is new.
+
+- **The operator that registered the requester pays.** Where there is a coin, a requester that no operator registered can't ask for work.
+- **The two prices are changed by a vote,** as other rules are: at most doubled or halved at once. Work under way keeps the price at which it was registered.
+- **The amount is locked.** It can't be spent twice, and goes back in a branch.
+
+### 13.2 A change of the accepted design
+
+Item 12 pays each role when the workflow ends. **Then a requester could hold everybody's pay back,** by never submitting its synthesis. The build pays each role as soon as nothing can change what came of it:
+
+- a review, or an answer to a task without a check, when it is delivered;
+- an answer with a check, when the results are settled;
+- an answer that wasn't published in time, at that deadline, to the treasury;
+- everything else when the workflow ends.
+
+Who gets what is as in item 12.
+
+### 13.3 What had to be decided on the way
+
+1. **Results that need checkers to attest them may never come.** After as many blocks as a synthesis has, the roles are paid as if the check had given no result. If checkers attest later, records change as always, and the pay doesn't.
+2. **Registered work counts for the rising fee before its roles are drawn,** with three roles each. Otherwise somebody could register a thousand workflows at the usual fee first, and have them drawn afterwards.
+3. **An answer that gateways had stored, but nobody published, is paid.** Its author held nothing back (ADR 0013).
+4. **Validators are counted by the votes that each block names for the one before it.** Item 13 speaks of the reports. These carry the same votes, but only in networks that have reports. The proposer still chooses which votes it includes, so half of the blocks stays the measure.
+5. **One owner gets one share.** The blocks of its operators aren't added up. The one that signed the most gets the share, if it signed half. What can't be split evenly goes to the treasury.
+6. **A validator that leaves during a period is still paid,** if it signed half of the whole period.
+7. **A workflow that was never drawn** gets the price of its roles back, but not the fee.
+8. **Work registered before the coin existed isn't paid,** since nobody locked anything for it.
+9. **A node whose operator has left the network is still paid** for what it did before.
+
+### 13.4 The checks of §6
+
+| Check | Result |
+|---|---|
+| 5. Every row of item 12 | each has a test, also with a third solver used and unused, a replaced node, a workflow stopped at three points, a missed reveal, and attested results. For 15 workflows, pay is compared with what `dgi contributions` says, which other code counts |
+| 6. Cheating | asking oneself loses the fee and what the other nodes earn. A false key costs the requester as much as a true one. Nonsense earns nothing where there is a check, and is paid where there is none (§5) |
+| 7. Filling the cap | costs as much as 602 usual workflows, where a role costs as much as the fee. With a fee that stays the same it would be about 333 |
+| 8. Validators | half of the blocks and one less, two of one owner, one operator with two validators, a seat that ends during the period, a rival that is left out of some blocks |
+| 11. Balances give no power | in every test, all rules but those that pay run with the coin's part of the state out of reach. With all coins at one operator, the draws are the same |
+| 12. A branch | locked coins go back to who paid, fees go along, and everything adds up |
+| 13. On CometBFT | a grant pays a requester's operator, which pays for a workflow. A node joins by state sync while the price is locked. Four validators share the fees. Two nodes' blocks replay to the same report |
+| 14. Each rule taken out alone | 77 faults, each made alone. The new tests missed four at first, and now find all |
+| 15. A network without a coin is as before | the mock experiments give the same results as `main` |
+| 16. The model of §2.3 | comes with step 4, since it needs transfers |
+
+**After every block of the new tests,** each account is compared with the report's own count: what it had, plus what came in, less what went out.
+
+**The suite:** 2,742 tests pass and one is skipped without a CometBFT binary. In the full run one test of the source hash failed, because a help text was edited meanwhile. It passes with the final code. Four small tests were added after that run, and pass. The 130 tests that use CometBFT pass too, but for `tests/test_round_attack.py`, which needs a special binary and runs in CI.
+
+### 13.5 What to know before using it
+
+- **The prices have no good default.** What a role costs depends on models and hardware (§7 item 1). The genesis has to name both.
+- **At the start only the treasury has coins.** Nobody can ask for work until a grant is paid, which takes about eleven days with the usual times.
+- **A requester pays for wrong answers too.** The money goes to the treasury, not back to it.
+- **Coins can't be passed on yet.** That is step 4, with replacing an operator's key.
+- **Every network's state changes,** so all nodes of a network have to run the same release.

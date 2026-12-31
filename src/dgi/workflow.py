@@ -501,14 +501,16 @@ class Workflow:
 
     def _assign(self, task: Task, wid: str) -> None:
         checked = not check_is_derivable(comparison_spec(task))
+        requirements, machine = self.selection.requirements(task.kind), self.registry.machine
         self.registry.register_workflow(build_workflow_registration(
             self.registry.network_id, workflow_id=wid, workflow_type=WORKFLOW_TYPE, task_id=task.task_id,
-            task_hash=hash_value(task.public_view()), requirements=self.selection.requirements(task.kind),
+            task_hash=hash_value(task.public_view()), requirements=requirements,
             comparison=comparison_spec(task),
             seed_delay=self.selection.seed_delay, requester_id=self.requester.requester_id,
             requester_key=self.requester.key,
             checks_commitment=checks_commitment(self.registry.network_id, wid, task.task_id, checks_of(task),
-                                                self._salt(wid)) if checked else None))
+                                                self._salt(wid)) if checked else None,
+            pay_at_most=machine.work_cost(requirements)["total"] if machine.params.coin else None))  # ADR 0019 §3.3
         while self.registry.seed_for(wid) is None:
             if self.registry.machine.beacon is not None:
                 self._await_round(wid, DRAW)

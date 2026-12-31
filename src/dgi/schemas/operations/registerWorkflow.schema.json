@@ -47,6 +47,11 @@
         "network_id": {
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
         },
+        "pay_at_most": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Where there is a coin: what the requester pays at most, in millionths of one (ADR 0019 \u00a73.3)."
+        },
         "register_by": {
           "type": "integer"
         },

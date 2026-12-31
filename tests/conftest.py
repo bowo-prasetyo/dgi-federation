@@ -144,7 +144,10 @@ def _what_gives_no_power() -> None:
         (*OPERATIONS, *STATEMENT_OPERATIONS, "leaveNetwork"), ("_run_offices", "_office_schedule"))
     # ADR 0019 §3, check 11 of §6.
     _nothing_else_reads(FIELDS, "a balance decides nothing but whether its owner can pay (ADR 0019 §3)", TREASURY_OPERATIONS,
-                        ("_run_treasury", "_treasury_schedule", "_run_grants", "_withdraw_grant"))
+                        ("_run_treasury", "_treasury_schedule", "_run_grants", "_withdraw_grant",
+                         # What is paid for work (§3.3). Only _check_payment tells the other rules anything.
+                         "_check_payment", "_lock_payment", "_work_drawn", "_role_delivered", "_answer_missed", "_delivered_settled",
+                         "_await_attestation", "_payment_schedule", "_work_ended", "_count_votes"))
 
 
 def _coins_add_up_after_every_block() -> None:
