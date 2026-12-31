@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is **proposed** and waits for the owner. Steps 3 and 4 aren't built: the coin pays for nothing yet, and can't be passed on.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Steps 3 and 4 aren't built: the coin pays for nothing yet, and can't be passed on.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -78,7 +78,7 @@ A network has a coin only if its genesis says so (`coin`, off by default), or if
 5. **At the start all coins are in the treasury** (`coin_supply`, in the genesis or in the vote that introduces it). Nobody is appointed rich, the founders included.
 6. **No new coins,** except by a change of a rule: `coin_new`, per period, 0 by default. The code allows at most 2% of all coins in twelve periods. New ones go to the treasury.
 7. **The treasury has no key.** Coins leave it only by a vote or by item 13. A proposal names up to 16 operators and an amount for each, one purpose out of a fixed list (work requests, validators, gateways and storage, software, security, research), and the hash of a document with the reasons and interests.
-8. **More than half of each group has to agree,** validators by power and members by number, with the times of a setting (ADR 0016 §3.2): one day to look, seven to vote, three to wait, and either group can stop it with more than half in that time. **Owners that would be paid don't vote,** and aren't counted. (§11.2 proposes to change this last part: it could be abused.)
+8. **More than half of each group has to agree,** validators by power and members by number, with the times of a setting (ADR 0016 §3.2): one day to look, seven to vote, three to wait, and either group can stop it with more than half in that time. **Owners that would be paid don't vote,** and aren't counted. (Changed by §11.2: they can't say yes, but are counted.)
 9. **At most a tenth of the treasury in one period.** So nobody can empty it in one go, also with both groups captured.
 10. **Nobody can take coins from an account.** There is no operation for it, no fine and no stake. A vote can introduce the coin, but not abolish it, since that would take everybody's.
 
@@ -262,7 +262,7 @@ Beyond that check:
 
 ## 11. Build record: step 2, the coin and the treasury
 
-**Status: proposed (2026-12-31).** The owner has not accepted it yet. §11.2 changes one rule of the accepted design.
+**Status: accepted (2026-12-31), by the owner,** with the change of one rule of the design in §11.2. Proposed on 2026-12-31.
 
 ### 11.1 What was built
 
