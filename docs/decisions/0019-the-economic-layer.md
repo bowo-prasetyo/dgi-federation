@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is proposed, with a change to item 12 that §13.2 describes. Step 4 isn't built: coins can't be passed on yet.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4 isn't built: coins can't be passed on yet.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -88,7 +88,7 @@ A network has a coin only if its genesis says so (`coin`, off by default), or if
     - **No bids.** With bids, a requester could choose the price at which only its friends' nodes take part, and so steer the draw.
     - **The fee doubles with each eighth of the cap on open roles above half of it.** What it is above the usual fee goes to the treasury, so no validator gains when the network is full.
 
-12. **When the workflow ends, each role is paid or not:** (Proposed change in §13.2: as soon as its result is final.)
+12. **When the workflow ends, each role is paid or not:** (Changed by §13.2: as soon as its result is final.)
 
     | What happened | The role's price goes to |
     |---|---|
@@ -341,7 +341,7 @@ With the old reports, nine of the new tests fail. With the new ones all pass, as
 
 ## 13. Build record: step 3, paying for work and for validators
 
-**Status: proposed.** Built on 2026-12-31. It decides one thing differently from item 12, in §13.2.
+**Status: accepted (2026-12-31), by the owner,** with the change to item 12 in §13.2. Proposed on 2026-12-31.
 
 ### 13.1 What was built
 
