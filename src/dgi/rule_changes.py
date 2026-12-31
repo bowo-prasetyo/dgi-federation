@@ -19,7 +19,6 @@ from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any
 
 from . import environment, versions
-from .affiliations import owners
 from .canonical import canonical_bytes, hash_value
 from .consensus import (
     ConsensusParams,
@@ -524,7 +523,7 @@ class ChangeRules:
         if change is None or kind == EFFECT:
             return True  # it has ended; and what takes effect has done so already
         if kind == OPENS:
-            others = owners(self.state, change["reviews"]) - {self.group_of(change["proposer"])}  # type: ignore[attr-defined]
+            others = {self.group_of(op) for op in change["reviews"]} - {self.group_of(change["proposer"])}  # type: ignore[attr-defined]
             if len(others) < REVIEWS_NEEDED:
                 self._end_change(cid, UNREVIEWED, f"{len(others)} of {REVIEWS_NEEDED} reviews by different owners")
             return True

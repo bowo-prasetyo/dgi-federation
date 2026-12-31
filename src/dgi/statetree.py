@@ -89,16 +89,18 @@ class TrackedDict(dict):
     """A dict that logs ``(path, key)`` for each key it writes, and for each key whose mutable
     value it hands out (unless ``track_reads`` is false)."""
 
-    __slots__ = ("log", "path", "track_reads")
+    __slots__ = ("log", "noted", "path", "track_reads")
 
     def __init__(self, path: str, log: ChangeLog, items: Any = (), track_reads: bool = True) -> None:
         super().__init__()
         self.path, self.log, self.track_reads = path, log, track_reads
+        self.noted = 0  # grows with every change, so what is derived from the dict knows when it is out of date
         for k, v in dict(items).items():
             self[k] = v
 
     def _note(self, key: Any) -> None:
         self.log.add((self.path, key))
+        self.noted += 1
 
     def _read(self, key: Any, value: Any) -> Any:
         if self.track_reads and not isinstance(value, _IMMUTABLE):

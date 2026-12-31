@@ -399,6 +399,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._power_before: dict[str, int] = {}
         self._admitting: dict[str, str] = {}
         self._declaring: dict[str, str | None] = {}
+        self._shared_keys: tuple[Any, ...] | None = None  # derived from the state: OperatorKeyRules._with_one_key
         self._block_power_changed: dict[str, int] = {}
         self._init_validators(validators)
         self.member_events: list[tuple[Any, ...]] = []
