@@ -15,6 +15,7 @@ from .gateway.reconcile import replay
 from .governance_report import WAITING, _said
 from .payments import LOCKED, RETURNED, ROLE, SHARES, WORK_EVENTS
 from .rule_changes import ACCEPTED, PROPOSED, REFUSED, STOPPED
+from .transfers import TRANSFERRED
 from .treasury import NOW, PAID, PROPOSE, VOTE, coins_of, grant_id, locked, total
 
 
@@ -25,11 +26,12 @@ class _Treasury:
         self.received: dict[str, list[dict[str, Any]]] = {}
         self.work: dict[str, dict[str, Any]] = {}
         self.moved: dict[str, dict[str, int]] = {}  # operator -> what came in or went out, by why
+        self.transfers: list[dict[str, Any]] = []
         self.entries = 0
         self.under_way: set[str] = set()
 
     def _moves(self, op: str, why: str, amount: int) -> None:
-        row = self.moved.setdefault(op, dict.fromkeys(("for_work", "for_validating", "for_requests", "fees"), 0))
+        row = self.moved.setdefault(op, dict.fromkeys(("for_work", "for_validating", "for_requests", "fees", "from_others", "to_others"), 0))
         row[why] += amount
 
     def _paid(self, how: str, wid: str | None, found: dict[str, Any], height: int) -> None:
@@ -70,6 +72,11 @@ class _Treasury:
             if how in WORK_EVENTS:
                 self._paid(how, gid, found, height)
                 continue
+            if how == TRANSFERRED:
+                self.transfers.append({"height": height, **found})
+                self._moves(found["from"], "to_others", -found["amount"])
+                self._moves(found["to"], "from_others", found["amount"])
+                continue
             if gid is None:
                 self.periods.append({**{k: machine.state.treasury[NOW][k] for k in ("period", "from", "ends", "start")}, "new": found, "granted": 0, "fees": 0, "shared": None})
                 continue
@@ -109,7 +116,7 @@ def treasury(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, An
     state, params = machine.state, machine.params
     now = state.treasury[NOW] if params.coin else None
     report: dict[str, Any] = {
-        "network_id": genesis.chain_id, "height": state.height, "coin": params.coin,
+        "network_id": genesis.chain_id, "height": state.height, "coin": params.coin, "coins_can_be_passed_on": params.coin_transfers,
         "flags": [f"grant {gid} is accepted, and pays at height {g['effective_at']} unless it is stopped"
                   for gid, g in book.grants.items() if g["status"] == WAITING],
         "coins": None if now is None else {
@@ -122,8 +129,9 @@ def treasury(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, An
         "prices": None if now is None else {"role": params.coin_role_price, "fee": params.coin_fee, "fee_now": machine.work_fee()},
         "periods": book.periods,
         "accounts": [{"operator_id": op, "owner": owner_of(state, op), "balance": state.accounts.get(op, 0),
-                      "left_the_network": machine.is_away(op), "received": book.received.get(op, []), "moved": book.moved.get(op)}
+                      "left_the_network": machine.is_away(op), "received": book.received.get(op, []), "moved": book.moved.get(op),
+                      "key_replaced_at": sorted(h for held in state.former_operator_keys.values() for o, h in held.items() if o == op)}
                      for op in sorted({*state.accounts, *book.received, *book.moved})],
-        "work": list(book.work.values()),
+        "transfers": book.transfers, "work": list(book.work.values()),
         "grants": list(book.grants.values())}
     return {**report, "report_hash": hash_value(report)}

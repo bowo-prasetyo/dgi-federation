@@ -27,6 +27,8 @@ os.environ.setdefault("DGI_CHECK_SCHEMAS", "1")
 MALFORMED_CHECKED: dict[str, int] = {}  # operation -> malformed copies checked, over the session
 RESIGNED_CHECKED: dict[str, int] = {}  # operation -> of them, copies signed again (§41 item 3)
 _malformed_seen: set[str] = set()  # the operations checked in the current module
+REPLACED_CHECKED: dict[str, int] = {}  # operation -> times tried with an operator's key replaced just before (ADR 0019 §6 check 10)
+_replaced_seen: set[str] = set()
 
 
 def _check_malformed_on_apply() -> None:
@@ -34,10 +36,13 @@ def _check_malformed_on_apply() -> None:
         check_fits,
         check_malformed,
         check_other_network,
+        check_replaced_key,
         check_resigned,
         log_signatures,
+        signed_by_operators,
     )
 
+    from dgi.operator_keys import ROTATE
     from dgi.registry import (
         CODE_APPLIED,
         INCLUSION_REPORTS,
@@ -64,6 +69,17 @@ def _check_malformed_on_apply() -> None:
                 check_other_network(self, operation, payload)
                 RESIGNED_CHECKED[operation] = RESIGNED_CHECKED.get(operation, 0) + \
                     check_resigned(self, operation, payload)
+        if operation != INCLUSION_REPORTS and isinstance(operation, str) and operation in self.handlers() \
+                and operation not in _replaced_seen and operation != ROTATE \
+                and self._block is not None and os.environ.get("DGI_CHECK_MALFORMED") == "1" and signed_by_operators(self, payload):
+            try:
+                self._validate(operation, payload)
+            except RegistryError:
+                pass
+            else:
+                if n := check_replaced_key(self, operation, payload):
+                    _replaced_seen.add(operation)
+                    REPLACED_CHECKED[operation] = REPLACED_CHECKED.get(operation, 0) + n
         result = real(self, operation, payload, context)
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1" and result.code == CODE_APPLIED \
                 and operation != INCLUSION_REPORTS:
@@ -135,6 +151,7 @@ def _nothing_else_reads(names: tuple[str, ...], why: str, operations: tuple[str,
 def _what_gives_no_power() -> None:
     from dgi.offices import OPERATIONS
     from dgi.statements import STATEMENT_OPERATIONS
+    from dgi.transfers import TRANSFER
     from dgi.treasury import FIELDS, TREASURY_OPERATIONS
 
     # ADR 0018 §3, check 12 of §6. An operator that leaves the network is no candidate any more.
@@ -143,7 +160,7 @@ def _what_gives_no_power() -> None:
          "office_statements", "office_period"), "an office gives no power (ADR 0018 §3)",
         (*OPERATIONS, *STATEMENT_OPERATIONS, "leaveNetwork"), ("_run_offices", "_office_schedule"))
     # ADR 0019 §3, check 11 of §6.
-    _nothing_else_reads(FIELDS, "a balance decides nothing but whether its owner can pay (ADR 0019 §3)", TREASURY_OPERATIONS,
+    _nothing_else_reads(FIELDS, "a balance decides nothing but whether its owner can pay (ADR 0019 §3)", (*TREASURY_OPERATIONS, TRANSFER),
                         ("_run_treasury", "_treasury_schedule", "_run_grants", "_withdraw_grant",
                          # What is paid for work (§3.3). Only _check_payment tells the other rules anything.
                          "_check_payment", "_lock_payment", "_work_drawn", "_role_delivered", "_answer_missed", "_delivered_settled",
@@ -172,6 +189,7 @@ _coins_add_up_after_every_block()
 @pytest.fixture(autouse=True, scope="module")
 def _malformed_per_module():
     _malformed_seen.clear()
+    _replaced_seen.clear()
     yield
 
 
@@ -190,6 +208,9 @@ def pytest_terminal_summary(terminalreporter):
         f"signed again (ADR 0007 §41): {sum(RESIGNED_CHECKED.values())} copies of {len(resigned)} operations refused"
         + (f"; none signed again for: {', '.join(sorted(set(MALFORMED_CHECKED) - resigned))}"
            if set(MALFORMED_CHECKED) - resigned else ""))
+    terminalreporter.write_line(
+        f"an operator's key replaced (ADR 0019 §6): {len(REPLACED_CHECKED)} operations; "
+        f"no operator's key signed: {', '.join(sorted(set(MALFORMED_CHECKED) - set(REPLACED_CHECKED)))}")
 
 
 @pytest.fixture(scope="session")

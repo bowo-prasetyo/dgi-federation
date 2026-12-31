@@ -337,6 +337,7 @@ class ValidatorRules:
         keys = set(s.operators.values()) | set(s.requesters.values()) | set(s.suppliers.values())
         keys |= set(s.node_keys)  # every key a node has held (Amendment 19)
         keys |= set(s.gateway_keys)  # and every key of a gateway (ADR 0011)
+        keys |= set(s.former_operator_keys)  # and every one that an operator has replaced (ADR 0019 §3.4)
         keys |= {c["public_key"] for c in s.checkers.values()}
         return keys
 

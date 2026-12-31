@@ -2998,7 +2998,7 @@ The specification gives a node a lifecycle (§8.4): `Unregistered → Registered
 - **Proved by the ledger:** who suspended, reinstated or revoked, under what approval, from what position, and until when; that no suspended or exited node was drawn, signed a checkpoint or published an answer after that position; which key signed each checkpoint, and that it was the node's key at that height; that an exit was signed by the operator, and whether the node was suspended when it left.
 - **Not proved:** that a suspension or revocation was justified. The ledger holds the hash of the incident record, and the approval of more than two thirds of the power, not the evidence. A coalition with that power can suspend an honest node, for at most `node_suspension_max` heights at a time.
 - **Not covered:** a message from a suspended node that a peer accepts before it sees the suspension's block. Revocation reaching gateways without waiting for finality (spec §8.9) is Phase 3's.
-- **Unchanged:** a leaked operator key. The operator signs rotations, suspensions and exits for all its nodes, so whoever holds it can rotate a node's key to their own, or make it exit. Operator keys have no rotation yet (§36.7 item 1).
+- **Unchanged:** a leaked operator key. The operator signs rotations, suspensions and exits for all its nodes, so whoever holds it can rotate a node's key to their own, or make it exit. Operator keys have no rotation yet (§36.7 item 1). (Since built for a key that its operator still has: [ADR 0019 §15](0019-the-economic-layer.md).)
 
 ### 36.5 Checks, fixed before the build
 
@@ -3025,7 +3025,7 @@ The specification gives a node a lifecycle (§8.4): `Unregistered → Registered
 
 ### 36.7 What it does not settle
 
-1. **Operator keys.** An operator key cannot be rotated, and it controls all the operator's nodes (§36.4). It needs its own operation, and a rule for who may approve it when the old key is lost.
+1. **Operator keys.** An operator key cannot be rotated, and it controls all the operator's nodes (§36.4). It needs its own operation, and a rule for who may approve it when the old key is lost. (Since built, signed by the old key and the new one: [ADR 0019 §15](0019-the-economic-layer.md). A lost key still can't be replaced.)
 2. **Permanent exclusion.** The specification allows it only under a constitutional procedure (§11.7). Suspension here always ends.
 3. **Capability enforcement and revocation at gateways** (spec §8.9, §10): Phase 3.
 4. **Declared capabilities.** A node's declared task kinds are fixed at registration. Changing them, or revoking one, is left open.

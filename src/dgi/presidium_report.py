@@ -38,7 +38,7 @@ FROM_THE_BLOCKS: dict[str, Callable[[Genesis, Iterable[dict[str, Any]]], dict[st
 FOLLOWS: dict[str, tuple[str, ...] | None] = {
     "second_look": ("assignCorroboration", "attestChecks", "recordCheckpoint", "recordSynthesis", "registerWorkflow", "stopWorkflow"),
     "repairs": ("activateNode", "approveValidatorChange", "exitGateway", "exitNode", "exitValidator", "proposeGatewayPolicy",
-                "proposeValidatorRemoval", "reinstateNode", "rotateKey", "rotateValidatorKey"),
+                "proposeValidatorRemoval", "reinstateNode", "rotateKey", "rotateOperatorKey", "rotateValidatorKey"),
     "variety": ("applyValidator", "declareAffiliation", "exitGateway", "proposeGatewayPolicy", "registerNode", "updateProvenance"),
     "candidates": ("applyMember", "applyValidator", "standForOffice"),
     "reviewers": ("challengeApplication", "reviewRuleChange"),

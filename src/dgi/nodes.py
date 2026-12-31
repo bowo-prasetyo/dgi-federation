@@ -225,6 +225,7 @@ class NodeRules:
         for key in keys:
             if key in self.state.node_keys:
                 raise _error("this key has been a node's key: it is used for nothing else (ADR 0007 §36.3 item 1)")
+        self.not_a_former_key(*keys)  # type: ignore[attr-defined]
         self.not_a_gateway_key(*keys)  # type: ignore[attr-defined]
 
     def node_key_free(self, key: str) -> None:
@@ -233,6 +234,7 @@ class NodeRules:
         s = self.state
         if key in s.node_keys:
             raise _error("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")
+        self.not_a_former_key(key)  # type: ignore[attr-defined]
         others = set(s.operators.values()) | set(s.requesters.values()) | set(s.suppliers.values())
         others |= {c["public_key"] for c in s.checkers.values()}
         if key in others:
@@ -485,6 +487,7 @@ class NodeRules:
         self.runs_no_gateway(operator_id)  # type: ignore[attr-defined]
         self._not_a_validator_key(body["node_public_key"], body["operator_public_key"])
         self.not_a_gateway_key(body["node_public_key"])  # type: ignore[attr-defined]
+        self.not_a_former_key(body["node_public_key"])  # type: ignore[attr-defined]
         self.not_a_node_key(body["operator_public_key"])
         if body["node_public_key"] in self.state.node_keys:
             raise RegistryError("this key has been a node's key: a node key is never used again (ADR 0007 §36.3 item 1)")

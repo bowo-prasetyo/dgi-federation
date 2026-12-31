@@ -40,9 +40,9 @@ def check_notice(machine: StateMachine, height: int, operation: str, payload: di
     if collective:
         open_proposal = machine.state.validator_proposals.get(proposal_id(operation, body))
     if open_proposal is not None:  # its body was checked when the ledger recorded it
-        key = machine.state.operators.get(body["operator_id"])
-        if set(payload) != {"body", "operator_signature"} or key is None or \
-                not verify(key, machine.network_id, operation, body, payload["operator_signature"]):
+        # Its proposer may have replaced its key since (ADR 0019 §3.4).
+        if set(payload) != {"body", "operator_signature"} or not any(
+                verify(key, machine.network_id, operation, body, payload["operator_signature"]) for key in machine.keys_held(body["operator_id"])):
             raise NoticeRefused("the proposal is not signed by its proposer")
     else:
         result = machine.check(operation, payload, keep=False)

@@ -149,6 +149,7 @@
                   "coin_new",
                   "coin_role_price",
                   "coin_supply",
+                  "coin_transfers",
                   "constitution",
                   "declared_operators",
                   "max_beacon_rounds_per_block",

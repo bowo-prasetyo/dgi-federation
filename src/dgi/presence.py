@@ -17,8 +17,8 @@ from .validators import _error, _int, _signed, latest_power
 
 LEAVE, JOIN = PRESENCE_OPERATIONS = ("leaveNetwork", "joinNetwork")
 # What an operator that is away may still send, though it names the operator or something it runs: what finishes a thing, or
-# makes it do even less.
-WHILE_AWAY = frozenset({JOIN, "recordWithdrawal", "revealCalibration", "suspendNode", "exitNode"})
+# makes it do even less; and a new key in the place of one that is at risk.
+WHILE_AWAY = frozenset({JOIN, "rotateOperatorKey", "recordWithdrawal", "revealCalibration", "suspendNode", "exitNode"})
 WITHDRAWN = "withdrawn"  # how a change of the rules ends when its proposer leaves
 
 

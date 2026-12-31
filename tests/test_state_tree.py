@@ -119,6 +119,8 @@ def populated() -> RegistryState:
     s.coins_locked["wf-1"] = {"operator_id": "op-1", "price": 2, "roles": 3, "settled": ["review"]}
     s.work_undrawn["wf-1"] = None
     s.blocks_signed["op-1"] = 4
+    s.coins_sent["op-1"] = 2
+    s.former_operator_keys["ed25519:old"] = {"op-1": 7}
     s.treasury_grants["tg-1"] = {"proposer": "op-1", "payments": [{"operator_id": "op-2", "amount": 1}], "votes": {}, "stops": {}}
     s.treasury_proposers["op-1"] = {"number": 1, "open": "tg-1"}
     s.treasury_grants_objected["tg-1"] = None

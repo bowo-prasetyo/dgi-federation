@@ -247,7 +247,7 @@ class GatewayRules:
                              "new gateway (ADR 0011 §3.1 item 1)")
         for g in body["gateways"]:
             op, okey = g["operator_id"], g["operator_public_key"]
-            if state.operators.get(op, okey) != okey or self.checker_operators.get(op, okey) != okey:  # type: ignore[attr-defined]
+            if self.key_of_operator(op) not in (None, okey):  # type: ignore[attr-defined]
                 raise _error(f"operator {op} is bound to a different key")
             if okey in state.gateway_keys:
                 raise _error("an operator's key is a gateway's key (ADR 0011 §3.1 item 1)")

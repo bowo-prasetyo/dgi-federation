@@ -104,6 +104,7 @@ from .operations import (  # noqa: F401 (re-exported: moved from here, ADR 0007 
     rounded_register_by,
     task_key,
 )
+from .operator_keys import OperatorKeyRules
 from .payments import PaymentRules
 from .presence import PresenceRules
 from .rule_changes import ChangeRules
@@ -152,6 +153,7 @@ from .state import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _track,
 )
 from .statements import StatementRules
+from .transfers import TransferRules
 from .treasury import TreasuryRules
 from .validators import ValidatorRules
 
@@ -251,6 +253,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "answerStatement": "the number of the owner's answers to the statement, of which it must be the next",
     "proposeTreasuryGrant": "the number of the operator's proposals, of which it must be the next",
     "voteOnTreasuryGrant": "the number of the operator's votes on the grant, of which it must be the next",
+    "transferCoins": "the number of the operator's transfers, of which it must be the next",
+    "rotateOperatorKey": "the operator's key, which it replaces; the new key, never used before",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -328,8 +332,8 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, OfficeRules, StatementRules, TreasuryRules, PaymentRules, BeaconRules, RoleRules, CommitRevealRules,
-                   CalibrationRules, SettlementRules):
+                   PresenceRules, OperatorKeyRules, OfficeRules, StatementRules, TreasuryRules, PaymentRules, TransferRules, BeaconRules,
+                   RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -781,6 +785,8 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._office_handlers(),
             **self._statement_handlers(),
             **self._treasury_handlers(),
+            **self._transfer_handlers(),
+            **self._operator_key_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -1014,6 +1020,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_offices()  # ADR 0018
         self.check_statements()
         self.check_treasury()  # ADR 0019
+        self.check_operator_keys()
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.
