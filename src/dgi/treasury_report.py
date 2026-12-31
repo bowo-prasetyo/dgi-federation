@@ -13,7 +13,7 @@ from .canonical import hash_value
 from .consensus import Genesis
 from .gateway.reconcile import replay
 from .governance_report import WAITING, _said
-from .rule_changes import ACCEPTED, REFUSED, STOPPED
+from .rule_changes import ACCEPTED, PROPOSED, REFUSED, STOPPED
 from .treasury import NOW, PAID, PROPOSE, VOTE, coins_of, grant_id, total
 
 
@@ -25,21 +25,23 @@ class _Treasury:
         self.entries = 0
 
     def block(self, machine: Any, height: int) -> None:
+        proposed = {gid: found for how, gid, found in machine.treasury_events if how == PROPOSED}
         for entry in machine.entries[self.entries:]:
             operation, body = entry["entry"]["operation"], entry["entry"]["payload"].get("body")
             if operation == PROPOSE:
                 gid = grant_id(body)
-                now = machine.state.treasury_grants[gid]
                 self.grants[gid] = {
                     "grant_id": gid, "proposer": body["operator_id"], "proposed_at": height, "status": NOTICE, "ended_at": None,
                     "why": None, "amount": total(body["payments"]), **{k: body[k] for k in ("number", "purpose", "payments", "document_hash")},
-                    **{k: now[k] for k in ("opens", "closes", "effective_at")}, "votes": [], "count": None, "stop_count": None}
+                    **proposed[gid], "votes": [], "count": None, "stop_count": None}
             elif operation == VOTE:
                 self.grants[body["grant_id"]]["votes"].append({"operator_id": body["operator_id"], **_said(body, height)})
         self.entries = len(machine.entries)
         for how, gid, found in machine.treasury_events:
             if gid is None:
                 self.periods.append({**{k: machine.state.treasury[NOW][k] for k in ("period", "from", "ends", "start")}, "new": found, "granted": 0})
+                continue
+            if how == PROPOSED:
                 continue
             row = self.grants[gid]
             if how == ACCEPTED:

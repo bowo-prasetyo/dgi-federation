@@ -28,6 +28,7 @@ from .rule_changes import (
     ACCEPTED,
     NOT_READY,
     PROPOSE,
+    PROPOSED,
     READY,
     REFUSED,
     REVIEW,
@@ -53,6 +54,7 @@ class _Governance:
 
     def block(self, machine: Any, height: int) -> None:
         state, withdrawn = machine.state, set()
+        proposed = {cid: found for how, cid, found in machine.rule_events if how == PROPOSED}
         for entry in machine.entries[self.entries:]:
             operation, body = entry["entry"]["operation"], entry["entry"]["payload"].get("body")
             if operation == APPLY:
@@ -64,13 +66,12 @@ class _Governance:
                     **{k: body[k] for k in ("subject", "reason_code", "evidence_hash", "valid_until")}, "votes": [], "count": None}
             elif operation == PROPOSE:
                 cid = change_id(body)
-                times = {k: state.rule_changes[cid][k] for k in ("opens", "closes", "effective_at")}
                 self.changes[cid] = {
                     "change_id": cid, "proposed_at": height, "proposer": body["operator_id"], "status": NOTICE, "ended_at": None,
-                    "why": None, **{k: body[k] for k in ("number", "kind", "changes", "document_hash")}, **times,
+                    "why": None, **{k: body[k] for k in ("number", "kind", "changes", "document_hash")}, **proposed[cid],
                     "reviews": [], "votes": [], "count": None, "stop_count": None}
-                if "ready_by" in state.rule_changes[cid]:  # a new version (§3.3)
-                    self.changes[cid] |= {"ready_by": state.rule_changes[cid]["ready_by"], "ready": [], "ready_count": None}
+                if "ready_by" in proposed[cid]:  # a new version (§3.3)
+                    self.changes[cid] |= {"ready": [], "ready_count": None}
             elif operation == REVIEW:
                 self.changes[body["change_id"]]["reviews"].append(
                     {"operator_id": body["operator_id"], "height": height, "review_hash": body["review_hash"]})
@@ -135,6 +136,8 @@ class _Governance:
     def _changes(self, machine: Any, height: int) -> None:
         """The count of a change is the one made at the end of its vote, or before that, as it stands now."""
         for how, cid, found in machine.rule_events:
+            if how == PROPOSED:
+                continue
             row = self.changes[cid]
             if how == ACCEPTED:
                 row["count"] = found

@@ -28,10 +28,12 @@ from .rule_changes import (
     MEMBERS,
     NO,
     OBJECTION_CODES,
+    PROPOSED,
     REFUSED,
     STOP,
     STOPPED,
     YES,
+    times_of,
 )
 from .validators import _error, _int, _signed
 
@@ -96,7 +98,8 @@ class TreasuryRules:
     params: ConsensusParams
     network_id: str
     start: int
-    # For the report, not state: (what became of a grant, its id, the count or the reason), or ("period", None, its new coins).
+    # For the report, not state: (what became of a grant, its id, the count, the reason, or when it was
+    # proposed its times), or ("period", None, its new coins).
     treasury_events: list[tuple[str, str | None, Any]]
 
     def _init_treasury(self) -> None:
@@ -186,6 +189,7 @@ class TreasuryRules:
                 "proposer": op, "purpose": body["purpose"], "payments": payments, "document_hash": body["document_hash"],
                 "proposed_at": h, "opens": opens, "closes": closes, "effective_at": effective_at, "accepted": False,
                 "votes": {}, "stops": {}}
+            self.treasury_events.append((PROPOSED, gid, times_of(self.state.treasury_grants[gid])))
             self.state.treasury_proposers[op] = {"number": body["number"], "open": gid}
             self._schedule(closes + 1, COUNT, gid)  # type: ignore[attr-defined]
         return commit
