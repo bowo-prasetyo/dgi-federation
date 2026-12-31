@@ -75,69 +75,95 @@ def _check_malformed_on_apply() -> None:
 
 
 class _NotToBeRead:
-    """In the place of what the state says about the Presidium: whoever looks at it fails the test."""
+    """In the place of a part of the state that gives no power: whoever looks at it fails the test."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, why: str) -> None:
         object.__setattr__(self, "name", name)
+        object.__setattr__(self, "why", why)
 
     def _read(self, *_a, **_k):
-        raise AssertionError(f"a rule that isn't about offices reads {object.__getattribute__(self, 'name')}: "
-                             "an office gives no power (ADR 0018 §3)")
+        raise AssertionError(f"another rule reads {object.__getattribute__(self, 'name')}: {object.__getattribute__(self, 'why')}")
 
     __getattr__ = __getitem__ = __setitem__ = __delitem__ = __contains__ = __iter__ = __len__ = __bool__ = __eq__ = _read
     __hash__ = None
 
 
-def _nothing_else_reads_the_offices() -> None:
-    """In every test, the operations and the ends of blocks run with the offices out of reach, but for the offices' own rules.
-    So nothing else can depend on who holds one (ADR 0018 §3, check 12 of §6)."""
+def _nothing_else_reads(names: tuple[str, ...], why: str, operations: tuple[str, ...], own: tuple[str, ...]) -> None:
+    """In every test, the operations and the blocks' starts and ends run with these fields of the state out of reach, but for the
+    ``operations`` and the methods (``own``) that are about them. So nothing else can depend on what they say."""
     from functools import wraps
 
-    from dgi.offices import OPERATIONS
     from dgi.registry import StateMachine
-    from dgi.statements import STATEMENT_OPERATIONS
 
-    names = ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw",
-             "office_statements", "office_period")
+    first, held = names[0], f"kept_{names[0]}"
 
     def hidden(real, unless=lambda *a: False):
         @wraps(real)
         def run(self, *a, **kw):
             fields = self.state.__dict__
-            if unless(*a) or isinstance(fields["offices"], _NotToBeRead):
+            if unless(*a) or isinstance(fields[first], _NotToBeRead):
                 return real(self, *a, **kw)
             kept = {n: fields[n] for n in names}
-            fields.update({n: _NotToBeRead(n) for n in names})
-            self.offices_kept = kept
+            fields.update({n: _NotToBeRead(n, why) for n in names})
+            setattr(self, held, kept)
             try:
                 return real(self, *a, **kw)
             finally:
-                fields.update(self.offices_kept)
+                fields.update(getattr(self, held))
         return run
 
     def shown(real):
         @wraps(real)
         def run(self, *a, **kw):
             fields = self.state.__dict__
-            if not isinstance(fields["offices"], _NotToBeRead):
+            if not isinstance(fields[first], _NotToBeRead):
                 return real(self, *a, **kw)
-            fields.update(self.offices_kept)
+            fields.update(getattr(self, held))
             try:
                 return real(self, *a, **kw)
             finally:
-                self.offices_kept = {n: fields[n] for n in names}
-                fields.update({n: _NotToBeRead(n) for n in names})
+                setattr(self, held, {n: fields[n] for n in names})
+                fields.update({n: _NotToBeRead(n, why) for n in names})
         return run
 
-    # An operator that leaves the network is no candidate any more.
-    StateMachine.apply = hidden(StateMachine.apply, lambda operation, *_: operation in (*OPERATIONS, *STATEMENT_OPERATIONS, "leaveNetwork"))
+    StateMachine.apply = hidden(StateMachine.apply, lambda operation, *_: operation in operations)
     StateMachine.begin_block, StateMachine.end_block = hidden(StateMachine.begin_block), hidden(StateMachine.end_block)
-    StateMachine._run_offices, StateMachine._office_schedule = shown(StateMachine._run_offices), shown(StateMachine._office_schedule)
+    for name in own:
+        setattr(StateMachine, name, shown(getattr(StateMachine, name)))
+
+
+def _what_gives_no_power() -> None:
+    from dgi.offices import OPERATIONS
+    from dgi.statements import STATEMENT_OPERATIONS
+    from dgi.treasury import FIELDS, TREASURY_OPERATIONS
+
+    # ADR 0018 §3, check 12 of §6. An operator that leaves the network is no candidate any more.
+    _nothing_else_reads(
+        ("offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw",
+         "office_statements", "office_period"), "an office gives no power (ADR 0018 §3)",
+        (*OPERATIONS, *STATEMENT_OPERATIONS, "leaveNetwork"), ("_run_offices", "_office_schedule"))
+    # ADR 0019 §3, check 11 of §6.
+    _nothing_else_reads(FIELDS, "a balance decides nothing but whether its owner can pay (ADR 0019 §3)", TREASURY_OPERATIONS,
+                        ("_run_treasury", "_treasury_schedule", "_run_grants", "_withdraw_grant"))
+
+
+def _coins_add_up_after_every_block() -> None:
+    """In every test (ADR 0019 §3.2 item 4, check 2 of §6)."""
+    from dgi.registry import StateMachine
+
+    real = StateMachine.end_block
+
+    def end_block(self):
+        real(self)
+        self.check_coins()
+
+    StateMachine.end_block = end_block
 
 
 if os.environ["DGI_CHECK_MALFORMED"] == "1" or os.environ["DGI_CHECK_SCHEMAS"] == "1":
     _check_malformed_on_apply()
-_nothing_else_reads_the_offices()
+_what_gives_no_power()
+_coins_add_up_after_every_block()
 
 
 @pytest.fixture(autouse=True, scope="module")

@@ -37,6 +37,7 @@ from .nodes import BY_VALIDATORS, in_force
 from .orderer import Application, BlockStore, StateHasher, ancestor_state
 from .snapshot import Snapshot, encode_metadata
 from .state import GENESIS_HASH, RegistryState
+from .treasury import coins_of
 
 
 class BranchError(ValueError):
@@ -121,8 +122,11 @@ def plan(copy: Copy, choices: dict[str, Any]) -> Genesis:
     except (KeyError, TypeError, ValueError) as e:
         raise BranchError(f"a validator is {{public_key (hex), power, operator_id, operator_public_key}}, and a checker operator "
                           f"{{operator_id, public_key}}: {e!r}") from None
+    new = replace(copy.params, **params)
+    if copy.params.coin:  # all coins go along, or none (ADR 0019 §3.5): the genesis says how many
+        new = replace(new, **{**({"coin_supply": coins_of(copy.state)} if new.coin else {"coin_supply": 0, "coin_new": 0}), **params})
     draft = Genesis(
-        choices["name"], validators, replace(copy.params, **params), checker_operators=checkers, validator_operators=operators,
+        choices["name"], validators, new, checker_operators=checkers, validator_operators=operators,
         beacon=beacon, validator_criteria=choices.get("validator_criteria"), governance=Governance.from_dict(choices["governance"]),
         branch=Branch(copy.ancestor, choices["document_hash"],
                       {"number": copy.version, "source_hash": versions.RUNNING, "environment": environment.pinned()},
@@ -143,10 +147,11 @@ def goes_along(genesis: Genesis, copy: Copy) -> dict[str, Any]:
                 "operators": len(old.operators), "nodes": len(new.nodes), "requesters": len(new.requesters),
                 "suppliers": len(new.suppliers), "checkers": len(new.checkers), "tasks_seen": len(new.task_first_registered),
                 "nodes_with_records": len({n for table in new.records.values() for n in table}),
+                "coins": coins_of(new), "accounts": len(new.accounts),
                 "calibration_sets": len(new.calibration_sets), "nodes_held_back": dict(sorted(held.items()))},
             "takes_part_from_the_start": sorted(signers(genesis)),
             "ends": {"workflows_under_way": sum(wf.ended_at is None for wf in old.workflows.values()),
-                     "open_grants": len(old.open_grants), "calibration_sets_not_revealed": len(old.calibration_sets) - len(new.calibration_sets),
+                     "treasury_grants": len(old.treasury_grants), "open_grants": len(old.open_grants), "calibration_sets_not_revealed": len(old.calibration_sets) - len(new.calibration_sets),
                      "validators": sum(v["status"] != "exited" for v in old.validators.values()), "members": len(old.governance_members),
                      "gateways": sum(g["stopped_at"] is None for g in old.gateways.values())}}
 

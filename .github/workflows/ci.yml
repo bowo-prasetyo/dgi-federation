@@ -121,7 +121,7 @@ jobs:
               tests/test_cometbft_gateway.py tests/test_cometbft_gateway_network.py tests/test_cometbft_copies.py
               tests/test_cometbft_dependencies.py tests/test_cometbft_messages.py tests/test_cometbft_nodes.py
               tests/test_cometbft_incidents.py tests/test_cometbft_members.py tests/test_cometbft_nesting.py tests/test_cometbft_seats.py tests/test_cometbft_rule_changes.py
-              tests/test_cometbft_presidium.py
+              tests/test_cometbft_presidium.py tests/test_cometbft_treasury.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

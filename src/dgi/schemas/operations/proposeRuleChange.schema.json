@@ -38,7 +38,7 @@
                 "anyOf": [
                   {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 0
                   },
                   {
                     "type": "boolean"
@@ -144,6 +144,9 @@
                   "calibration_reveal_window",
                   "calibration_score_window",
                   "checker_operators",
+                  "coin",
+                  "coin_new",
+                  "coin_supply",
                   "constitution",
                   "declared_operators",
                   "max_beacon_rounds_per_block",
@@ -179,7 +182,7 @@
                 "anyOf": [
                   {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 0
                   },
                   {
                     "type": "boolean"

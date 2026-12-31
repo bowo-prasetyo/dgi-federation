@@ -183,7 +183,10 @@ def test_every_parameter_is_a_setting_a_rule_or_fixed():
     assert len(SETTINGS) == 10 and set(PERIODS) < set(RULES)
 
 
-@pytest.mark.parametrize("name", [*SETTINGS, *RULES, *OTHERS])
+COIN = ("coin", "coin_supply", "coin_new")  # not one at a time: tests/test_treasury.py
+
+
+@pytest.mark.parametrize("name", [n for n in (*SETTINGS, *RULES, *OTHERS) if n not in COIN])
 def test_a_change_takes_effect_in_its_block_and_no_other(name):
     c = Voting()
     now = c.m.rule(name)
@@ -991,10 +994,13 @@ def test_a_node_with_another_parameter_is_found_out_in_its_first_block():
     assert first(replace(genesis)) == want
     for name in (*SETTINGS, *RULES, *FIXED):
         now = getattr(genesis.params, name)
-        if name in ("validator_seats", "validator_term", "vote_extensions", "g_max", "e_max", "max_deadline_operation_bytes"):
+        if name in ("validator_seats", "validator_term", "vote_extensions", "g_max", "e_max", "max_deadline_operation_bytes", *COIN):
             continue  # not alone: the genesis is refused
         other = replace(genesis, params=replace(genesis.params, **{name: not now if isinstance(now, bool) else now - 1 if now > 5 else now + 1}))
         assert first(other) != want, name
+    coin = replace(genesis, params=replace(genesis.params, coin=True, coin_supply=600))
+    more = replace(coin, params=replace(coin.params, coin_supply=601)), replace(coin, params=replace(coin.params, coin_new=1))
+    assert len({want, first(coin), *map(first, more)}) == 4
     for change in ({"validator_criteria": DOC}, {"governance": replace(genesis.governance, constitution=NEW_TEXT)}):
         assert first(replace(genesis, **change)) != want
 

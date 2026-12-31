@@ -479,6 +479,13 @@ def _cmd_presidium(args: argparse.Namespace) -> int:
     return _report(args, lambda genesis, blocks, policy, logs: presidium(genesis, blocks))
 
 
+def _cmd_treasury(args: argparse.Namespace) -> int:
+    """How many coins there are and where, and what the treasury paid to whom (ADR 0019 §3.2)."""
+    from .treasury_report import treasury
+
+    return _report(args, lambda genesis, blocks, policy, logs: treasury(genesis, blocks))
+
+
 def _cmd_work(args: argparse.Namespace) -> int:
     """Every workflow, and what came of it (ADR 0018 §3.2 item 11)."""
     from .work_report import work
@@ -1023,6 +1030,8 @@ def main(argv: list[str] | None = None) -> int:
                            "nothing came of a call (ADR 0018)"), _cmd_presidium),
             ("work", ("every workflow and what came of it, from the blocks; exits with 1 if a result is disputed (ADR 0018)"),
              _cmd_work),
+            ("treasury", ("how many coins there are and where, every account, and every grant of the treasury with its votes, from "
+                          "the blocks; exits with 1 if a grant waits to be paid (ADR 0019)"), _cmd_treasury),
             ("contributions", ("what each owner did in each period: work, requests, storage, votes on blocks and in governance, "
                                "from the blocks (ADR 0019)"), _cmd_contributions)):
         p = sub.add_parser(name, help=about)
@@ -1037,7 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--period", type=int, metavar="BLOCKS", help="the length of a period (default: how often an office "
                                                                         "reports, by the genesis)")
             p.set_defaults(log=None)
-        elif name in ("admissions", "governance", "presidium", "work"):
+        elif name in ("admissions", "governance", "presidium", "work", "treasury"):
             p.set_defaults(log=None)
         else:
             p.add_argument("--log", action="append", metavar="GATEWAY=FILE",

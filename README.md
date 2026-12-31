@@ -19,7 +19,7 @@ This is a prototype for research and testing. No network runs it.
 | 3 | Operational and constitutional integration | Built: ADR [0010](docs/decisions/0010-authorization-gateways.md), [0011](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md), [0012](docs/decisions/0012-incident-containment-and-discovery.md) |
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
-| 6 | The economic layer | In progress: ADR [0019](docs/decisions/0019-the-economic-layer.md). The first of its four steps, a report of who contributed what, is built. There is no coin yet |
+| 6 | The economic layer | In progress: ADR [0019](docs/decisions/0019-the-economic-layer.md). Two of its four steps are built: a report of who contributed what, and a coin with a treasury, off by default. The coin pays for nothing yet |
 | 7 | A public federation | Not started |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
@@ -36,7 +36,7 @@ Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.
 
 Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
 
-- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 62 operations has a JSON Schema.
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 64 operations has a JSON Schema.
 - **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
 - **Validators.** A validator set that the validators themselves can change, with one key per validator and per-operator caps. How one gets in is part of Phase 5.
 - **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.
@@ -177,6 +177,12 @@ This says what each owner did in each period: roles taken, done and given up, wh
 
 ```bash
 dgi contributions --state-dir .dgi --network-id dgi-local-mock --period 100
+```
+
+A network can have a coin, which is off by default. All coins start in a treasury that nobody has a key to, and leave it only by a vote of both the validators and the members. A balance gives no vote, no seat and no better place in a draw. This shows all coins, accounts and grants ([ADR 0019 §11](docs/decisions/0019-the-economic-layer.md)):
+
+```bash
+dgi treasury --state-dir .dgi --network-id dgi-local-mock
 ```
 
 In this repository the nodes and the store share one process, so the gateway shows the rule and does not confine a hostile node ([ADR 0010 §4](docs/decisions/0010-authorization-gateways.md#4-what-it-proves-and-what-it-does-not)). A gateway of its own process does. Once the validators have approved it, run it beside a full CometBFT node that is not a validator ([ADR 0011 §3.2](docs/decisions/0011-gateways-on-the-ledger-and-the-network.md#32-on-the-network)):

@@ -190,7 +190,7 @@ TABLE = {
         "proposeRuleChange", "reviewRuleChange", "declareReady", "voteOnRuleChange", "proposeValidatorPower", "proposeValidatorRemoval",
         "proposeAffiliation", "rotateValidatorKey", "exitValidator", "declareAffiliation", "rotateKey", "reinstateNode",
         "standForOffice", "voteOnCandidate", "voteOnHolder", "leaveOffice", "announceAbsence", "publishStatement",
-        "answerStatement",
+        "answerStatement", "proposeTreasuryGrant", "voteOnTreasuryGrant",
         "revokeCapability", "containNodes", "releaseNodes", "stopWorkflow", "proposeGatewayPolicy", "exitGateway"], REFUSED),
 }
 

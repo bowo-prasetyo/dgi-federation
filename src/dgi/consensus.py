@@ -86,6 +86,7 @@ class ReportsError(ValueError):
 # its beacon round and its trial.
 MIN_SEATS, MIN_SEAT_POWER, CHANGE_BLOCKS = 4, 10, 12
 # The Presidium (ADR 0018), in the order in which terms end and in which a tie is decided.
+MAX_COINS = 9 * 10**15  # in millionths of a coin: a number that every JSON reader takes (ADR 0019 §3.2)
 OFFICES = ("research", "operations", "coordination", "security", "knowledge", "innovation", "ethics")
 
 
@@ -158,6 +159,12 @@ class ConsensusParams:
     office_term: int = 30000000
     office_terms_in_a_row: int = 2
     office_report_period: int = 2600000
+    # The coin (ADR 0019 §3.2), in millionths of one: whether there is one; how many there were when it began, all in the
+    # treasury; and how many new ones the treasury gets with each period of so many heights:
+    coin: bool = False
+    coin_supply: int = 0
+    coin_new: int = 0
+    coin_period: int = 2600000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
     node_suspension_max: int = 100000
@@ -278,11 +285,30 @@ def check_seats(genesis: Genesis) -> None:
                            "(ADR 0015 §12)")
 
 
+def check_coin(params: ConsensusParams) -> None:
+    if type(params.coin) is not bool:
+        raise GenesisError("coin must be true or false (ADR 0019 §3)")
+    if any(type(v) is not int or v < 0 for v in (params.coin_supply, params.coin_new)):
+        raise GenesisError("coin_supply and coin_new are whole numbers of millionths of a coin, and not negative")
+    if not params.coin:
+        if params.coin_supply or params.coin_new:
+            raise GenesisError("coin_supply and coin_new are 0 where there is no coin")
+        return
+    if not 0 < params.coin_supply <= MAX_COINS:
+        raise GenesisError(f"coin_supply says how many coins there are at the start, at most {MAX_COINS} millionths "
+                           "(ADR 0019 §3.2 item 5)")
+    if 12 * params.coin_new * 50 > params.coin_supply:
+        raise GenesisError(f"coin_new is at most {params.coin_supply // 600}: in twelve periods 2% of coin_supply "
+                           "(ADR 0019 §3.2 item 6)")
+
+
 def check_governance(genesis: Genesis) -> None:
     """The members of a genesis (ADR 0016 §3.4): enough of them, and none with a validator."""
     if genesis.governance is None:
         if genesis.params.presidium:
             raise GenesisError("a genesis with a Presidium names members: they vote on its candidates (ADR 0018 §3.1 item 4)")
+        if genesis.params.coin:
+            raise GenesisError("a genesis with a coin names members: they vote on what the treasury pays (ADR 0019 §3.2 item 8)")
         return
     named = genesis.governance.members
     if any(not (isinstance(o, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", o) and _is_key(k)) for o, k in named):
@@ -317,7 +343,7 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
                  "validator_terms_in_a_row", "min_members", "member_term", "setting_notice", "setting_voting",
                  "setting_wait", "rule_notice", "rule_voting", "rule_wait", "office_term", "office_terms_in_a_row",
-                 "office_report_period"):
+                 "office_report_period", "coin_period"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
@@ -328,6 +354,7 @@ def check_params(params: ConsensusParams, validators: int) -> None:
             raise GenesisError(f"rule_{period} must not be below setting_{period} (ADR 0016 §3.4)")
     validators = max(validators, check_terms(params))
     check_offices(params)
+    check_coin(params)
     if params.beacon_skew_ms >= params.beacon_margin_ms:
         raise GenesisError("beacon_skew_ms must be below beacon_margin_ms (ADR 0009 §3 item 10)")
     if params.max_beacon_rounds_per_block > params.g_max:

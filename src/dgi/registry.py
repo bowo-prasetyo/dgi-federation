@@ -151,6 +151,7 @@ from .state import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     _track,
 )
 from .statements import StatementRules
+from .treasury import TreasuryRules
 from .validators import ValidatorRules
 
 # Where a named drand round sorts among forced operations: after every role's (ADR 0009 §3 item 5).
@@ -247,6 +248,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "publishStatement": "the holder's term, by its first height, and the number of its statements in it, of which it must be "
                         "the next",
     "answerStatement": "the number of the owner's answers to the statement, of which it must be the next",
+    "proposeTreasuryGrant": "the number of the operator's proposals, of which it must be the next",
+    "voteOnTreasuryGrant": "the number of the operator's votes on the grant, of which it must be the next",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -324,7 +327,8 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, OfficeRules, StatementRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
+                   PresenceRules, OfficeRules, StatementRules, TreasuryRules, BeaconRules, RoleRules, CommitRevealRules, CalibrationRules,
+                   SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
     ``apply(operation, context)`` is deterministic: it does no I/O and reads no clock. It
@@ -396,6 +400,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._init_members()
         self._init_rules()
         self._init_offices()
+        self._init_treasury()
         self._bring_in([op for _, _, op, _ in validators] + list(self.state.governance_members))
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
@@ -439,7 +444,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._attested = set()
         self._block_ids = set()
         self.validator_updates, self._power_before = [], {}
-        self.member_events, self.rule_events, self.office_events = [], [], []
+        self.member_events, self.rule_events, self.office_events, self.treasury_events = [], [], [], []
         self._block_power_changed, self._block_start_total = {}, self._latest_total()
         if str(block.height) in self.state.schedule:
             # What is due now changes the state before any operation, so a validation kept by check() was
@@ -454,6 +459,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._run_members(self._block.height)  # ADR 0016 §3.1
         self._run_changes(self._block.height)  # and §3.2
         self._run_offices(self._block.height)  # ADR 0018 §3.1
+        self._run_grants(self._block.height)  # ADR 0019 §3.2
         self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
@@ -771,6 +777,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._presence_handlers(),
             **self._office_handlers(),
             **self._statement_handlers(),
+            **self._treasury_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -1003,6 +1010,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_presence()  # ADR 0017
         self.check_offices()  # ADR 0018
         self.check_statements()
+        self.check_treasury()  # ADR 0019
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.

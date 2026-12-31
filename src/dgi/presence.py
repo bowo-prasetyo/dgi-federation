@@ -61,7 +61,11 @@ class PresenceRules:
         if operation in WHILE_AWAY or not isinstance(body, dict):
             return
         op = self._sender(body)
-        if op is not None and self.is_away(op):
+        if op is not None:
+            self._not_left(op)
+
+    def _not_left(self, op: str) -> None:
+        if self.is_away(op):
             raise _error(f"operator {op} left the network at height {self.state.operator_presence[op]['away_since']}: "
                          "until it comes back with joinNetwork, it only finishes what it has begun (ADR 0017 §3.1 item 5)")
 
@@ -113,6 +117,7 @@ class PresenceRules:
             cid = state.rule_proposers.get(op, {}).get("open")
             if cid is not None:  # one already accepted is no longer its proposer's, and goes on
                 self._end_change(cid, WITHDRAWN, f"operator {op}, which proposed it, left the network")  # type: ignore[attr-defined]
+            self._withdraw_grant(op)  # type: ignore[attr-defined]
             for gid in [g for g, r in state.gateways.items() if r["operator_id"] == op]:
                 self._stop_gateway(gid, h)  # type: ignore[attr-defined]
             state.authorization_epoch += 1
@@ -142,6 +147,7 @@ class PresenceRules:
         still += [p["proposer"] for book in (s.validator_proposals, s.member_removals) for p in book.values()]
         still += [c["proposer"] for c in s.rule_changes.values() if not c["accepted"]]
         still += [c["operator_id"] for c in s.office_candidacies.values()]
+        still += [g["proposer"] for g in s.treasury_grants.values() if not g["accepted"]]
         if found := sorted(away & {*still, *s.governance_members}):
             raise RuntimeError(f"operator {found[0]} is away, and takes part")
 

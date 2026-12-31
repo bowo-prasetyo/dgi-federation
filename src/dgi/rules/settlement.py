@@ -54,6 +54,7 @@ class SettlementRules:
         deadline (§11.5.2 item 1, Revision 7), and count the reveal deadlines that passed for the
         missed-reveal gate (§11.4 item 3). Neither needs an operation, and none can prevent it."""
         self._change_rules(height)  # type: ignore[attr-defined]  (ADR 0016 §3.2 item 13: for the whole block)
+        self._run_treasury(height)  # type: ignore[attr-defined]  (a coin or a period of the treasury begins, ADR 0019 §3.2)
         for kind, wid, *extra in self.state.schedule.pop(str(height), []):
             if kind == "calibration":  # its reveal window passed (Amendment 14, §31.3 item 5)
                 cset = self.state.calibration_sets[wid]
@@ -84,6 +85,8 @@ class SettlementRules:
             if self._office_schedule(kind, wid):  # type: ignore[attr-defined]  (a candidacy for an office ends, ADR 0018)
                 continue
             if self._rule_schedule(kind, wid, height):  # type: ignore[attr-defined]  (a vote on a change opens or is counted)
+                continue
+            if self._treasury_schedule(kind, wid, height):  # type: ignore[attr-defined]  (a grant is counted, or paid)
                 continue
             if kind == "assignment":  # its assignment window passed (Amendment 15, §32.3 item 1)
                 wf = self.state.workflows.get(wid)

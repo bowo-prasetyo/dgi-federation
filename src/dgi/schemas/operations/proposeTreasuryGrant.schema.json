@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/proposeTreasuryGrant.schema.json",
+  "title": "proposeTreasuryGrant",
+  "description": "A member, or an operator with a validator, proposes what the treasury pays to whom (ADR 0019 \u00a73.2 item 7).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_hash",
+        "network_id",
+        "number",
+        "operator_id",
+        "payments",
+        "purpose"
+      ],
+      "properties": {
+        "document_hash": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
+        },
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "payments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "amount",
+              "operator_id"
+            ],
+            "properties": {
+              "amount": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "In millionths of a coin."
+              },
+              "operator_id": {
+                "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+              }
+            }
+          }
+        },
+        "purpose": {
+          "enum": [
+            "gateways_and_storage",
+            "research",
+            "security",
+            "software",
+            "validators",
+            "work_requests"
+          ]
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}
