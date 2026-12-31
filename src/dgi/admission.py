@@ -234,6 +234,7 @@ class AdmissionRules:
         known = self.state.operators.get(op)
         if known is not None and known != okey:
             raise _error(f"operator {op} is bound to a different key")
+        self.signing_key(op)  # type: ignore[attr-defined]
         if known is None:
             if self.checker_operators.get(op, okey) != okey:  # type: ignore[attr-defined]
                 raise _error(f"operator {op} is bound to a different key by the genesis")

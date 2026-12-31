@@ -15,6 +15,7 @@ from test_gateway import OKEYS, world  # noqa: F401  (a fixture)
 from test_ledger_gateways import Rules, entry, keys_of
 from test_rule_changes import Voting
 from test_settlement import Flow, number_task
+from test_transfers import Passing
 from test_validators import NET, Chain, key
 
 from dgi import branching
@@ -23,7 +24,8 @@ from dgi.gateway import ALLOWED, REFUSED
 from dgi.gateway.notices import NoticeRefused
 from dgi.keys import KeyPair
 from dgi.operator_keys import ROTATE, build_operator_key_rotation
-from dgi.registry import RegistryError
+from dgi.provenance import ModelProvenance, NodeSpec, RuntimeProvenance
+from dgi.registry import RegistryError, build_activation, build_registration
 from dgi.validators import proposal_id
 
 NEW, NEWER = key("a new key"), key("a newer key")
@@ -98,8 +100,6 @@ def test_a_replaced_key_is_never_used_again_for_anything():
     nid, was = n.node(1, operator=1), n.okeys[1]
     replaces(n, "op-1")
     n.refused("rotateKey", n.rotate(nid, was, operator=1), "has been replaced")
-    from dgi.provenance import ModelProvenance, NodeSpec, RuntimeProvenance
-    from dgi.registry import build_registration
     spec = NodeSpec(node_id="n-9", operator_id="op-1", role="hypothesis", model=ModelProvenance("m", "fam", "mock"), runtime=RuntimeProvenance("rt", "1"))
     n.refused("registerNode", build_registration(NET, spec, NEW, was), "has been replaced")
     n.refused("registerNode", build_registration(NET, spec, was, key("n9")), "bound to a different key")
@@ -132,6 +132,105 @@ def test_two_operators_with_one_key_each_replace_it():
     c.ok(rotation(c, "twin", NEWER, old=shared))
     assert dict(c.m.state.former_operator_keys) == {shared.public: {"op-1": c.height - 1, "twin": c.height}}
     assert c.m.had_key("twin", shared.public) and c.m.keys_held("twin") == [NEWER.public, shared.public]
+
+
+def twins(c, *ops: str, of: str) -> None:
+    """More operators with the key of ``of``: each comes with a node, as anybody can who has that key."""
+    for op in ops:
+        c.keys[op] = c.okey(of)
+        spec = NodeSpec(node_id=f"node-of-{op}", operator_id=op, role="hypothesis", model=ModelProvenance("m", "fam", "mock"),
+                        runtime=RuntimeProvenance("rt", "1"))
+        c.ok(("registerNode", build_registration(NET, spec, c.okey(op), key(f"node of {op}"))))
+
+
+def test_a_key_that_two_had_signs_only_its_replacement_once_one_has_replaced_it():
+    """The other operator is one signature away from doing everything again (§16). That each operation is refused is checked in every
+    test file (``check_replaced_key``)."""
+    c = Passing()
+    twins(c, "twin", of="a")
+    c.gives(twin=500)
+    old, send = c.okey("a"), lambda: c.sends("twin", "b", 100)
+    c.ok(send())
+    replaces(c, "a")
+    match = "the key of operator twin was another operator's too"
+    c.refused(*send(), match)
+    c.refused(*c.says("twin", None), match)
+    c.refused(*test_leaving.leave(c, "twin", old), match)
+    c.refused("activateNode", build_activation(NET, "node-of-twin", old), match)
+    # In one block: what comes before the replacement is refused, and what comes after it is taken.
+    was = send()
+    c.keys["twin"] = NEWER
+    results = c.block(was, rotation(c, "twin", NEWER, old=old), was, send())
+    assert [r.applied for r in results] == [False, True, False, True]
+    assert c.held_coins["twin"] == 300 and c.held_coins["b"] == 210
+
+
+def test_nor_does_it_let_another_operator_into_a_group():
+    c = Voting()
+    twins(c, "twin", of="m-1")
+    c.ok(c.says("m-1", "of-m"))
+    c.ok(c.says("m-2", "of-m", "m-1"))
+    replaces(c, "twin", NEWER)
+    c.refused(*c.says("m-3", "of-m", "m-1"), "the key of operator m-1 was another operator's too")
+    replaces(c, "m-1")
+    c.ok(c.says("m-3", "of-m", "m-1"))
+
+
+def test_an_operator_that_is_away_replaces_a_key_that_two_had_before_it_comes_back():
+    c = Voting()
+    twins(c, "twin", of="m-1")
+    c.ok(test_leaving.leave(c, "twin", c.okey("twin")))
+    replaces(c, "m-1")
+    c.refused(*test_leaving.join(c, "twin", c.okey("twin")), "another operator's too")
+    replaces(c, "twin", NEWER)
+    c.ok(test_leaving.join(c, "twin", NEWER))
+
+
+@pytest.mark.parametrize("first", ["m-1", "twin"])
+def test_operators_that_had_one_key_still_have_one_owner(first):
+    c = Voting(term=1000)
+    twins(c, "twin", of="m-1")
+    c.refused(test_members.APPLY, c.asks("twin"), "operator m-1 has the same key")
+    replaces(c, first)
+    second = {"m-1": "twin", "twin": "m-1"}[first]
+    if first == "twin":
+        c.refused(test_members.APPLY, c.asks("twin"), "operator m-1 is a member")
+    replaces(c, second, NEWER)
+    c.refused(test_members.APPLY, c.asks("twin"), "operator m-1 is a member")
+    # One that comes with the key that one of them has now, and one more after that: all have one owner.
+    twins(c, "third", of="twin")
+    replaces(c, "twin", key("another new key"))
+    replaces(c, "third", key("a third key"))
+    assert c.m.shared_a_key({"third"}) == {"m-1", "twin", "third"} and c.m.shared_a_key({"m-2"}) == {"m-2"}
+    c.refused(test_members.APPLY, c.asks("third"), "operator m-1 is a member")
+    # Once the member isn't one any more, one of the others can apply, and only one.
+    c.ok(c.leaving("m-1"))
+    c.ok((test_members.APPLY, c.asks("third")))
+    c.refused(test_members.APPLY, c.asks("twin"), "operator third has an application open")
+    c.refused(test_members.APPLY, c.asks("m-1"), "operator third has an application open")
+
+
+def test_who_only_shares_a_key_with_nobody_important_can_apply():
+    """Or whoever has a stolen key could keep its owner out for good, with an operator that does nothing."""
+    c = Voting()
+    twins(c, "a", of="b")  # b isn't registered: a comes first
+    twins(c, "twin", of="a")
+    replaces(c, "twin")
+    replaces(c, "a", NEWER)
+    c.ok((test_members.APPLY, c.asks("a")))
+
+
+def test_a_member_of_the_same_owner_is_seen_when_the_votes_are_counted_too():
+    c = Voting()
+    c.strangers("a")
+    aid = c.m.state.member_applicants["a"]["open"]
+    c.m.state.former_operator_keys[key("once theirs").public] = {"a": 1, "m-1": 1}
+    c.pass_until(c.height + 12)
+    c.say(aid, 1, 2, 3, 4, 5)
+    assert aid in c.m.state.member_applications and "a" not in c.held
+    del c.m.state.former_operator_keys[key("once theirs").public]
+    c.ok()
+    assert "a" in c.held
 
 
 # -- what names an operator's key elsewhere -----------------------------------------------------------------------------------------------------

@@ -175,7 +175,7 @@ class IncidentRules:
             if rec.operator_id != body["operator_id"]:
                 raise _error(f"node {rec.node_id} is operator {rec.operator_id}'s: an operator contains only its own "
                              "nodes (ADR 0012 §3.2 item 6)")
-        if not verify(self.state.operators[body["operator_id"]], self.network_id, purpose, body,
+        if not verify(self.signing_key(body["operator_id"]), self.network_id, purpose, body,  # type: ignore[attr-defined]
                       payload["operator_signature"]):
             raise _error("invalid operator signature")
 

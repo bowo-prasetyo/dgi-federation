@@ -180,7 +180,7 @@ class NodeRules:
         if body["operator_id"] != rec.operator_id:
             raise _error(f"node {rec.node_id} is operator {rec.operator_id}'s; only its operator signs this "
                          "(ADR 0007 §36.3 item 2)")
-        if not verify(self.state.operators[rec.operator_id], self.network_id, purpose, body,
+        if not verify(self.signing_key(rec.operator_id), self.network_id, purpose, body,  # type: ignore[attr-defined]
                       payload["operator_signature"]):
             raise _error("invalid operator signature")
         return rec
@@ -191,7 +191,7 @@ class NodeRules:
             raise _error("the genesis names no validator operators: there is no one to approve "
                          "(ADR 0007 §34.3 item 1)")
         op = body["operator_id"]
-        key = self.state.operators.get(op) if isinstance(op, str) else None
+        key = self.signing_key(op) if isinstance(op, str) else None  # type: ignore[attr-defined]
         if key is None or not verify(key, self.network_id, purpose, body, payload["operator_signature"]):
             raise _error("invalid operator signature")
         if not self._has_active_validator(op):  # type: ignore[attr-defined]
@@ -531,7 +531,7 @@ class NodeRules:
         rec = self.node(body["node_id"])
         if rec.status != "Registered":
             raise RegistryError(f"cannot activate node in state {rec.status}")
-        operator_key = self.state.operators[rec.operator_id]
+        operator_key = self.signing_key(rec.operator_id)  # type: ignore[attr-defined]
         if not verify(operator_key, self.network_id, "activateNode", body, payload.get("operator_signature", "")):
             raise RegistryError("invalid operator signature on activation")
 
@@ -550,7 +550,7 @@ class NodeRules:
         if body["network_id"] != self.network_id:
             raise RegistryError("provenance update for a different network")
         rec = self.node(body["node_id"])
-        if not verify(self.state.operators[rec.operator_id], self.network_id, "updateProvenance", body,
+        if not verify(self.signing_key(rec.operator_id), self.network_id, "updateProvenance", body,  # type: ignore[attr-defined]
                       payload["operator_signature"]):
             raise RegistryError("invalid operator signature on provenance update")
         if (body["previous_model_provenance_id"], body["previous_runtime_provenance_id"]) != \

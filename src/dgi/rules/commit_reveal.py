@@ -107,7 +107,7 @@ class CommitRevealRules:
             raise RegistryError(f"requester {rid} is bound to a different key")
         if not isinstance(op, str) or op not in self.state.operators:
             raise RegistryError(f"operator {op} is not registered")
-        if not verify(self.state.operators[op], self.network_id, "registerRequester", body,
+        if not verify(self.signing_key(op), self.network_id, "registerRequester", body,  # type: ignore[attr-defined]
                       payload["operator_signature"]):
             raise RegistryError("invalid operator signature")
         if not isinstance(rkey, str) or not verify(rkey, self.network_id, "registerRequester/proof-of-possession",
