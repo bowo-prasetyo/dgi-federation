@@ -201,7 +201,7 @@ def test_operators_that_had_one_key_still_have_one_owner(first):
     twins(c, "third", of="twin")
     replaces(c, "twin", key("another new key"))
     replaces(c, "third", key("a third key"))
-    assert c.m.shared_a_key({"third"}) == {"m-1", "twin", "third"} and c.m.shared_a_key({"m-2"}) == {"m-2"}
+    assert c.m.of_owner(c.m.group_of("third"), c.keys) == ["m-1", "third", "twin"] and c.m.of_owner("m-2", c.keys) == ["m-2"]
     c.refused(test_members.APPLY, c.asks("third"), "operator m-1 is a member")
     # Once the member isn't one any more, one of the others can apply, and only one.
     c.ok(c.leaving("m-1"))
@@ -226,7 +226,7 @@ def test_a_member_of_the_same_owner_is_seen_when_the_votes_are_counted_too():
     aid = c.m.state.member_applicants["a"]["open"]
     c.m.state.former_operator_keys[key("once theirs").public] = {"a": 1, "m-1": 1}
     c.pass_until(c.height + 12)
-    c.say(aid, 1, 2, 3, 4, 5)
+    c.say(aid, 0, 2, 3, 4, 5)
     assert aid in c.m.state.member_applications and "a" not in c.held
     del c.m.state.former_operator_keys[key("once theirs").public]
     c.ok()

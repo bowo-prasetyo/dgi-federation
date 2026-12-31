@@ -11,7 +11,7 @@ from typing import Any
 from .admission import ANSWER, CHALLENGE, WITHDRAW
 from .admission import VOTE as VALIDATOR_VOTE
 from .admissions_report import EXPIRED, NOTICE, VOTING, WITHDRAWN
-from .affiliations import KINDS, dependencies_of, evidence_level, owners
+from .affiliations import KINDS, dependencies_of, evidence_level
 from .canonical import hash_value
 from .consensus import Genesis
 from .gateway.reconcile import replay
@@ -224,8 +224,8 @@ def governance(genesis: Genesis, blocks: Iterable[dict[str, Any]]) -> dict[str, 
             "applications": list(book.applications.values()), "removals": list(book.removals.values()), "voters": voters,
             "count": {"members": len(standing), "counting": len(counted), "needed": machine.params.min_members,
                       "from_the_genesis": sum(state.governance_members[op]["since"] == genesis.start for op in counted),
-                      "validator_owners": len(owners(state, (r["operator_id"] for r in state.validators.values()
-                                                             if power_at(r, height) > 0)))},
+                      "validator_owners": len({machine.group_of(r["operator_id"]) for r in state.validators.values()
+                                           if power_at(r, height) > 0})},
             "never_accepted_a_newcomer": [op for op, mine in voters.items() if (votes := [
                 v["vote"] for v in mine["on"] if v["ballot_id"] in book.applications]) and "yes" not in votes]}
         if machine.too_few(counted):

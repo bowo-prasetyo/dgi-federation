@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .affiliations import members as operators_in
 from .canonical import hash_value
 from .consensus import OFFICES, Governance, office_lead
 from .keys import KeyPair
@@ -143,10 +142,10 @@ class OfficeRules:
 
     def office_terms(self, operator_id: str, height: int) -> int:
         """In a row, of its owner, through whichever of its operators. A full term outside starts the count again (item 6)."""
-        group = self.state.validator_affiliations.get(operator_id, {}).get("group")
-        served = [self.state.office_served.get(op) for op in {operator_id, *(operators_in(self.state, group) if group else ())}]
-        return max((s["terms"] for s in served if s is not None
-                    and (s["left"] is None or height < s["left"] + self.params.office_term)), default=0)
+        book = self.state.office_served
+        served = [book[op] for op in self.of_owner(self.group_of(operator_id), book)]  # type: ignore[attr-defined]
+        return max((s["terms"] for s in served
+                    if (s["left"] is None or height < s["left"] + self.params.office_term)), default=0)
 
     def candidate_tally(self, candidacy: dict[str, Any], counted: list[str]) -> dict[str, Any]:
         """More than half of all members that count, but for the candidate's own owner (item 4)."""
@@ -198,8 +197,7 @@ class OfficeRules:
                          "(ADR 0018 §3.1 item 2)")
         if not self._has_a_node(op, h):
             raise _error(f"operator {op} runs no active node: an office is for one that does (ADR 0018 §3.1 item 2)")
-        group = self.state.validator_affiliations.get(op, {}).get("group")
-        for o in sorted({op, *(operators_in(self.state, group) if group else ())}):
+        for o in self.of_owner(self.group_of(op), self.state.office_candidates):  # type: ignore[attr-defined]
             if self.state.office_candidates.get(o, {}).get("open") is not None:
                 raise _error(f"operator {o} is a candidate already: an owner stands once at a time")
         cid = candidacy_id(body)
@@ -364,6 +362,9 @@ class OfficeRules:
             self._draw_office(struck, eligible, height)
         else:
             self._list_office(eligible, height)
+        held = [o["holder"] for _, o in self._offices() if o["holder"] is not None]
+        if len(held) != len({self.group_of(op) for op in held}):  # type: ignore[attr-defined]
+            raise RuntimeError("an owner holds two offices")
 
     def _check_holders(self, eligible: set[str], height: int) -> None:
         """Whoever may no longer hold an office, or take one next, is out (item 8)."""
@@ -472,9 +473,9 @@ class OfficeRules:
             raise RuntimeError("the offices differ from those of the rules")
         if not s.offices and (s.office_candidacies or s.office_supported):
             raise RuntimeError("somebody stands for an office, and there is none")
+        # That an owner has one office is not asked here: a state of the release before §17 of ADR 0019 can say otherwise, until
+        # the next block puts it right.
         held = [o["holder"] for o in s.offices.values() if o["holder"] is not None]
-        if len(held) != len({self.group_of(op) for op in held}):  # type: ignore[attr-defined]
-            raise RuntimeError("an owner holds two offices")
         if set(held) != {op for op, r in s.office_served.items() if r["left"] is None}:
             raise RuntimeError("office_served differs from the holders")
         if any(self.is_away(op) for op in held):  # type: ignore[attr-defined]

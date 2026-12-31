@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .affiliations import members
 from .canonical import hash_value
 from .validators import latest_power
 
@@ -71,10 +70,10 @@ class SeatRules:
 
     def terms_in_a_row(self, operator_id: str, height: int) -> int:
         """Of its owner, through whichever of its operators. A full term outside starts the count again."""
-        group = self.state.validator_affiliations.get(operator_id, {}).get("group")
-        served = [self.state.validator_served.get(op) for op in {operator_id, *(members(self.state, group) if group else ())}]
-        return max((s["terms"] for s in served if s is not None
-                    and (s["left"] is None or height < s["left"] + self.params.validator_term)), default=0)
+        book = self.state.validator_served
+        served = [book[op] for op in self.of_owner(self.group_of(operator_id), book)]  # type: ignore[attr-defined]
+        return max((s["terms"] for s in served
+                    if (s["left"] is None or height < s["left"] + self.params.validator_term)), default=0)
 
     @staticmethod
     def due_since(seat: dict[str, Any], height: int) -> int | None:

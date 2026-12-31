@@ -18,7 +18,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from . import affiliations
-from .affiliations import members, owner, owner_of
+from .affiliations import members
 from .canonical import hash_value
 from .consensus import (
     ConsensusParams,
@@ -215,12 +215,6 @@ class ValidatorRules:
             if p > 0:
                 out[rec["operator_id"]] = out.get(rec["operator_id"], 0) + p
         return out
-
-    def group_of(self, operator_id: str) -> str:
-        """What an operator counts as: its group, or itself where it stands alone (ADR 0014 §3.1 item 1)."""
-        if operator_id in self._declaring:  # what it says in the application being checked (ADR 0015)
-            return owner(operator_id, self._declaring[operator_id])
-        return owner_of(self.state, operator_id)
 
     def set_rules_broken(self, changes: dict[str, int]) -> str | None:
         """Why the set, with ``changes`` (key -> new power) on top of every change applied so far,

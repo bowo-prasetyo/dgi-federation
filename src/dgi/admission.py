@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from .affiliations import members, silent
+from .affiliations import silent
 from .canonical import hash_value
 from .keys import KeyPair, decode_public_key, verify
 from .rules import _IDENTIFIER
@@ -171,9 +171,9 @@ class AdmissionRules:
             raise _error("power must be a positive integer")
         h = self._exec_height()  # type: ignore[attr-defined]
         self._application_ends(body["valid_until"], h)
-        self._no_other(op, group)
         self._declaring[op] = group
         try:
+            self._no_other(op)
             broken = self._seat_refused(op, again, body["power"]) if self.has_terms else \
                 self._would_break(vkey, op, body["power"])  # type: ignore[attr-defined]
         finally:
@@ -249,9 +249,9 @@ class AdmissionRules:
         if not verify(okey, self.network_id, purpose, body, signature):
             raise _error("invalid operator signature")
 
-    def _no_other(self, op: str, group: str | None) -> None:
+    def _no_other(self, op: str) -> None:
         """One application of an owner at a time, its trial included."""
-        for o in {op, *(members(self.state, group) if group else ())}:
+        for o in self.of_owner(self.group_of(op), self.state.validator_applicants):  # type: ignore[attr-defined]
             if self.state.validator_applicants.get(o, {}).get("open") is not None:
                 raise _error(f"operator {o} has an application open: an owner has one at a time (ADR 0015 §3.1 item 1)")
 

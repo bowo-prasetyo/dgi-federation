@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31). §16 corrects it for two operators that had one key.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is accepted (2026-12-31). §16 corrects it for two operators that had one key, and §17 counts them as one owner in all of governance.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -502,7 +502,7 @@ These numbers are as made up as those of §2.3. `tests/test_circulation.py` prin
 
 - **A key that was replaced signs only one thing: `rotateOperatorKey`,** for another operator that still has it. After that this operator can do everything again, from the next operation on. It works while the operator is away too.
 - **All rules ask one function which key signs for an operator** (`signing_key` in `src/dgi/operator_keys.py`). Before, a dozen places read the key themselves. The registrations that bring a key along already refused a replaced one.
-- **Operators that have or had a key in common have one owner,** as far as membership goes, also through a third one. If one is a member or has an application open, no other can apply. This is asked again when the votes are counted.
+- **Operators that have or had a key in common have one owner,** as far as membership goes, also through a third one. (§17 makes this so for all of governance: here it was asked only of new applications.) If one is a member or has an application open, no other can apply. This is asked again when the votes are counted.
 - **That another operator once had the key isn't enough to refuse an application.** Otherwise a thief could register an operator with a stolen key, and so keep the owner out for good.
 
 Two operators can still start with one key. It shows at least that they have one owner.
@@ -516,4 +516,39 @@ Two operators can still start with one key. It shows at least that they have one
 - **Whoever has the old key can still replace it for the other operator first.** Both should be replaced at once.
 - **A thief who becomes a member with a stolen key** keeps its owner from becoming one, until the members remove the thief.
 - **If a listed checker operator that isn't registered yet has the same key,** it can't register once that is replaced. It can't replace the key either, so a vote has to change the list.
+- **All nodes of a network have to run the same release,** since the rules changed.
+
+## 17. Correction: operators that had one key are one owner in all of governance
+
+**Status:** built on 2026-12-31, at the owner's request. The owner found the first case. The other two were found while it was reproduced.
+
+**The gap.** §16 asks whether two operators had one key only when one of them applies to become a member. Every other rule went by the declared group alone. So:
+
+| Case | What happened |
+|---|---|
+| Two operators that had one key were both let in as members by the release before §16 | both counted, for `min_members`, for thresholds, and on each other's removal |
+| An operator with the same key as a member gets a validator | both counted, one in each group, though an owner with a validator has no vote as a member (ADR 0016 §3.1 item 2) |
+| A grant pays an operator with the same key as a member | that member's yes was taken, though nobody says yes to a grant that pays its own owner (§11.2) |
+
+The last two needed no upgrade.
+
+**What was built**
+
+- **All rules of governance ask one function who the owner is** (`group_of`, now in `src/dgi/operator_keys.py`). An owner is a declared group, or an operator that stands alone, together with all that it has or had a key in common with, and so on from there.
+- **It covers** which members count and who votes on whom, applications of members and validators, the power of an owner, seats and terms, reviews and proposals of rules, grants, and the Presidium's candidates, offices and statements.
+- **Nothing in the ledger is rewritten.** Of two members of one owner, the one that has been a member longest counts, and the other rests until the first has left. If too few count then, the validators decide on applications, as they always do in that case.
+- **Of two offices that one owner has, it keeps the one held longest.** The other becomes empty in the next block. A state in which an owner still has two is accepted, also from a snapshot. The check of a state used to refuse two offices of one owner. With the wider meaning of an owner, a node could then not have started from such a snapshot.
+- **Of two seats that one owner has, it can't renew the first whose term ends.** After that it has one.
+
+**What stays by the declared group alone: work and gateways.** Whoever has a stolen key can register an operator with it, and needs nobody's consent. If that counted there, the thief could keep the owner out of the solvers' draw, or its gateway off the list. In governance the thief's operator has no such effect until others vote it in.
+
+Two stolen keys don't make one owner of two operators that exist already. An operator's new key must be one that nobody has, so only a new operator can start with a key of another.
+
+**Tests.** `tests/test_one_owner.py` has the three cases and one for each rule that asks who an owner is. 30 faults were put into the code one at a time. Four weren't found at first: two in when the index of shared keys is built again, one in an owner that is linked by a group and a key, and one in a number of the report. The tests now find all. The suite passes: 2,799 tests and one skipped, and the 130 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.
+
+**What stays open**
+
+- **A thief who is voted in with a stolen key,** as a member or a validator, can make the real owner's membership rest, until the thief is removed.
+- **While a thief's application is open, the owner can't apply,** for a seat as well as for a membership. It ends at the latest after `application_life`, but the thief can open another.
+- **What one owner was let in with before counts less from the first block of this release on.** So a network that had such members should look at `min_members` first: if too few count, no rule can change until there are enough.
 - **All nodes of a network have to run the same release,** since the rules changed.

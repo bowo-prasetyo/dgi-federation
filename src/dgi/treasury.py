@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .affiliations import owners, silent
+from .affiliations import silent
 from .canonical import hash_value
 from .consensus import MAX_COINS, ConsensusParams, GenesisError
 from .keys import KeyPair
@@ -144,7 +144,7 @@ class TreasuryRules:
 
     def _paid(self, grant: dict[str, Any]) -> set[str]:
         """The owners that a grant would pay."""
-        return owners(self.state, [p["operator_id"] for p in grant["payments"]])
+        return {self.group_of(p["operator_id"]) for p in grant["payments"]}  # type: ignore[attr-defined]
 
     def _over(self, payments: list[dict[str, Any]], before: int = 0) -> str | None:
         """Why the treasury can't pay this now, after ``before`` in the same period."""

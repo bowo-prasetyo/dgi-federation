@@ -13,7 +13,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .admission import REASON_CODES
-from .affiliations import members as operators_in
 from .canonical import hash_value
 from .consensus import GenesisError, Governance
 from .keys import KeyPair
@@ -143,14 +142,17 @@ class MemberRules:
         return {"yes": yes, "no": no, "of": len(voters), "enough": 3 * yes > 2 * len(voters) and not self.too_few(counted),
                 "not_voted": sorted(op for op in voters if op not in votes)}
 
-    def _of_one_owner(self, op: str, group: str | None) -> set[str]:
-        return self.shared_a_key({op, *(operators_in(self.state, group) if group else ())})  # type: ignore[attr-defined]
-
-    def _owner_is_member(self, op: str, group: str | None, height: int) -> str | None:
-        """The member that this operator's owner has already. Operators that had one key have one owner (ADR 0019 §16)."""
+    def _owner_is_member(self, op: str, height: int) -> str | None:
+        """The member that this operator's owner has already."""
         held = self.state.governance_members
-        return next((o for o in sorted(self._of_one_owner(op, group))
-                     if o in held and held[o]["until"] >= height), None)
+        return next((o for o in self.of_owner(self.group_of(op), held) if held[o]["until"] >= height), None)  # type: ignore[attr-defined]
+
+    def _no_other_member(self, op: str, height: int) -> None:
+        if other := self._owner_is_member(op, height):
+            raise _error(f"operator {other} is a member: an owner has one membership (ADR 0016 §3.1 item 3)")
+        for o in self.of_owner(self.group_of(op), self.state.member_applicants):  # type: ignore[attr-defined]
+            if self.state.member_applicants[o]["open"] is not None:
+                raise _error(f"operator {o} has an application open: an owner has one at a time (ADR 0016 §3.1 item 3)")
 
     # -- the operations -----------------------------------------------------------------------------------------
     def _member_body(self, payload: Any, keys: set[str], what: str) -> dict[str, Any]:
@@ -186,11 +188,11 @@ class MemberRules:
         self._application_ends(body["valid_until"], h)  # type: ignore[attr-defined]
         if twin := next((o for o, k in self.state.operators.items() if k == okey and o != op), None):
             raise _error(f"operator {twin} has the same key: they are one owner")
-        if other := self._owner_is_member(op, group, h):
-            raise _error(f"operator {other} is a member: an owner has one membership (ADR 0016 §3.1 item 3)")
-        for o in sorted(self._of_one_owner(op, group)):
-            if self.state.member_applicants.get(o, {}).get("open") is not None:
-                raise _error(f"operator {o} has an application open: an owner has one at a time (ADR 0016 §3.1 item 3)")
+        self._declaring[op] = group  # type: ignore[attr-defined]
+        try:
+            self._no_other_member(op, h)
+        finally:
+            del self._declaring[op]  # type: ignore[attr-defined]
         aid = member_application_id(body)
 
         def commit() -> None:
@@ -334,9 +336,8 @@ class MemberRules:
         apps = state.member_applications
         for aid in sorted(state.member_supported, key=lambda a: (apps[a]["applied_at"], a)):
             op = apps[aid]["operator_id"]
-            group = state.validator_affiliations.get(op, {}).get("group")
             tally = self.member_tally(apps[aid], counted, height)
-            if tally["enough"] and not self._owner_is_member(op, group, height):
+            if tally["enough"] and not self._owner_is_member(op, height):
                 self.member_events.append(("decided", aid, tally))
                 self._end_member_application(aid)
                 self._admit_member(op, height)

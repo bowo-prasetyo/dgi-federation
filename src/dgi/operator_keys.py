@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from .affiliations import owner, owner_of
 from .keys import KeyPair, decode_public_key, verify
 from .state import RegistryState
 from .validators import _error, _signed
@@ -30,6 +31,8 @@ class OperatorKeyRules:
     state: RegistryState
     network_id: str
     checker_operators: dict[str, str]
+    _declaring: dict[str, str | None]
+    _shared_keys: tuple[Any, ...] | None
 
     def not_a_former_key(self, *keys: str) -> None:
         for key in keys:
@@ -58,16 +61,42 @@ class OperatorKeyRules:
         return [k for k in (self.state.operators.get(op),) if k is not None] + \
             [k for k, held in self.state.former_operator_keys.items() if op in held]
 
-    def shared_a_key(self, operators: Iterable[str]) -> set[str]:
-        """These operators, and all that have or had a key in common with one of them, or with one found that way."""
-        holders: dict[str, set[str]] = {key: set(held) for key, held in self.state.former_operator_keys.items()}
-        for op, key in self.state.operators.items():
-            holders.setdefault(key, set()).add(op)
-        found, more = set(), set(operators)
+    def _with_one_key(self) -> list[set[str]]:
+        """The operators that have or had a key in common, for each such key. Kept until an operator or a former key changes."""
+        operators, former = self.state.operators, self.state.former_operator_keys
+        kept = self._shared_keys
+        # The dicts themselves are kept too: those of another state are never taken for these.
+        if kept is None or kept[0] is not operators or kept[1] is not former or kept[2] != (operators.noted, former.noted):  # type: ignore[attr-defined]
+            holders: dict[str, set[str]] = {key: set(held) for key, held in former.items()}
+            for op, key in operators.items():
+                holders.setdefault(key, set()).add(op)
+            kept = self._shared_keys = (operators, former, (operators.noted, former.noted),  # type: ignore[attr-defined]
+                                        [held for held in holders.values() if len(held) > 1])
+        return kept[3]
+
+    def _declared_owner(self, op: str) -> str:
+        if op in self._declaring:  # what it says in the application being checked (ADR 0015)
+            return owner(op, self._declaring[op])
+        return owner_of(self.state, op)
+
+    def group_of(self, operator_id: str) -> str:
+        """The owner that an operator counts for in every rule on votes, members, validators and offices: its group, or itself
+        where it stands alone (ADR 0014 §3.1 item 1), and all whose operators have or had a key in common with one of
+        those (ADR 0019 §17). Work and gateways go by the group alone (``affiliations.owner_of``): there, whoever has a stolen
+        key could shut its owner out with an operator that nobody voted for."""
+        own = self._declared_owner(operator_id)
+        shared = self._with_one_key()
+        if not shared or own == operator_id and not any(operator_id in held for held in shared):
+            return own
+        links, found, more = [{self._declared_owner(op) for op in held} for held in shared], set(), {own}
         while more:
             found |= more
-            more = {op for held in holders.values() if len(held) > 1 and held & more for op in held} - found
-        return found
+            more = {o for link in links if link & more for o in link} - found
+        return min(found)
+
+    def of_owner(self, who: str, operators: Iterable[str]) -> list[str]:
+        """Those of ``operators`` that count for this owner."""
+        return sorted(op for op in operators if self.group_of(op) == who)
 
     def _validate_operator_key_rotation(self, payload: Any):
         body = self._body(payload, {"network_id", "operator_id", "new_key"},  # type: ignore[attr-defined]
