@@ -42,6 +42,7 @@ from dgi.operations import (
     expiring_workflow_id,
     latest_register_by,
 )
+from dgi.orderer import encode_operation
 from dgi.payments import SHARES, UNATTESTED
 from dgi.registry import RegistryError
 from dgi.tasks import load_tasks
@@ -366,6 +367,31 @@ def test_answers_that_no_checker_attests_are_paid_in_the_end(cfg):  # noqa: F811
     assert f.cr["outcomes_settled_at"] is not None and paid(f.fed, f.wid) == solved
     f.submit()
     assert paid(f.fed, f.wid) == solved and f.fed.registry.machine.book.work[f.wid]["returned"] == 0
+
+
+def test_a_workflow_that_is_registered_and_stopped_in_one_block_has_ended(monkeypatch):
+    """Its lock is in the state at the end of no block, and the report says when it ended all the same (ADR 0019 §14)."""
+    w, sent = World(monkeypatch), []
+    wid = w.fed.workflow._workflow_id(w.tasks[1])
+
+    def keep(payload: dict) -> None:
+        sent.append(payload)
+        raise InterruptedError
+
+    monkeypatch.setattr(w.registry, "register_workflow", keep)
+    with pytest.raises(InterruptedError):
+        w.fed.workflow._assign(w.tasks[1], wid)
+    before, why = balance(w.fed), stop(w, wid)
+    block, results = w.chain._make([encode_operation(w.net, *op) for op in (
+        ("registerWorkflow", sent[0]), ("stopWorkflow", why),
+        *(("approveValidatorChange", a) for a in w.approvals("stopWorkflow", why, 0, 1, 2)))])
+    assert not any(r.code for r in results)
+    assert w.registry.workflow(wid).ended_at == block.height and balance(w.fed) == before - FEE
+    w.blocks(2)
+    app = w.chain.app
+    rows = {r["workflow_id"]: r for r in treasury(app.genesis, app.store.records())["work"]}
+    assert (rows[wid]["registered_at"], rows[wid]["ended_at"], rows[wid]["returned"]) == (block.height, block.height, 3 * PRICE)
+    assert rows[w.wid]["ended_at"] is None  # the other one still runs
 
 
 @pytest.mark.parametrize("outcome", ["failed", "passed", "skipped"])

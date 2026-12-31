@@ -407,3 +407,15 @@ Who gets what is as in item 12.
 - **A requester pays for wrong answers too.** The money goes to the treasury, not back to it.
 - **Coins can't be passed on yet.** That is step 4, with replacing an operator's key.
 - **Every network's state changes,** so all nodes of a network have to run the same release.
+
+## 14. Correction: a workflow that starts and ends in one block has ended
+
+**Status:** built on 2026-12-31, at the owner's request. The owner found it.
+
+**The gap.** `dgi treasury` saw that a workflow had ended when its coins were locked after one block and no longer after the next. A workflow that was registered and stopped by the validators in the same block is locked after neither. The report showed what was paid and given back, but the workflow as still running, for good. The state, all balances and all totals were right.
+
+**What was built.** The report notes a workflow as under way as soon as its coins are locked, not at the end of the block. No rule, state or app hash changes.
+
+It doesn't go by the money that is given back, since a workflow whose roles were all paid ends without any.
+
+**Tests** (`tests/test_payments.py`): a registration, a proposal to stop it and three approvals in one block. The check after every block of these tests is stricter too: a workflow has an end in the report exactly when its coins are no longer locked. The new test fails with the old report.
