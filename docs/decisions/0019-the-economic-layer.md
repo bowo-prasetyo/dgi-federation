@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is proposed. Steps 2 to 4 aren't built, so there is no coin.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Steps 2 to 4 aren't built, so there is no coin.
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -206,7 +206,7 @@ All seven were decided as recommended (2026-12-30).
 
 ## 10. Build record: step 1, who contributed what
 
-**Status: proposed (2026-12-30). It waits for the owner.**
+**Status: accepted (2026-12-31), by the owner.** Proposed on 2026-12-30.
 
 ### 10.1 What was built
 
