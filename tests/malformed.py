@@ -244,3 +244,59 @@ def check_resigned(machine: Any, operation: str, payload: Any) -> int:
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
             check_fits(operation, copy_)
     return n
+
+
+# -- an operator that has replaced its key (ADR 0019 §6 check 10) ---------------------------------
+
+def signed_by_operators(machine: Any, payload: Any) -> dict[str, str]:
+    """The operators whose key signed a part of ``payload``: key -> operator, but for a key that two of them have."""
+    state = machine.state
+    signers = {SIGNED[v][0].public for p in _paths(payload) if isinstance(v := _at(payload, p), str) and v in SIGNED}
+    whose = {k: [op for op, held in state.operators.items() if held == k] for k in sorted(signers) if k not in state.former_operator_keys}
+    return {k: ops[0] for k, ops in whose.items() if len(ops) == 1}
+
+
+def check_replaced_key(machine: Any, operation: str, payload: Any) -> int:
+    """``payload``, which the state machine would apply, in the same state but for one thing: an operator whose key signed it has
+    replaced that key. As it is, it must be refused. Signed anew by the new key, it must be taken. Return for how many operators
+    that was tried."""
+    state = machine.state
+    keys, former = state.operators, state.former_operator_keys
+    n = 0
+    for old, op in signed_by_operators(machine, payload).items():
+        new = KeyPair.from_seed(hashlib.sha256(f"instead of {old}".encode()).digest())
+        anew = _signed_anew(payload, old, new)
+        if operation == "recordWithdrawal":  # who takes the role over is drawn from the signature: as it is asked for, without that
+            anew = {k: anew[k] for k in ("body", "signature")}
+        keys[op], former[old] = new.public, {op: 1}
+        try:
+            try:
+                machine._validate(operation, payload)
+            except RegistryError:
+                pass
+            else:
+                raise AssertionError(f"{operation}: the key that operator {op} has replaced still signs")
+            try:
+                machine._validate(operation, anew)
+            except RegistryError as e:
+                raise AssertionError(f"{operation}: operator {op} can't do this any more with its new key: {e}") from e
+        finally:
+            keys[op] = old
+            del former[old]
+        n += 1
+    return n
+
+
+def _signed_anew(payload: Any, old: str, new: KeyPair) -> Any:
+    """``payload`` with the new key wherever it says the old one, and every signature made again, those inside a signed part first."""
+    def swapped(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: swapped(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [swapped(v) for v in value]
+        return new.public if value == old else value
+
+    out = swapped(payload)
+    for sp, bp, derived, (key, net, purpose) in sorted(_signatures(payload), key=lambda s: -len(s[1])):
+        out = _replaced(out, sp, _sign(new if key.public == old else key, net, purpose, _body_at(out, bp, derived)))
+    return out

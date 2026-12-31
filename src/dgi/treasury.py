@@ -49,7 +49,7 @@ PAID = "paid"  # how a grant ends, besides REFUSED, INVALID, STOPPED and WITHDRA
 # In the schedule.
 COUNT, EFFECT = "treasuryCount", "treasuryPays"
 FIELDS = ("accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected", "coins_locked", "work_undrawn",
-          "blocks_signed")
+          "blocks_signed", "coins_sent")
 
 
 def build_grant(network_id: str, *, operator_id: str, operator_key: KeyPair, number: int, purpose: str,

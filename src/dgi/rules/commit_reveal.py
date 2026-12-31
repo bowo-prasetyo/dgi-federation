@@ -252,7 +252,7 @@ class CommitRevealRules:
             raise RegistryError(f"operator {op} is bound to a different key")
         if self.checker_operators and op not in self.checker_operators:
             raise RegistryError(f"operator {op} is not a checker operator (Amendment 10)")
-        if self.checker_operators and self.checker_operators[op] != okey:
+        if self.checker_operators and self.key_of_operator(op) != okey:  # type: ignore[attr-defined]
             raise RegistryError(f"operator {op} is listed with a different key (Amendment 10)")
         env = body["environment"]
         if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):

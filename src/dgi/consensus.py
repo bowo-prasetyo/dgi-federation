@@ -167,6 +167,8 @@ class ConsensusParams:
     # What a requester pays for each role, and for a workflow (ADR 0019 §3.3), named where the coin is:
     coin_role_price: int = 0
     coin_fee: int = 0
+    # Whether operators can pass coins on (ADR 0019 §3.4):
+    coin_transfers: bool = False
     coin_period: int = 2600000
     # A node suspension by the validators ends by itself at most this many heights after it is proposed
     # (Amendment 19, §36.3 items 4 and 9):
@@ -291,6 +293,8 @@ def check_seats(genesis: Genesis) -> None:
 def check_coin(params: ConsensusParams) -> None:
     if type(params.coin) is not bool:
         raise GenesisError("coin must be true or false (ADR 0019 §3)")
+    if type(params.coin_transfers) is not bool:
+        raise GenesisError("coin_transfers must be true or false (ADR 0019 §3.4)")
     prices = params.coin_role_price, params.coin_fee
     if any(type(v) is not int or v < 0 for v in (params.coin_supply, params.coin_new, *prices)):
         raise GenesisError("coin_supply, coin_new, coin_role_price and coin_fee are whole numbers of millionths of a coin, and not "
@@ -298,6 +302,8 @@ def check_coin(params: ConsensusParams) -> None:
     if not params.coin:
         if params.coin_supply or params.coin_new or any(prices):
             raise GenesisError("coin_supply, coin_new, coin_role_price and coin_fee are 0 where there is no coin")
+        if params.coin_transfers:
+            raise GenesisError("there is no coin to pass on: coin_transfers is false (ADR 0019 §3.4)")
         return
     if not 0 < params.coin_supply <= MAX_COINS:
         raise GenesisError(f"coin_supply says how many coins there are at the start, at most {MAX_COINS} millionths "

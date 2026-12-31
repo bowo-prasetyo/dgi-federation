@@ -1,5 +1,5 @@
 """A grant of the treasury on four CometBFT validators, and work that is paid with it (ADR 0019 §6 check 13): both groups vote on the
-grant, a requester's operator pays with it for a workflow, a node joins by state sync while its price is locked, and the validators
+grant, a requester's operator pays with it for a workflow, a validator's operator passes coins on and replaces its key, a node joins by state sync while its price is locked, and the validators
 share the fees. Skipped unless ``DGI_COMETBFT_BIN`` names a ``cometbft`` binary of the pinned
 version."""
 
@@ -14,6 +14,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
+from branches import key
 from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
 from test_cometbft_members import ASKED, KEYS, TEXT
 from test_cometbft_presidium import _dgi
@@ -22,8 +23,10 @@ from test_cometbft_validators import _commit
 
 from dgi.canonical import hash_value
 from dgi.consensus import ConsensusParams, Governance
+from dgi.operator_keys import build_operator_key_rotation
 from dgi.orderer import encode_operation
 from dgi.registry import CODE_APPLIED
+from dgi.transfers import build_transfer
 from dgi.treasury import build_grant, build_grant_vote, grant_id
 from dgi.validators import build_affiliation
 
@@ -58,7 +61,8 @@ class Unasked(Chain):
 
 def test_a_grant_is_voted_on_and_pays_for_work(cfg, tasks, tmp_path, capsys):  # noqa: F811
     params = ConsensusParams(vote_extensions=True, block_interval_ms=200, setting_notice=NOTICE, setting_voting=VOTING, setting_wait=WAIT,
-                             coin=True, coin_supply=SUPPLY, coin_new=100, coin_period=PERIOD, coin_role_price=PRICE, coin_fee=FEE)
+                             coin=True, coin_supply=SUPPLY, coin_new=100, coin_period=PERIOD, coin_role_price=PRICE, coin_fee=FEE,
+                             coin_transfers=True)
     members = tuple((f"m-{i}", KEYS[f"m-{i}"].public) for i in range(5))
     chain = Unasked(cfg, tasks, tmp_path / "net", extra=1, params=params, governance=Governance(members, ASKED, TEXT),
                     snapshot_interval=INTERVAL, snapshot_keep=10)
@@ -82,7 +86,18 @@ def test_a_grant_is_voted_on_and_pays_for_work(cfg, tasks, tmp_path, capsys):  #
         chain.draw()
         for role in ("hypothesis", "derivation"):
             assert net.commit(chain.checkpoint(role))[2] == CODE_APPLIED
-        net.wait_height(net.committed(0) + INTERVAL + 2, 0)  # a snapshot has the locked coins
+        new_key = key("a new operator key")
+
+        def sends(number: int, amount: int, k) -> tuple:
+            payload = build_transfer(nid, operator_id=validator, operator_key=k, to="m-1", amount=amount, number=number)
+            return net.commit(encode_operation(nid, "transferCoins", payload))
+        assert sends(1, 15_000, keys[validator])[2] == CODE_APPLIED
+        replaced = _commit(chain, "rotateOperatorKey", build_operator_key_rotation(nid, operator_id=validator, operator_key=keys[validator],
+                                                                                   new_key=new_key))
+        with pytest.raises(RuntimeError, match="no validator admitted"):
+            sends(2, 5_000, keys[validator])
+        assert sends(2, 5_000, new_key)[2] == CODE_APPLIED
+        net.wait_height(net.committed(0) + INTERVAL + 2, 0)  # a snapshot has the locked coins, and the key of before
         net.state_sync(4, servers=(0, 1), trust_height=net.committed(0) - INTERVAL)
         net.start(4)
         net.wait(lambda: net.committed(4) >= net.committed(0), timeout=120, what="the new node to catch up")
@@ -102,12 +117,15 @@ def test_a_grant_is_voted_on_and_pays_for_work(cfg, tasks, tmp_path, capsys):  #
     [shared] = [p["shared"] for p in shown["periods"] if p["shared"]]
     everyone = sorted(net.validator_operator(i) for i in range(4))
     assert shared == {"fees": FEE, "each": FEE // 2 // 4, "to": everyone}  # by the votes that the engine reports
-    want = {payer: 60_000 - 3 * PRICE - FEE, validator: 40_000}
+    want = {payer: 60_000 - 3 * PRICE - FEE, validator: 20_000, "m-1": 20_000}
     for op in everyone:
         want[op] = want.get(op, 0) + FEE // 8
     for p in work["paid"]:
         want[p["to"]] = want.get(p["to"], 0) + PRICE
     assert {a["operator_id"]: a["balance"] for a in shown["accounts"]} == want
+    assert [(t["from"], t["to"], t["amount"]) for t in shown["transfers"]] == [(validator, "m-1", 15_000), (validator, "m-1", 5_000)]
+    [row] = [a for a in shown["accounts"] if a["operator_id"] == validator]
+    assert row["key_replaced_at"] == [replaced] and row["moved"]["to_others"] == -20_000
     new, locked = 100 * (len(shown["periods"]) - 1), (3 - len(work["paid"])) * PRICE
     assert new >= 200 and shown["coins"] == {
         "all": SUPPLY + new, "at_the_start": SUPPLY, "new": new, "treasury": SUPPLY + new - 100_000 + FEE // 2,

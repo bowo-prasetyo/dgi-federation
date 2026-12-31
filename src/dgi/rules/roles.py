@@ -539,6 +539,7 @@ class RoleRules:
             raise RegistryError("requester_id must be an identifier that is not a node id")
         if self.state.requesters.get(rid, rkey) != rkey:
             raise RegistryError(f"requester {rid} is bound to a different key")
+        self.not_a_former_key(rkey)  # type: ignore[attr-defined]  (its operator pays, ADR 0019 §3.4)
         if not verify(rkey, self.network_id, "registerWorkflow", body, payload["requester_signature"]):
             raise RegistryError("invalid requester signature")
         k = body["seed_delay"]

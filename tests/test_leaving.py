@@ -176,7 +176,8 @@ def test_an_accepted_change_goes_on_without_its_proposer():
 REFUSED, FREE, OUT = "refused", "free", "its validator or gateway is out"
 TABLE = {
     # What finishes something, or does even less.
-    **dict.fromkeys(["joinNetwork", "recordWithdrawal", "revealCalibration", "suspendNode", "exitNode"], FREE),
+    **dict.fromkeys(["joinNetwork", "recordWithdrawal", "revealCalibration", "suspendNode", "exitNode",
+                     "rotateOperatorKey"], FREE),
     # Nobody's in particular: anyone may send it.
     **dict.fromkeys(["beaconRound", "roleAssignment", "assignCorroboration", "recordSynthesis", "scoreCalibration", "publishAnswer",
                      "revealChecks", "missedReveal", "missedSynthesis"], FREE),
@@ -190,7 +191,7 @@ TABLE = {
         "proposeRuleChange", "reviewRuleChange", "declareReady", "voteOnRuleChange", "proposeValidatorPower", "proposeValidatorRemoval",
         "proposeAffiliation", "rotateValidatorKey", "exitValidator", "declareAffiliation", "rotateKey", "reinstateNode",
         "standForOffice", "voteOnCandidate", "voteOnHolder", "leaveOffice", "announceAbsence", "publishStatement",
-        "answerStatement", "proposeTreasuryGrant", "voteOnTreasuryGrant",
+        "answerStatement", "proposeTreasuryGrant", "voteOnTreasuryGrant", "transferCoins",
         "revokeCapability", "containNodes", "releaseNodes", "stopWorkflow", "proposeGatewayPolicy", "exitGateway"], REFUSED),
 }
 

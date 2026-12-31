@@ -168,7 +168,7 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
     **{name: GOES for name in (
         # Heights, the chain of entries and the counters go on, so nothing that names one means something else.
         "height", "head_hash", "authorization_epoch", "issuer_sequence", "signer_sequences",
-        "operators", "node_keys", "requesters", "requester_operators", "suppliers", "supplier_operators", "checkers",
+        "operators", "former_operator_keys", "node_keys", "requesters", "requester_operators", "suppliers", "supplier_operators", "checkers",
         "withdrawals_by_operator", "missed_syntheses", "task_first_registered")},
     "nodes": _nodes, "records": _records, "reveal_records": _reveal_records, "claim_records": _claim_records,
     "calibration_sets": _calibration_sets, "validator_affiliations": _affiliations, "operator_presence": _presence,
@@ -189,7 +189,7 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         "rules_in_force", "rule_changes", "rule_proposers", "rule_changes_objected",
         "offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw", "office_statements",
         "office_period", "treasury_grants", "treasury_proposers", "treasury_grants_objected", "coins_locked", "work_undrawn",
-        "blocks_signed",
+        "blocks_signed", "coins_sent",
         "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants")}}
 
 
@@ -225,9 +225,9 @@ def _check_people(genesis: Genesis, state: RegistryState) -> None:
     for op, key in named:
         if state.operators.get(op, key) != key:
             raise GenesisError(f"operator {op} has another key in the network that this is a branch of (ADR 0017 §3.2 item 11)")
-        if key in state.node_keys or key in state.ancestor_validator_keys:
-            raise GenesisError(f"operator {op}'s key has been a node's or a validator's")
-    taken = {*state.operators.values(), *state.requesters.values(), *state.suppliers.values(), *state.node_keys,
+        if key in state.node_keys or key in state.ancestor_validator_keys or key in state.former_operator_keys:
+            raise GenesisError(f"operator {op}'s key has been a node's or a validator's, or was replaced")
+    taken = {*state.operators.values(), *state.requesters.values(), *state.suppliers.values(), *state.node_keys, *state.former_operator_keys,
              *(c["public_key"] for c in state.checkers.values()), *(k for _, k in named)}
     for raw, *_ in genesis_validators(genesis):
         key = consensus_key_text(raw)

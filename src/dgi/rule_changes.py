@@ -46,7 +46,7 @@ PERIODS = ("setting_notice", "setting_voting", "setting_wait", "rule_notice", "r
 RULES = ("max_operator_power_permille", "min_validator_operators", "application_notice", "application_life",
          "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "min_members",
          "member_term", "presidium", "office_term", "office_terms_in_a_row", "office_report_period",
-         "coin", "coin_supply", "coin_new", "coin_role_price", "coin_fee", *PERIODS)
+         "coin", "coin_supply", "coin_new", "coin_role_price", "coin_fee", "coin_transfers", *PERIODS)
 FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "vote_extensions", "block_interval_ms",
          "beacon_margin_ms", "beacon_skew_ms", "validator_seats", "validator_term", "checkpoints_without_grant",
          "local_mock_finality", "coin_period")  # the last: a shorter one would loosen both limits that it measures
@@ -350,7 +350,8 @@ class ChangeRules:
             if self.checker_operators.get(op) == okey:
                 continue
             # Else anybody could take its name before the change is in force, and so prevent it.
-            if self.state.operators.get(op) != okey:
+            # One that has replaced it since is still meant: otherwise it could prevent the change that way.
+            if not self.had_key(op, okey):  # type: ignore[attr-defined]
                 return f"operator {op} isn't known to the ledger with this key"
             if any(n.operator_id == op and n.status != "Exited" for n in self.state.nodes.values()):
                 return f"operator {op} runs a node: a checker operator runs none (ADR 0007 Amendment 10 item 4)"

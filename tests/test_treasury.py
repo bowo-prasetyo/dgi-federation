@@ -898,8 +898,11 @@ def test_the_report_shows_every_coin_and_every_grant(c):
     assert r["grants"][2]["stop_count"]["members"]["stop"] == 4 and "left the network" in r["grants"][3]["why"] and r["grants"][0]["ended_at"] == at
     assert r["grants"][1]["count"]["members"]["yes"] == 0
     assert r["accounts"] == [
-        {"operator_id": "a", "owner": "group/of-a", "balance": 700, "left_the_network": False, "received": [{"height": at, "grant_id": first, "amount": 700}], "moved": None},
-        {"operator_id": "b", "owner": "b", "balance": 300, "left_the_network": True, "received": [{"height": at, "grant_id": first, "amount": 300}], "moved": None}]
+        {"operator_id": "a", "owner": "group/of-a", "balance": 700, "left_the_network": False, "received": [{"height": at, "grant_id": first, "amount": 700}], "moved": None,
+         "key_replaced_at": []},
+        {"operator_id": "b", "owner": "b", "balance": 300, "left_the_network": True, "received": [{"height": at, "grant_id": first, "amount": 300}], "moved": None,
+         "key_replaced_at": []}]
+    assert r["transfers"] == [] and r["coins_can_be_passed_on"] is False
     assert r["this_period"] == {"from": 1, "ends": PERIOD, "granted": 1000, "grants_at_most": SUPPLY // 10, "blocks_signed": {}} and r["periods"][0]["granted"] == 1000
     assert r["report_hash"] == hash_value({k: v for k, v in r.items() if k != "report_hash"})
 

@@ -647,7 +647,8 @@ def test_the_fees_of_work_are_shared_and_the_report_shows_every_coin(cfg, coin):
     [at] = [p for p in r["periods"] if p["from"] <= wf.height <= p["ends"]]
     assert at["fees"] == 61 and at["shared"] == {"fees": 61, "each": 0, "to": []}  # one validator orders these blocks, and names no signers
     moved = {a["operator_id"]: a["moved"] for a in r["accounts"]}
-    assert moved[asks] == {"for_work": PRICE * (asks == reviewer), "for_validating": 0, "for_requests": -3 * PRICE, "fees": -61}
+    assert moved[asks] == {"for_work": PRICE * (asks == reviewer), "for_validating": 0, "for_requests": -3 * PRICE, "fees": -61,
+                           "from_others": 0, "to_others": 0}
     assert moved[reviewer]["for_work"] == PRICE
     assert r["coins"] == {"all": SUPPLY, "at_the_start": SUPPLY, "new": 0, "treasury": SUPPLY - FUNDS + 2 * PRICE + 61,
                           "accounts": FUNDS - 2 * PRICE - 61, "locked_for_work": 0, "fees_to_share": 0}

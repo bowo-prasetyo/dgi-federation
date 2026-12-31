@@ -307,6 +307,10 @@ class RegistryState:
     coins_locked: dict[str, dict[str, Any]] = field(default_factory=dict)
     work_undrawn: dict[str, None] = field(default_factory=dict)
     blocks_signed: dict[str, int] = field(default_factory=dict)
+    # operator_id -> the number of its last transfer of coins (§3.4 item 15). And every key that an operator has replaced ->
+    # whose it was, and since which height it isn't: {operator_id: height} (item 16). It is never used again.
+    coins_sent: dict[str, int] = field(default_factory=dict)
+    former_operator_keys: dict[str, dict[str, int]] = field(default_factory=dict)
     # Open proposals to change the set, by proposal id (§34.3 items 3 and 4).
     validator_proposals: dict[str, dict[str, Any]] = field(default_factory=dict)
     # operator_id -> its affiliation (§34.3 item 6, ADR 0014 §3.1): {"group", "version": of its own last declaration,
@@ -389,7 +393,7 @@ COLLECTIONS = (
     "rule_changes_objected", "operator_presence", "ancestor_validator_keys", "offices", "office_candidacies",
     "office_supported", "office_candidates", "office_served", "office_draw", "office_statements", "office_period",
     "accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected",
-    "coins_locked", "work_undrawn", "blocks_signed",
+    "coins_locked", "work_undrawn", "blocks_signed", "coins_sent", "former_operator_keys",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

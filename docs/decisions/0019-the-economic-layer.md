@@ -1,6 +1,6 @@
 # ADR 0019: The economic layer, a coin that pays for work and buys no power
 
-- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4 isn't built: coins can't be passed on yet.
+- **Status:** **Accepted** (2026-12-30), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2026-12-30. Step 1, the report of who contributed what, is built; its build record (§10) is accepted (2026-12-31). Step 2, the coin and the treasury, is built, off by default; its build record (§11) is accepted (2026-12-31), with the change to item 8 that §11.2 describes. Step 3, paying for work and for validators, is built; its build record (§13) is accepted (2026-12-31), with the change to item 12 that §13.2 describes. Step 4, passing coins on and replacing an operator's key, is built, off by default for the coins; its build record (§15) is proposed (2026-12-31).
 - **Depends on:** [ADR 0007](0007-consensus-boundary.md) (settled checks, the cap on open roles), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) (validators), [ADR 0016](0016-changing-the-rules.md) (votes of two groups), [ADR 0017](0017-leaving-and-branching.md), whose §5 and §7 item 2 left the coin in a branch open
 - **Date:** 2026-12-30
 - **Spec sections:** §9.9, §13.7, §14, §19 (Phase 6)
@@ -21,7 +21,7 @@ Items 1 and 2 were tried on `main` after pull request 238. The others were read.
 2. **A requester can make right answers count as wrong.** It commits to a false answer key. Two right answers were then settled as `failed`, and both nodes got a failed check on their record. The commitment only proves that the key wasn't changed later.
 3. **The ledger already records most contributions:** who did which role and when, what each check gave, who gave up, whose vote each block's reports contain, and which gateway confirmed that it stored what. Nothing adds it up for each owner.
 4. **It can't tell honest work from work on a task that one asks oneself.** One owner can be the requester and own some of the nodes.
-5. **An operator's key can't be replaced** (ADR 0007 §36). Today a leaked one costs an operator its nodes. With a coin it would also cost its money.
+5. **An operator's key can't be replaced** (ADR 0007 §36). Today a leaked one costs an operator its nodes. With a coin it would also cost its money. (Since built: §15.)
 
 ### 2.2 In how to pay for work
 
@@ -405,7 +405,7 @@ Who gets what is as in item 12.
 - **The prices have no good default.** What a role costs depends on models and hardware (§7 item 1). The genesis has to name both.
 - **At the start only the treasury has coins.** Nobody can ask for work until a grant is paid, which takes about eleven days with the usual times.
 - **A requester pays for wrong answers too.** The money goes to the treasury, not back to it.
-- **Coins can't be passed on yet.** That is step 4, with replacing an operator's key.
+- **Coins can't be passed on yet.** That is step 4, with replacing an operator's key. (Since built: §15.)
 - **Every network's state changes,** so all nodes of a network have to run the same release.
 
 ## 14. Correction: a workflow that starts and ends in one block has ended
@@ -419,3 +419,73 @@ Who gets what is as in item 12.
 It doesn't go by the money that is given back, since a workflow whose roles were all paid ends without any.
 
 **Tests** (`tests/test_payments.py`): a registration, a proposal to stop it and three approvals in one block. The check after every block of these tests is stricter too: a workflow has an end in the report exactly when its coins are no longer locked. The new test fails with the old report.
+
+## 15. Build record: step 4, passing coins on and replacing a key
+
+**Status: proposed (2026-12-31).** Acceptance is the owner's.
+
+### 15.1 What was built
+
+| Part | What it does |
+|---|---|
+| `coin_transfers` | whether coins can be passed on. Off by default, changed by a vote of more than two thirds of both groups, on or off, and only where there is a coin |
+| `transferCoins` | moves an amount to another operator. It is signed by the sender and numbered, so it counts once |
+| `rotateOperatorKey` | replaces an operator's key, signed by the old key and the new one. It works in every network, with a coin or without |
+| `dgi treasury` | also shows each transfer, what each account got from others and gave them, and when its operator replaced its key |
+
+The rules are in `src/dgi/transfers.py` and `src/dgi/operator_keys.py`.
+
+- **The new key signs for everything that the operator has:** nodes, validators, membership, office, gateways, coins, and what it has open.
+- **The old key signs nothing any more, and nobody can use it again** for anything: no operator, node, validator, gateway or new requester.
+- **The new key must never have been used** in the network.
+
+### 15.2 What had to be decided on the way
+
+1. **A transfer costs no fee.** It puts no load on others that a fee would have to limit, apart from its place in a block.
+2. **Coins can't be sent to an operator that is unknown or has left.** Nobody could use them there. One that has left can't send any either, until it comes back.
+3. **An operator that has left can still replace its key,** so that a key at risk is of no use on the day it comes back.
+4. **A list of checker operators that names the old key still means that operator.** Otherwise an operator could stop a vote on such a list by replacing its key.
+5. **An open gateway policy that names the old key is dropped,** and has to be proposed again.
+6. **A notice to a gateway about a proposal that the ledger already has** may carry the signature of the old key. The ledger took it when it was valid.
+7. **If two operators had one key,** each has to replace it. Once the first has, the other can't register anything with it. A requester whose own key was the operator's old one can't ask for work any more.
+8. **In a branch,** old keys stay refused. A branch made from an earlier block still has the old key, and the operator has to replace it there too. The check of a branch lists this.
+
+### 15.3 Where the coins end up, with the build's own rules
+
+Check 16. The town of §2.3, 40 owners over 60 periods, with real grants and votes, periods, prices, fees, validators' shares and transfers. Only who asks and who is drawn is made up. The treasury has all coins at the start, and gives those that only ask as much as the rules allow.
+
+| Way | Wanted work that is paid, first 5 periods | Last 10 of 60 | Held by the twenty that mostly work |
+|---|---|---|---|
+| No grants | 0% | 0% | 0% |
+| Grants | 43% | 19% | 87% |
+| Grants, and workers pass on half of what they have above a reserve | 48% | **82%** | 47% |
+
+- **It agrees with §2.3:** without transfers the coins pile up with those that work.
+- **The six validators gather most of them,** 76% in one run without transfers and 20% with them. Their share of the fees comes on top of their work.
+- **The start is slow,** since the treasury gives out at most a tenth in a period.
+
+These numbers are as made up as those of §2.3. `tests/test_circulation.py` prints them.
+
+### 15.4 The checks of §6
+
+| Check | Result |
+|---|---|
+| 9. Transfers | every refusal, off and on by a vote, to oneself, to an unknown operator and one that has left, sent twice, two with one number, the whole balance, and coins that are locked. Three random runs, many of them for more than there is |
+| 10. A key is replaced | **in every test file, for each operation that an operator signs:** as if the operator had replaced its key just before, the operation is refused as it is, and taken when the new key signs it. That covers 48 operations. The other 18 are signed with other keys, or by nobody, but for the replacement itself, which has tests of its own. Further tests cover checkers, gateways, notices and a branch |
+| 11. Balances give no power | in every test, all rules but those that pay run with the coin's part of the state out of reach |
+| 12. A branch | balances go along, and a transfer signed for one network is refused in the other |
+| 13. On CometBFT | after a grant, a validator's operator passes coins on, replaces its key, and passes on more with the new one. All four validators refuse the old key. A node joins by state sync, and two nodes' blocks replay to the same report |
+| 14. Each rule taken out alone | 59 faults, each made alone. Six weren't found at first and have tests now |
+| 15. A network without a coin is as before | the mock experiments give the same results as `main` |
+| 16. The model of §2.3 | §15.3 |
+
+**The suite:** 2,773 tests pass and one is skipped without a CometBFT binary. The 130 tests that use CometBFT pass too, but for `tests/test_round_attack.py`, which needs a special binary and runs in CI.
+
+### 15.5 What to know before using it
+
+- **Switching transfers on can bring legal duties** (§8 item 5). The network can't judge that.
+- **A stolen key can still be used by the thief first,** also to replace it. This helps only while the owner is faster. A lost key can't be replaced at all.
+- **Votes could be bought.** Somebody who is paid by a grant can't vote for it, but somebody to whom coins are sent can. The ledger shows the transfer, not what it was for.
+- **A requester's own key can't be replaced.** Whoever steals it can spend its operator's coins on work, but not send them. The way out is to leave the network, or not to keep more in that account than needed.
+- **Every replaced key stays in the state for good,** as a node's old key does. Nothing limits how often an operator replaces it.
+- **Every network's state changes,** so all nodes of a network have to run the same release.
