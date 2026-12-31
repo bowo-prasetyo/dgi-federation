@@ -827,6 +827,8 @@ def test_a_random_run_loses_no_coin(seed):
                     ops.append(c.grant_ballot(gid, op, rng.choice(["yes"] * 12 + ["no", "abstain"])))
         c.block(*ops)
         for how, gid, _ in c.m.treasury_events:
+            if how == "proposed":
+                continue
             counts[how] = counts.get(how, 0) + 1
             if how == "paid":
                 for p in waiting[gid]["payments"]:

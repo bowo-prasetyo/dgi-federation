@@ -67,6 +67,8 @@ REVIEWS_NEEDED = 2  # of a rule
 UNREVIEWED, REFUSED, INVALID, STOPPED, IN_FORCE = "unreviewed", "refused", "invalid", "stopped", "in_force"
 NOT_READY = "not_ready"  # a version for which too few validators were ready in time
 ACCEPTED = "accepted"  # not an end: it waits
+PROPOSED = "proposed"  # nor is this: a report learns its times here, since it may be gone by the end of its block
+TIMES = ("opens", "closes", "effective_at", "ready_by")
 # In the schedule.
 OPENS, COUNT, EFFECT = "ruleOpens", "ruleCount", "ruleEffect"
 
@@ -120,6 +122,10 @@ def change_id(body: dict[str, Any]) -> str:
     return "rc-" + hash_value({"operation": PROPOSE, "body": body}).split(":", 1)[1][:32]
 
 
+def times_of(proposal: dict[str, Any]) -> dict[str, int]:
+    return {k: proposal[k] for k in TIMES if k in proposal}
+
+
 def kind_of(names: Any) -> str:
     """What a change of these needs: one rule among them makes it a rule."""
     return SETTING if all(n in SETTINGS for n in names) else RULE
@@ -146,7 +152,7 @@ class ChangeRules:
     # From the state: (the first height, the parameters from then on), the oldest first. Empty where rules are fixed.
     _params_from: list[tuple[int, ConsensusParams]]
     _first_rules: dict[str, Any]  # the genesis's
-    # For the report, not state: (what became of a change, its id, the count or the reason).
+    # For the report, not state: (what became of a change, its id, the count, the reason, or when it was proposed its times).
     rule_events: list[tuple[str, str, Any]]
 
     def _init_rules(self) -> None:
@@ -400,6 +406,7 @@ class ChangeRules:
                 "accepted": False, "reviews": {}, "votes": {}, "stops": {}}
             if VERSION in names:  # it starts at the latest one more wait after its own, or never
                 self.state.rule_changes[cid] |= {"ready": {}, "ready_by": opens + voting + 2 * wait + 1}
+            self.rule_events.append((PROPOSED, cid, times_of(self.state.rule_changes[cid])))
             self.state.rule_proposers[op] = {"number": body["number"], "open": cid}
             if body["kind"] == RULE:
                 self._schedule(opens + 1, OPENS, cid)  # type: ignore[attr-defined]

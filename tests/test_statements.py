@@ -99,7 +99,7 @@ class Speaking(Presidium):
         with pytest.MonkeyPatch.context() as mp:
             for name in ("presidium", "governance", "admissions", "work", "dependency", "incident", "contributions", "treasury"):
                 mp.setattr(f"dgi.{name}_report.replay", replay)
-            return make(self.genesis, [{"height": b[0].height, "block": b} for b in self.blocks])
+            return make(self.genesis, [{"height": b[0].height, "txs": [], "block": b} for b in self.blocks])
 
 
 @pytest.fixture

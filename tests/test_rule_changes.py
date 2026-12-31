@@ -1111,6 +1111,8 @@ def test_a_random_run_keeps_every_count_right(seed):
                 book = stops if held_before[p["body"]["change_id"]]["accepted"] else votes
                 book.setdefault(p["body"]["change_id"], {})[p["body"]["operator_id"]] = p["body"]["vote"]
         for how, cid, found in c.m.rule_events:
+            if how == "proposed":
+                continue
             ends[how] = ends.get(how, 0) + 1
             x = held_before[cid]
             if how in ("accepted", "refused"):

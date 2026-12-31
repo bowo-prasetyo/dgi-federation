@@ -322,3 +322,19 @@ The build does this instead: **such an owner can't say yes. It is counted, and c
 - **A lost key means lost coins,** since keys of operators can't be replaced before step 4.
 - **A hidden owner can still vote for its own grant.** The declarations can be false. The three days of waiting are there so that others can look.
 - **Both groups together can pay themselves** a tenth of the treasury in each period. That is the limit of item 9, not a fault.
+
+## 12. Correction: a report survives a proposal withdrawn in its own block
+
+**Status:** built on 2026-12-31, at the owner's request. The owner found it.
+
+**The gap.** If an operator proposed a grant and left the network in the same block, `dgi treasury` stopped with an error. It looked the proposal up in the state at the end of the block, and leaving had already ended it. The block itself was right, and so was the state.
+
+- **`dgi governance` had the same fault,** since step 1 of ADR 0017, for a change of a setting, a rule or the version (ADR 0016).
+- **`dgi presidium` had it through that report,** where an office based its own on it.
+- Blocks don't change. So one such block would have broken the report on that network for good, and any member could cause it.
+
+**What was built.** The state machine tells the reports what happened in each block (`rule_events`, `treasury_events`, which aren't state). It now also names each proposal with its times when it is made. Both reports read them there. No rule, state or app hash changes.
+
+**Tests** (`tests/test_reports_in_one_block.py`): 14 ways to open something, each followed by leaving in the same block, and all seven reports that need only the blocks. Such a proposal is shown as withdrawn, with the times that it has if its proposer stays. A new operation that proposes something has to be added to the list, or a test fails.
+
+With the old reports, nine of the new tests fail. With the new ones all pass, as does the suite: 2,679 tests, and one skipped, without a CometBFT binary. Of those that use one, four files that read these reports were run, and pass.
