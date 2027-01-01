@@ -618,8 +618,8 @@ def _cmd_gateway_serve(args: argparse.Namespace) -> int:
     """Run one of the ledger's gateways (ADR 0011 §3.2), until it is told to stop or can't go on."""
     import signal
 
-    from .gateway.server import open_gateway
     from .do import unlock
+    from .gateway.server import open_gateway
 
     try:
         host, _, port = args.listen.rpartition(":")
@@ -648,8 +648,8 @@ def _cmd_node_serve(args: argparse.Namespace) -> int:
     """Run one registered node (ADR 0012 §3.3 item 17), until it is told to stop or can't go on."""
     import signal
 
-    from .gateway.mail import open_node
     from .do import unlock
+    from .gateway.mail import open_node
 
     try:
         service = open_node(args.node_id, load_config(Path(args.config), least=1), genesis=Path(args.genesis), rpc=args.rpc,

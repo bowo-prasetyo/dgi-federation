@@ -210,7 +210,9 @@ def _the_ledger_names_what_an_operation_needs() -> None:
         result = real(self, operation, payload, *a, **kw)
         if getattr(result, "code", 1) == 0:
             assert found is not None and {n: found.get(n) for n in names} == {n: body[n] for n in names}, (operation, found, body)
-            assert not bars or found["nodes"] == {n["node_id"]: n["version"] for n in body["nodes"]}
+            # A bar that was signed earlier leaves out a node that has changed since (ADR 0012): its version is an older one.
+            assert not bars or all(n["version"] <= found["nodes"][n["node_id"]] for n in body["nodes"]) \
+                and any(n["version"] == found["nodes"][n["node_id"]] for n in body["nodes"])
         return result
 
     StateMachine.apply = apply

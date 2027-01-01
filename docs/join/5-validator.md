@@ -2,7 +2,7 @@
 
 Validators decide together which blocks there are. If more than a third of their voting power is gone at once, the network stops. So a validator belongs on a machine that is always on. You need [a node that reads along](1-reading-along.md) there, which has caught up, and the validators approve you.
 
-`dgi setup` has made the validator's key. CometBFT keeps it in `node/config/priv_validator_key.json`, without a password. **Never let two machines sign with one key at a time**: that is punished, and it can't be undone.
+`dgi setup` has made the validator's key. CometBFT keeps it in `node/config/priv_validator_key.json`, without a password. **Never let two machines sign with one key at a time**: the validator is suspended for it, and comes back only if the others vote for it. On trial it is out.
 
 You need [your operator's key](1-reading-along.md#your-operators-key), and a document as [a member](4-member.md) writes it: who you are, where the machine is, and how you look after its key. An operator that hasn't said who controls it adds `--affiliation`, as there.
 

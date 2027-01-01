@@ -212,3 +212,68 @@ def test_a_gateway_signs_what_the_proposer_wrote(keys, tmp_path, capsys):
     assert signed["payload"] == build_gateway_policy(
         NET, operator_id=body["operator_id"], operator_key=key["operator"], version=body["version"], gateways=body["gateways"], limits=body["limits"],
         valid_until=body["valid_until"], new={"gw-1": (key["requester"], key["log"], key["tls"])})
+
+
+class Node:
+    """A node that answers what each test says, in place of one's own."""
+
+    def __init__(self, monkeypatch, *, network: str = NET, behind: bool = False, outcomes=(None,), taken=(0, "")) -> None:
+        self.sent, self.outcomes, self.taken = [], list(outcomes), taken
+        self.status = {"node_info": {"network": network}, "sync_info": {"latest_block_height": "1", "catching_up": behind}}
+        monkeypatch.setattr("dgi.cometbft.net.FullNode", lambda address: self)
+
+    def rpc(self, i, name):
+        return self.status
+
+    def ask(self, path, data):
+        return {"number": 7}
+
+    def outcome(self, tx):
+        return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+
+    def broadcast(self, tx, i):
+        self.sent.append(tx)
+        return self.taken
+
+
+def test_what_ones_own_node_says_is_believed_only_where_it_can_be(keys, tmp_path, capsys, monkeypatch):
+    fields = command("transferCoins", keys)
+    at = next(i for i, a in enumerate(fields) if a.startswith("--number"))
+    del fields[at:at + 1 + ("=" not in fields[at])]
+    send = ["do", "transferCoins", *fields, "--yes", "--wait", "1"]
+
+    def refused(words: str, *args: str) -> None:
+        assert main(list(args) or send) == 1
+        said = capsys.readouterr()
+        assert words in said.err and "done" not in said.out, said
+
+    node = Node(monkeypatch, outcomes=(None, None, (5, 0, "")))
+    assert main(send) == 0 and len(node.sent) == 1
+    said = capsys.readouterr().out
+    assert re.search(r"number +7\n", said) and "done, in block 5" in said  # the number that the node named, shown before it is signed
+    Node(monkeypatch, outcomes=(None, (5, 9, "too few coins")))
+    refused("refused in block 5: too few coins")
+    Node(monkeypatch, taken=(3, "malformed"))
+    refused("the node refused it: malformed")
+    Node(monkeypatch, taken="timed out")
+    refused("send the same file again")
+    Node(monkeypatch)
+    refused("in no block after 1 s")
+    node = Node(monkeypatch, behind=True)
+    refused("still catching up")
+    assert not node.sent
+    # A signed file is sent once, and only to its own network.
+    _, doc = write("transferCoins", keys, tmp_path)
+    (tmp_path / "signed").write_text(json.dumps(doc))
+    again = ["do", "--in", str(tmp_path / "signed"), "--yes"]
+    capsys.readouterr()
+    node = Node(monkeypatch, network="another")
+    refused("is for network a-network, and the node is on another", *again)
+    assert not node.sent
+    node = Node(monkeypatch, outcomes=((4, 0, ""),))
+    assert main(again) == 0 and not node.sent and "done, in block 4" in capsys.readouterr().out
+
+
+def test_without_a_node_it_can_only_be_written(keys, capsys):
+    assert main(["do", "transferCoins", *command("transferCoins", keys), "--offline", "--network-id", NET, "--yes"]) == 1
+    assert "name a file with --out" in capsys.readouterr().err
