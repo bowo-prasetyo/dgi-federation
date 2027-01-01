@@ -15,8 +15,9 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
+from faulty import FaultyNet
+
 from dgi.cometbft.app import AbciApplication, _op_id
-from dgi.cometbft.net import LocalNet
 from dgi.registry import CODE_REJECTED
 
 NET = "nesting-net"
@@ -27,7 +28,7 @@ OPERATION = ('{"network_id":"' + NET + '","op_id":"sha256:' + "0" * 64 + '","ope
 
 @pytest.fixture
 def net(tmp_path):
-    n = LocalNet(tmp_path / "net", NET).init()
+    n = FaultyNet(tmp_path / "net", NET).init()
     n.start()
     try:
         n.wait_ready()
