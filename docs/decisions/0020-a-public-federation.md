@@ -280,7 +280,7 @@ Nothing wrong was decided or recorded. An operator who stopped a gateway could h
 
 ## 11. Build record: step 2, guests
 
-**Status:** built on 2027-01-01. Proposed: the owner has not accepted this record yet.
+**Status:** built on 2027-01-01. This record was accepted by the owner on 2027-01-01.
 
 **What was built**
 
