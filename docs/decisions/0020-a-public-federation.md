@@ -242,3 +242,26 @@ Twenty-seven faults were put into the code, and all are found. Four weren't at f
 - **Reporting a security problem in private** is turned off in the repository's settings. `SECURITY.md` points to it, and only the owner can turn it on.
 
 **Tests.** The suite passes: 2,894 tests and one skipped, and the 137 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. Not all did at first. Two failed because the comparison of check 2 was too strict about containments signed earlier, and one because it still used the switches that were removed. These were mistakes in tests; they were put right, and the files concerned were run again. The mock runs give the same results as before.
+
+### 10.1 Correction: whose key a validator's file holds, and which CometBFT runs
+
+**Status:** built on 2027-01-01, at the owner's request, before step 1 was merged. The owner found both.
+
+**The key file.** `dgi` took the validator's key from the first 32 bytes of the private key in `priv_validator_key.json`, and looked at nothing else. CometBFT v0.40.1 takes its public key from the **last** 32 bytes, and ignores `pub_key` and `address` (read in its source, and tried). With other bytes there, `dgi do applyValidator` would have registered one validator, and CometBFT voted as another. Its votes would never have counted.
+
+Now the file is refused unless the last 32 bytes, `pub_key` and `address` all belong to the key. The last two are checked because a wrong one shows damage. The code for recovery votes read the same file in the same way, and now uses the same check.
+
+**CometBFT.** `dgi setup` only printed which CometBFT it had found, and `dgi start` ran any: a node that was set up with v0.40.1 started with v0.38.19. Now:
+
+1. `dgi setup` and `dgi start` refuse a CometBFT that doesn't call itself what this release is made for. The application asks the same when CometBFT connects, and stops if it is another. That covers nodes that are started by hand.
+2. `dgi setup` records the program's hash in the node's directory (`engine.json`), and `dgi start` refuses another program. After building it again, `--new-cometbft` records the new one. It doesn't allow another version.
+
+**The guide was wrong too.** It said that a validator with another release of DGI is refused. That holds only once members have voted for a new version of the software: the first version of a network names no hash. The guide now says so. Naming it in the genesis changes the rules, and belongs to step 3.
+
+**What to know**
+
+- **v0.40.1 calls itself 0.39.0,** so the version can't tell those two apart. The recorded hash notices a later change, and not a wrong program from the start.
+- **This guards against mistakes.** A program can lie about its version, and nobody else can see what a validator runs.
+- **A later version of CometBFT needs a release of DGI** that is made for it.
+
+**Tests.** The key file is tried with ten kinds of damage, and a file that CometBFT wrote is accepted. Programs that call themselves another version, and a rebuilt one, are tried with `dgi setup`, `dgi start` and the option. I also tried the real v0.38.19 by hand, with `dgi start` and without it: both are refused. Eleven faults were put into the code, and all are found. The suite passes: 2,895 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.

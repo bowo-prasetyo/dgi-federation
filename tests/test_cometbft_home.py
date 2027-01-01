@@ -5,8 +5,13 @@ Skipped unless ``DGI_COMETBFT_BIN`` names a ``cometbft`` binary of the pinned ve
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -23,9 +28,9 @@ from dgi.cli import main
 from dgi.cometbft.app import load_genesis
 from dgi.cometbft.net import LocalNet, write_settings
 from dgi.do import file_hash
-from dgi.keys import KeyPair
+from dgi.keys import KeyPair, public_of
 from dgi.orderer import encode_operation
-from dgi.validators import build_affiliation
+from dgi.validators import build_affiliation, consensus_key_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,6 +63,8 @@ def test_a_directory_is_made_as_the_genesis_needs_it(genesis, tmp_path, capsys):
     assert made["statesync"] | {"enable": True, "trust_height": 500, "trust_hash": hash_, "rpc_servers": "x:1,y:2"} == made["statesync"]
     assert home.stat().st_mode & 0o777 == 0o700
     key = (home / "config" / "priv_validator_key.json").read_bytes()
+    public, locked = public_of(home / "config" / "priv_validator_key.json")  # CometBFT's own file, as it writes it
+    assert not locked and base64.b64encode(consensus_key_bytes(public)).decode() == json.loads(key)["pub_key"]["value"]
     assert setup(home, genesis) == 1 and "isn't empty" in capsys.readouterr().err  # no key is lost by a second time
     assert (home / "config" / "priv_validator_key.json").read_bytes() == key
 
@@ -87,6 +94,64 @@ def test_what_setup_and_start_refuse(genesis, tmp_path, capsys):
     refused("start", "--home", new, words="'3.9'")
     with pytest.raises(ValueError, match="another CometBFT's"):
         write_settings(new / "config" / "config.toml", {("p2p", "no_such_setting"): "1"})
+
+
+def other_program(path: Path, says: str) -> Path:
+    """The real CometBFT behind another name, which says that it is version ``says``."""
+    path.write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "{says}" && exit 0\nexec "{os.environ["DGI_COMETBFT_BIN"]}" "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def test_a_node_runs_with_the_cometbft_of_its_release_and_of_its_setup(genesis, tmp_path, capsys):
+    """ADR 0020 §10.1: by mistake no node starts with another version, or with another program than the one before."""
+    home, old = tmp_path / "node", other_program(tmp_path / "old", "0.38.19")
+    assert setup(home, genesis, "--cometbft", str(old)) == 1
+    assert "calls itself '0.38.19'" in capsys.readouterr().err and not home.exists()
+    assert setup(home, genesis, "--rpc-port", "0", "--listen", "127.0.0.1:0") == 0
+
+    def start(*more: str) -> tuple[int | None, str]:
+        """Its exit code and what it said; None: it ran until it was stopped."""
+        log = tmp_path / "log"
+        with log.open("w") as out:
+            p = subprocess.Popen([sys.executable, "-m", "dgi.cli", "start", "--home", str(home), *more], stdout=out, stderr=out)
+            try:
+                end = time.monotonic() + 40
+                while p.poll() is None and "Completed ABCI Handshake" not in log.read_text() and time.monotonic() < end:
+                    time.sleep(0.1)
+                ended = p.poll()
+            finally:
+                p.send_signal(signal.SIGTERM)
+                p.wait(45)
+        return ended, log.read_text()
+
+    def refused(words: str, *more: str) -> None:
+        before = (home / "engine.json").read_bytes() if (home / "engine.json").exists() else None
+        code, said = start(*more)
+        assert code == 1 and words in said and "ABCI" not in said, said
+        assert before == ((home / "engine.json").read_bytes() if before is not None else None)
+
+    rebuilt = other_program(tmp_path / "rebuilt", "0.39.0+abc1234")  # the same version, from a build that adds its commit
+    refused("calls itself '0.38.19'", "--cometbft", str(old))
+    refused("calls itself '0.38.19'", "--cometbft", str(old), "--new-cometbft")  # the option is for a rebuild, and no other version
+    refused("start once with --new-cometbft", "--cometbft", str(rebuilt))
+    assert start()[0] is None
+    assert start("--cometbft", str(rebuilt), "--new-cometbft")[0] is None
+    assert start("--cometbft", str(rebuilt))[0] is None  # once was enough
+    refused("start once with --new-cometbft")  # and the one before is the other one now
+    (home / "engine.json").unlink()
+    refused("doesn't name")
+
+
+def test_the_application_refuses_another_cometbft_however_it_was_started(tmp_path):
+    from dgi.cometbft.app import AbciApplication, EngineMismatch, abci
+
+    net = LocalNet(tmp_path / "net", "a-network", n=1).init()
+    app = AbciApplication(tmp_path / "app", load_genesis(net.nodes[0].home / "config" / "genesis.json"))
+    assert app.handle(abci.Request(info=abci.RequestInfo(version="0.39.0"))).info.data == "dgi"
+    for says in ("0.38.19", "0.40.1", "0.39.01", ""):
+        with pytest.raises(EngineMismatch, match="this release is made for v0.40.1"):
+            app.handle(abci.Request(info=abci.RequestInfo(version=says)))
 
 
 @pytest.mark.parametrize("net_class", [LocalNet, FaultyNet])

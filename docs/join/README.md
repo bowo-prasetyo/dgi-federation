@@ -32,7 +32,9 @@ go install github.com/cometbft/cometbft/cmd/cometbft@v0.40.1
 export DGI_COMETBFT_BIN=$HOME/go/bin/cometbft
 ```
 
-Take the release that the network runs, not the newest source: a validator with another one is refused. `dgi version` prints the hash of its source.
+**Take the DGI release that the network runs, not the newest source.** `dgi version` prints the hash of its source: compare it with the one that the network publishes. Until the members have voted for a new version of the software, the ledger names no hash, and nothing refuses a node with another release. Such a node can disagree with the others, and stop.
+
+Another version of CometBFT is refused, by `dgi setup`, by `dgi start` and by the application itself. CometBFT v0.40.1 calls itself 0.39.0, which is right.
 
 ## What the commands below need
 

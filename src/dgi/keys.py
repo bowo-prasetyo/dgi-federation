@@ -15,6 +15,7 @@ which is read too.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -230,7 +231,14 @@ def read_key(path: Path, password: Callable[[], str | None] = lambda: None) -> K
             raw = base64.b64decode(doc["priv_key"]["value"], validate=True)
             if len(raw) != 64:
                 raise ValueError
-            return KeyPair.from_seed(raw[:32])
+            key = KeyPair.from_seed(raw[:32])
+            own = decode_public_key(key.public).public_bytes_raw()
+            # CometBFT takes the last 32 bytes for its public key, whatever the rest says: if they were another's, it would
+            # vote as a validator that the ledger doesn't know. The other two fields it ignores; wrong ones are damage.
+            if raw[32:] != own or doc.get("pub_key") != {"type": "tendermint/PubKeyEd25519", "value": base64.b64encode(own).decode()} \
+                    or doc.get("address") != hashlib.sha256(own).digest()[:20].hex().upper():
+                raise KeyFileError(f"{path} is damaged: its private key, public key and address don't belong together")
+            return key
         if doc.get("version") != 1:
             raise KeyFileError(f"{path} was made by a later release")
         if "locked" not in doc:

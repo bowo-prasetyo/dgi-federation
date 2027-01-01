@@ -96,6 +96,7 @@ from ..snapshot import (
     snapshot_hash,
 )
 from ..validators import UPDATE_DELAY, validator_report
+from . import engine_problem
 from .proto.tendermint.abci import types_pb2 as abci
 from .proto.tendermint.crypto import keys_pb2 as crypto
 from .proto.tendermint.types import params_pb2
@@ -110,6 +111,10 @@ COMMIT_WAIT_S = 5.0  # how long a query waits for the commit of a block already 
 
 def _update(public_key: bytes, power: int) -> Any:
     return abci.ValidatorUpdate(pub_key=crypto.PublicKey(ed25519=public_key), power=power)
+
+
+class EngineMismatch(RuntimeError):
+    """Another CometBFT than this release is made for."""
 
 
 class GenesisMismatch(RuntimeError):
@@ -373,6 +378,8 @@ class AbciApplication:
         return rec.height if rec is not None else self.genesis.start or None
 
     def info(self, req: Any) -> Any:
+        if wrong := engine_problem(req.info.version):  # also for a node that was started without dgi start
+            raise EngineMismatch(wrong)
         height, app_hash = self.app.info()
         if self.app.stateless or self._awaiting_start():
             height = 0
@@ -665,6 +672,9 @@ def _serve_connection(app: AbciApplication, conn: socket.socket, max_frame: int 
                 app.log("unknown version", reason=str(e))
                 print(e, file=sys.stderr, flush=True)
                 os._exit(versions.EXIT_UNKNOWN)
+            except EngineMismatch as e:
+                print(e, file=sys.stderr, flush=True)
+                os._exit(versions.EXIT_UNKNOWN)
             except Exception:  # noqa: BLE001 (any error at all stops the node)
                 # An unexpected error stops the node (§10.5): CometBFT sees the connection drop.
                 traceback.print_exc()
@@ -788,6 +798,6 @@ if __name__ == "__main__":
     main()
 
 
-__all__ = ["MAX_CONNECTIONS", "AbciApplication", "GenesisMismatch", "SocketError", "accept_loop",
+__all__ = ["MAX_CONNECTIONS", "AbciApplication", "EngineMismatch", "GenesisMismatch", "SocketError", "accept_loop",
            "check_node_config", "check_proxy_app", "listen", "load_genesis", "main", "max_frame_bytes", "parse_duration",
            "serve"]

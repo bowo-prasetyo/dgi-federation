@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import pty
@@ -25,6 +26,10 @@ from dgi.keys import (
 WORD = "correct horse battery"
 KEY = KeyPair.from_seed(bytes(range(32)))
 RAW = bytes(range(32))
+PUBLIC = KEY.private_key.public_key().public_bytes_raw()
+CMT = {"address": hashlib.sha256(PUBLIC).hexdigest()[:40].upper(),  # as CometBFT writes it (test_cometbft_home.py reads one of its own)
+       "pub_key": {"type": "tendermint/PubKeyEd25519", "value": base64.b64encode(PUBLIC).decode()},
+       "priv_key": {"type": "tendermint/PrivKeyEd25519", "value": base64.b64encode(RAW + PUBLIC).decode()}}
 
 
 @pytest.fixture(autouse=True)
@@ -98,9 +103,7 @@ def test_a_file_that_others_can_read_is_refused_and_so_is_an_open_password_file(
 def test_open_files_and_cometbfts_own(tmp_path):
     write_key(tmp_path / "open", KEY, None)
     KEY.save(tmp_path / "bare")
-    cmt = {"address": "x", "pub_key": {}, "priv_key": {"type": "tendermint/PrivKeyEd25519",
-                                                       "value": base64.b64encode(RAW + bytes(32)).decode()}}
-    (tmp_path / "cmt").write_text(json.dumps(cmt))
+    (tmp_path / "cmt").write_text(json.dumps(CMT))
     (tmp_path / "cmt").chmod(0o600)
     for name in ("open", "bare", "cmt"):
         assert read_key(tmp_path / name, lambda: pytest.fail("not locked")).public == KEY.public
@@ -112,6 +115,26 @@ def test_open_files_and_cometbfts_own(tmp_path):
                         ("[1]", "damaged"), (json.dumps({"priv_key": {"type": "tendermint/PrivKeyEd25519", "value": base64.b64encode(RAW).decode()}}), "damaged")):
         (tmp_path / "bare").write_text(text)
         refused(tmp_path / "bare", match)
+
+
+def test_cometbfts_file_is_refused_unless_all_of_it_is_one_keys(tmp_path):
+    """CometBFT takes its public key from the last 32 bytes of the private one: with others there, it would vote as a validator
+    that the ledger doesn't know (ADR 0020 §10.1)."""
+    path, private = tmp_path / "cmt", base64.b64decode(CMT["priv_key"]["value"])
+    other = base64.b64encode(bytes(range(32))).decode()
+
+    def with_private(raw: bytes) -> dict:
+        return {**CMT, "priv_key": {**CMT["priv_key"], "value": base64.b64encode(raw).decode()}}
+
+    for wrong in (with_private(private[:32] + bytes(32)), with_private(private[:32] + bytes(range(32))), with_private(bytes(32) + private[32:]),
+                  {**CMT, "pub_key": {**CMT["pub_key"], "value": other}}, {**CMT, "pub_key": {**CMT["pub_key"], "type": "x"}},
+                  {**CMT, "pub_key": {}}, {**CMT, "address": "00" * 20}, {**CMT, "address": None},
+                  *({k: v for k, v in CMT.items() if k != left_out} for left_out in ("address", "pub_key"))):
+        path.write_text(json.dumps(wrong))
+        path.chmod(0o600)
+        refused(path, "don't belong together")
+        with pytest.raises(KeyFileError, match="don't belong together"):
+            public_of(path)
 
 
 def test_no_file_is_overwritten_and_a_short_password_is_none(locked):

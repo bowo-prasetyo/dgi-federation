@@ -18,9 +18,11 @@ from typing import Any
 from .. import environment, versions
 from ..consensus import Genesis
 from ..do import file_hash
+from . import engine_problem
 from .app import ANCESTOR_SNAPSHOT, load_genesis, named_environment
 from .net import BINARY_ENV, write_settings
 
+ENGINE_FILE = "engine.json"  # which CometBFT program this node runs with
 MAX_SOCKET = 107  # bytes of a Unix socket's path
 
 
@@ -40,6 +42,29 @@ def _run(binary: Path, *args: str) -> str:
     if done.returncode:
         raise HomeError(f"{binary} {args[0]} failed: {done.stderr.strip() or done.stdout.strip()}")
     return done.stdout.strip()
+
+
+def engine(binary: Path) -> dict[str, str]:
+    """The version and the hash of a CometBFT program, if this release runs with it. It says its version itself: this finds a
+    mistake, and no program that lies."""
+    says = _run(binary, "version")
+    if wrong := engine_problem(says):
+        raise HomeError(f"{binary}: {wrong}")
+    return {"version": says, "hash": file_hash(str(binary))}
+
+
+def _record_engine(home: Path, found: dict[str, str]) -> None:
+    new = home / (ENGINE_FILE + ".new")
+    new.write_text(json.dumps({"cometbft": found}, indent=2) + "\n", encoding="utf-8")
+    new.replace(home / ENGINE_FILE)
+
+
+def _recorded_engine(home: Path) -> str | None:
+    """The hash of the program that this node runs with; None: nothing readable is recorded."""
+    try:
+        return json.loads((home / ENGINE_FILE).read_text(encoding="utf-8"))["cometbft"]["hash"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def socket_of(home: Path) -> Path:
@@ -69,7 +94,7 @@ def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None =
     if (trust is None) != (not servers) or servers and len(servers) < 2:
         raise HomeError("to start from a snapshot, name a trusted height, its block's hash, and two servers or more")
     parsed: Genesis = load_genesis(genesis)
-    sock = socket_of(home)
+    sock, cometbft = socket_of(home), engine(binary)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     home.chmod(0o700)
     _run(binary, "init", "--home", str(home))
@@ -89,20 +114,29 @@ def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None =
         settings |= {("statesync", "enable"): "true", ("statesync", "rpc_servers"): json.dumps(",".join(servers)),
                      ("statesync", "trust_height"): str(trust[0]), ("statesync", "trust_hash"): json.dumps(trust[1])}
     write_settings(config / "config.toml", settings)
+    _record_engine(home, cometbft)
     return {"home": str(home.absolute()), "network_id": parsed.chain_id, "genesis_hash": got, "node_id": _run(binary, "show-node-id", "--home", str(home)),
             "validator_key_file": str((config / "priv_validator_key.json").absolute()),
-            "cometbft": str(binary), "cometbft_hash": file_hash(str(binary)), "cometbft_version": _run(binary, "version"),
+            "cometbft": str(binary), "cometbft_hash": cometbft["hash"], "cometbft_version": cometbft["version"],
             "source_hash": versions.RUNNING, "environment_problems": environment_problems(genesis)}
 
 
-def start(home: Path, *, binary: Path, snapshot_interval: int | None = None, snapshot_keep: int | None = None) -> int:
+def start(home: Path, *, binary: Path, snapshot_interval: int | None = None, snapshot_keep: int | None = None,
+          new_cometbft: bool = False) -> int:
     """Run the application and CometBFT, until one ends or the process is told to stop; then both are stopped. The code of the
-    one that ended."""
+    one that ended. ``new_cometbft``: from now on this node runs with this program, and no longer with the one before."""
     config = home / "config"
     if not (config / "config.toml").exists():
         raise HomeError(f"{home} holds no node: dgi setup makes one")
     if wrong := environment_problems(config / "genesis.json"):
         raise HomeError("this Python isn't as the network's rules need it: " + "; ".join(wrong))
+    found, before = engine(binary), _recorded_engine(home)
+    if found["hash"] != before:
+        if not new_cometbft:
+            raise HomeError(f"{binary} has hash {found['hash']}, and this node runs with " +
+                            (f"the CometBFT with hash {before}" if before else f"one that {home / ENGINE_FILE} doesn't name") +
+                            ". If you changed it yourself, start once with --new-cometbft")
+        _record_engine(home, found)
     sock, running = socket_of(home), []
     stopping = False
 

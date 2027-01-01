@@ -8,7 +8,7 @@ Make its directory. This checks the genesis, sets CometBFT up as the genesis nee
 dgi setup --home node --genesis "$GENESIS" --genesis-hash "$GENESIS_HASH" --peer "$PEER"
 ```
 
-It prints three hashes. Compare them with those that the network publishes. The hash of CometBFT is the same only if it was built by the same version of Go on the same kind of machine.
+It prints three hashes. Compare them with those that the network publishes. The hash of CometBFT is the same only if it was built by the same version of Go on the same kind of machine. Your node keeps it, and doesn't start with another program. If you have built CometBFT again yourself, start once with `dgi start --home node --new-cometbft`.
 
 Run it. It stays in the foreground, so let your system's service manager start it, or leave its window open:
 

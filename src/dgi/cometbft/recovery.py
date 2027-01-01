@@ -31,7 +31,6 @@ another configuration, and puts the certificate first in its proposal for H + 1.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import sys
 from dataclasses import asdict, replace
@@ -53,6 +52,7 @@ from ..consensus import (
     public_bytes,
     verify_certificate,
 )
+from ..keys import KeyFileError, read_key
 from ..orderer import (
     MAX_MEMPOOL_BYTES,
     MAX_MEMPOOL_TXS,
@@ -108,10 +108,10 @@ def restart_genesis(cmt_genesis: dict[str, Any], point: dict[str, Any]) -> dict[
 
 def consensus_key(cmt_home: Path) -> Ed25519PrivateKey:
     """The validator's consensus key, from CometBFT's ``priv_validator_key.json``."""
-    doc = json.loads((cmt_home / "config" / "priv_validator_key.json").read_text())
-    if doc["priv_key"]["type"] != "tendermint/PrivKeyEd25519":
-        raise RecoveryRefused(f"consensus key type {doc['priv_key']['type']}: only Ed25519 keys sign recovery votes")
-    return Ed25519PrivateKey.from_private_bytes(base64.b64decode(doc["priv_key"]["value"])[:32])
+    try:
+        return read_key(cmt_home / "config" / "priv_validator_key.json").private_key
+    except KeyFileError as e:
+        raise RecoveryRefused(f"no Ed25519 key to sign a recovery vote with: {e}") from None
 
 
 def recovery_vote(cmt_home: Path, app_home: Path, restart: Genesis, operations: list[str]) -> dict[str, str]:

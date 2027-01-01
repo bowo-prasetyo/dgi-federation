@@ -959,7 +959,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
         from .cometbft import home
 
         return home.start(Path(args.home), binary=home.find_binary(args.cometbft), snapshot_interval=args.snapshot_interval,
-                          snapshot_keep=args.snapshot_keep)
+                          snapshot_keep=args.snapshot_keep, new_cometbft=args.new_cometbft)
     return _errors(run)
 
 
@@ -1044,6 +1044,7 @@ def _own_parsers(sub: Any, command: str | None) -> None:
     p = sub.add_parser("start", help="run your node")
     p.add_argument("--home", required=True)
     p.add_argument("--cometbft", help="the CometBFT program (DGI_COMETBFT_BIN, or cometbft on the path)")
+    p.add_argument("--new-cometbft", action="store_true", help="you have built CometBFT again: run with this one from now on")
     p.add_argument("--snapshot-interval", type=int, help="offer a snapshot every this many heights")
     p.add_argument("--snapshot-keep", type=int, help="how many snapshots to keep")
     p.set_defaults(func=_cmd_start)
