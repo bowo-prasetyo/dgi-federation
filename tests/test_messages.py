@@ -450,11 +450,16 @@ def test_a_silent_gateway_is_not_asked_twice_at_once_and_holds_nothing_up(make):
     node, grant = w.role("hypothesis")
     mail, env, asked = w.services[node].mail, w.envelope("hypothesis"), []
     assert w.leave(env, gw=1) == "accepted"
-    free = threading.Event()
+    free, came = threading.Event(), threading.Event()
     collect = w.gateways[0].collect_message
-    w.gateways[0].collect_message = lambda request: asked.append(1) or free.wait(20) and collect(request)
+    w.gateways[0].collect_message = lambda request: asked.append(1) or came.set() or free.wait(20) and collect(request)
+    slot = (w.gateways[0].gateway_id, "/v1/collect")
     try:
-        assert [mail.collect(w.wid, grant) for _ in range(3)] == [env] * 3 and asked == [1]
+        assert mail.collect(w.wid, grant) == env
+        owed = mail._busy[slot]
+        assert came.wait(20)  # the other gateway's answer can be here before this one is even asked
+        assert [mail.collect(w.wid, grant) for _ in range(2)] == [env] * 2
+        assert mail._busy[slot] is owed and not owed.done() and asked == [1]
     finally:
         free.set()
 
