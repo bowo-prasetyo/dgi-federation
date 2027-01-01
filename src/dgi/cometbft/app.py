@@ -68,10 +68,12 @@ from ..consensus import (
     ConsensusParams,
     Founding,
     Genesis,
+    GenesisError,
     Governance,
     Recovery,
     ReportsError,
     Validator,
+    check_identity,
     hash_bytes,
     hash_text,
 )
@@ -760,6 +762,9 @@ def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
           snapshot_interval: int = SNAPSHOT_INTERVAL, snapshot_keep: int = SNAPSHOT_KEEP,
           application: type[AbciApplication] = AbciApplication) -> None:
     genesis = load_genesis(cmt_genesis)
+    # At every start, and before any file is opened: this one may have changed since dgi setup looked at it. Application asks
+    # again, for whoever starts it in another way.
+    check_identity(genesis)
     named = named_environment(cmt_genesis) or {}  # {}: refused, it has to name one
     check_node_config(cmt_config, genesis.params)
     socket_path = socket_path.absolute()
@@ -799,6 +804,9 @@ def main(argv: list[str] | None = None, application: type[AbciApplication] = Abc
     except versions.UnknownVersion as e:
         print(e, file=sys.stderr, flush=True)
         raise SystemExit(versions.EXIT_UNKNOWN) from None
+    except (GenesisError, GenesisMismatch) as e:
+        print(f"this node doesn't start: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

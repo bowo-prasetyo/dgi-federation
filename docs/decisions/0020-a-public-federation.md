@@ -407,3 +407,13 @@ Trying it showed the same for time. A public genesis could let a rule change aft
 - **The trial (§3.4) can't call itself public.** A rule change takes 51 days at the usual periods and one second a block, and the trial lasts 30.
 
 Each of the ten limits has a test for the value just below it, and a genesis with one member is refused whether `min_members` is 1 or 5. Thirteen faults were put into the code. Three weren't found at first, because the tests took their list of limits from the code; now they name all ten, and all faults are found.
+
+### 12.2 The signatures are checked at every start, and now one can see it
+
+**Status:** built on 2027-01-01, at the owner's request, before step 3 was merged. The owner asked whether somebody could change the signatures in a node's `genesis.json` after `dgi setup` had checked them.
+
+**A node refused that before, too.** Its application checks the name and every signature when it is made, which is at every start. But this was three steps away from where the file is read, no test ran it with a changed file, and the operator got a traceback. Now the program asks right after it has read the file, before it opens or makes any other, and says why in one line.
+
+`tests/test_cometbft_home.py` changes a node's genesis in six ways: one signature missing, all missing, somebody else's, garbage, the signed record taken out, and `public` with it. `dgi start` refuses each, for a new node and for one with a ledger.
+
+This is against mistakes and a genesis that was swapped. Somebody who can change files on the machine can change the program as well.

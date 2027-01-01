@@ -21,8 +21,10 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
+import test_founding as founders
 from faulty import BYZANTINE, CRASH, FaultyNet
 
+from dgi import founding
 from dgi.canonical import hash_value
 from dgi.cli import main
 from dgi.cometbft.app import load_genesis
@@ -130,6 +132,61 @@ def test_setup_takes_a_validators_key_that_a_genesis_names(genesis, tmp_path, ca
     monkeypatch.setattr("dgi.cometbft.home.engine", next_step)
     capsys.readouterr()
     assert main(["start", "--home", str(tmp_path / "late")]) == 1 and capsys.readouterr().err == "error: the environment was passed\n"
+
+
+def _without_record(dgi: dict, *and_: str) -> None:
+    """As a genesis that nobody signs."""
+    dgi["environment"] = dgi.pop("founding")["version"]["environment"]
+    for name in and_:
+        del dgi[name]
+
+
+CHANGES = {
+    "operator v3 hasn't signed the genesis (1 of 11 missing": lambda dgi: dgi["founding"]["signatures"].pop(),
+    "operator c0 hasn't signed the genesis (11 of 11 missing": lambda dgi: dgi["founding"]["signatures"].clear(),
+    "operator c0's signature of the genesis is wrong": lambda dgi: dgi["founding"]["signatures"][0].update(
+        signature=dgi["founding"]["signatures"][1]["signature"]),
+    "operator m1's signature of the genesis is wrong": lambda dgi: dgi["founding"]["signatures"][3].update(signature="AAAA"),
+    "nobody that it names has signed it": _without_record,
+    "isn't this genesis's": lambda dgi: _without_record(dgi, "public"),
+}
+
+
+def test_a_genesis_that_was_changed_after_setup_stops_every_start(tmp_path):
+    """ADR 0020 §12.2: with a ledger and without one, in one line, and before anything is made."""
+    for t in founders.TEXTS:
+        (tmp_path / t).write_text(t)
+    choices = {**json.loads((ROOT / "docs" / "join" / "genesis-choices.example.json").read_text()), **founders.people(), "genesis_time": "2026-06-01T12:00:00Z"}
+    genesis, home = tmp_path / "genesis.json", tmp_path / "n"
+    founding.write(genesis, founders.signed(founding.plan(choices, tmp_path)))
+    assert setup(home, genesis, "--listen", "127.0.0.1:0", "--rpc-port", "0") == 0
+    file, ledger = home / "config" / "genesis.json", home / "app" / "application.sqlite"
+    command = [sys.executable, "-m", "dgi.cli", "start", "--home", str(home)]
+
+    def refused(words: str) -> None:
+        doc = json.loads(genesis.read_text())
+        CHANGES[words](doc["app_state"]["dgi"])
+        file.write_text(json.dumps(doc))
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+        why = [line for line in done.stderr.splitlines() if line.startswith("this node doesn't start: ")]
+        assert done.returncode == 1 and len(why) == 1 and words in why[0] and "Traceback" not in done.stderr, done.stderr
+    for words in CHANGES:
+        refused(words)
+        assert not ledger.exists()
+    file.write_bytes(genesis.read_bytes())
+    with (tmp_path / "log").open("w") as out:
+        node = subprocess.Popen(command, stdout=out, stderr=out)
+        try:
+            end = time.monotonic() + 60
+            while "Completed ABCI Handshake" not in (tmp_path / "log").read_text():
+                assert node.poll() is None and time.monotonic() < end, (tmp_path / "log").read_text()
+                time.sleep(0.1)
+        finally:
+            node.send_signal(signal.SIGTERM)
+            node.wait(45)
+    assert ledger.exists()
+    for words in CHANGES:
+        refused(words)
 
 
 def other_program(path: Path, says: str) -> Path:
