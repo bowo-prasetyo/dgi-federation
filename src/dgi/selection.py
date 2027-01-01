@@ -42,7 +42,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from . import diversity
-from .affiliations import owner
+from .affiliations import ticket
 
 SELECTION_PROTOCOL = "protocol:role-selection:v1"
 RANDOMNESS_SOURCE = "local-standin-beacon"
@@ -248,15 +248,10 @@ def rank_key(seed: str, workflow_id: str, role: str, key: str) -> str:
 # Pool entries
 # ---------------------------------------------------------------------------
 
-def _ticket(entry: dict[str, Any]) -> str:
-    """What the entry is drawn as: its operator, or its operator's group when the pool was frozen."""
-    return owner(entry["operator_id"], entry.get("group"))
-
-
 def _owner(entry: dict[str, Any]) -> str:
     """What the entry counts as now (:func:`dgi.affiliations.pool_now`), wherever a rule asks for different
     operators (ADR 0014 §3.1 items 3 and 4)."""
-    return entry.get("owner", _ticket(entry))
+    return entry.get("owner", ticket(entry))
 
 
 def _all_of(pool: list[dict[str, Any]], operators: Iterable[str]) -> set[str]:
@@ -593,9 +588,9 @@ def live_pool(pool: list[dict[str, Any]], requirements: dict[str, Any],
 
 
 def rankings(pool: list[dict[str, Any]], seed: str, workflow_id: str) -> dict[str, list[str]]:
-    """Per role: operators, or groups of them, in rank order (lowest hash first), each with one ticket however many
+    """Per role: operators, or groups of them, or all guests, in rank order (lowest hash first), each with one ticket however many
     operators it holds. Also the replacement order."""
-    operators = sorted({_ticket(e) for e in pool})
+    operators = sorted({ticket(e) for e in pool})
     return {role: sorted(operators, key=lambda o: rank_key(seed, workflow_id, role, o)) for role in ROLES}
 
 
@@ -603,8 +598,8 @@ def _candidates(pool: list[dict[str, Any]], seed: str, workflow_id: str, role: s
                 ranking: list[str], excluded: set[str]) -> list[dict[str, Any]]:
     """Nodes for a role, ordered by the rank of their operator or group, then by node rank within it."""
     out = []
-    for ticket in ranking:
-        nodes = [e for e in pool if _ticket(e) == ticket and e["operator_id"] not in excluded
+    for drawn in ranking:
+        nodes = [e for e in pool if ticket(e) == drawn and e["operator_id"] not in excluded
                  and role not in e.get("barred", ())]
         out += sorted(nodes, key=lambda e: rank_key(seed, workflow_id, role, e["node_id"]))
     return out
@@ -858,7 +853,7 @@ def corroborator(pool: list[dict[str, Any]], seed: str, workflow_id: str, requir
     pool = _skip(pool, excluded_nodes, barred or {}, (CORROBORATION,), result)
     pool, _ = _annotate(_gate(pool, requirements, result, on_trial), requirements)
     kind = requirements["task_kind"]
-    rank = sorted({_ticket(e) for e in by_id.values()},
+    rank = sorted({ticket(e) for e in by_id.values()},
                   key=lambda o: rank_key(seed, workflow_id, CORROBORATION, o))
     options = [e for e in _candidates(pool, seed, workflow_id, CORROBORATION, rank, taken)
                if kind in e["capabilities"]

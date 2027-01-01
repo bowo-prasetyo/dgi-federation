@@ -187,6 +187,10 @@ class ConsensusParams:
     # Two answers are established as independent only if both solvers' operators have said something about their
     # owner, or the validators have found it (ADR 0014 §8 item 3):
     declared_operators: bool = False
+    # Operators that nobody has vouched for are guests, and count as one owner together; and the time in which an owner
+    # vouches for a few at most, and after which a guest's node that does nothing can lose its place (ADR 0020 §3.2):
+    guests: bool = False
+    guest_period: int = 2600000
 
     @property
     def max_extension_bytes(self) -> int:
@@ -357,7 +361,7 @@ def check_params(params: ConsensusParams, validators: int) -> None:
                  "max_beacon_rounds_per_block", "application_notice", "application_life", "validator_trial",
                  "validator_terms_in_a_row", "min_members", "member_term", "setting_notice", "setting_voting",
                  "setting_wait", "rule_notice", "rule_voting", "rule_wait", "office_term", "office_terms_in_a_row",
-                 "office_report_period", "coin_period"):
+                 "office_report_period", "coin_period", "guest_period"):
         value = getattr(params, name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise GenesisError(f"{name} must be a positive integer")
@@ -377,6 +381,10 @@ def check_params(params: ConsensusParams, validators: int) -> None:
         raise GenesisError("local_mock_finality must be true or false (ADR 0007 §36.3 item 8)")
     if type(params.declared_operators) is not bool:
         raise GenesisError("declared_operators must be true or false (ADR 0014 §8 item 3)")
+    if type(params.guests) is not bool:
+        raise GenesisError("guests must be true or false (ADR 0020 §3.2 item 7)")
+    if params.guests and params.g_max < 16:  # a quarter of it must hold one workflow with a third solver
+        raise GenesisError("with guests, G_max is at least 16: they have a quarter of it (ADR 0020 §3.2 item 11)")
     if type(params.checkpoints_without_grant) is not bool:
         raise GenesisError("checkpoints_without_grant must be true or false (ADR 0007 §32.3 item 4)")
     if type(params.block_interval_ms) is not int or params.block_interval_ms < 0:
@@ -713,6 +721,8 @@ class Genesis:
         check_validator_operators(self.validators, self.validator_operators)
         check_seats(self)
         check_governance(self)
+        if self.params.guests and not self.validator_operators:
+            raise GenesisError("a genesis with guests names its validators' operators: who else could vouch? (ADR 0020 §3.2 item 9)")
         check_branch(self)
 
     @property

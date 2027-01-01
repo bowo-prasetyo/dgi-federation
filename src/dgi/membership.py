@@ -310,6 +310,7 @@ class MemberRules:
     def _member_schedule(self, kind: str, name: str, height: int) -> bool:
         """What is due at the start of block ``height``; False if it isn't about members."""
         if kind == "memberTerm":
+            self._served_out(name, height)  # type: ignore[attr-defined]  (ADR 0020 §3.2)
             self._end_membership(name, LAPSED)  # a renewal takes its entry back, so this one has run out
         elif kind == "memberApplication":
             if name in self.state.member_applications:

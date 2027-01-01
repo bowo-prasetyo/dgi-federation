@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 from .. import acceptance, records, schemas, selection
-from ..affiliations import evidence_level, independence_now, pool_now
+from ..affiliations import GUESTS, evidence_level, independence_now, pool_now
 from ..beacon import DRAW
 from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
 from ..gateways import copies_needed
@@ -194,13 +194,13 @@ class RoleRules:
         """Would a draw for a workflow registered now meet what it asks for, if the nodes ``without`` were not there?
         For the dependency report (ADR 0014 §3.2 item 8): a weaker draw doesn't count."""
         pool = [e for e in self._pool_snapshot(requirements) if e["node_id"] not in without]
-        result = selection.draw(pool_now(self.state, self.params, pool), "", "", requirements,
+        result = selection.draw(pool_now(self.state, self.params, pool, self.counting(self.params)), "", "", requirements,  # type: ignore[attr-defined]
                                 on_trial=frozenset(e["node_id"] for e in pool if e.get("on_trial")),
                                 barred=self.barred_by_validators(pool))
         return result["outcome"] == "assigned"
 
     def _pool_now(self, wf: WorkflowState) -> list[dict[str, Any]]:
-        return pool_now(self.state, self.params_at(wf.height), wf.pool)
+        return pool_now(self.state, self.params_at(wf.height), wf.pool, self.counting_in(wf))  # type: ignore[attr-defined]
 
     def prepare_withdrawal(self, request: dict[str, Any]) -> dict[str, Any]:
         """Complete a signed withdrawal request with its deterministic replacement and grant."""
@@ -474,6 +474,11 @@ class RoleRules:
         for entry in pool:  # a group is drawn as one (ADR 0014 §3.1 item 3); pools without any are unchanged
             if group := self.state.validator_affiliations.get(entry["operator_id"], {}).get("group"):
                 entry["group"] = group
+        if self.params.guests:  # all guests are drawn as one (ADR 0020 §3.2 item 8)
+            counts = self.counting(self.params)  # type: ignore[attr-defined]
+            for entry in pool:
+                if counts(entry["operator_id"]) == GUESTS:
+                    entry["guest"] = True
         if requirements["mode"] in selection.PAIRED_MODES:
             # Only workflows that use them carry the paired records, so the pools (and
             # hashes) of ledgers written before configuration F replay unchanged.
@@ -563,9 +568,12 @@ class RoleRules:
         elif "checks_commitment" in body:
             raise RegistryError("a task without a real check commits to no checks")
         cost = self._check_payment(body)  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 11)
+        by_guest = self._asked_by_guest(rid)  # type: ignore[attr-defined]  (ADR 0020 §3.2 item 11)
         pool = self._pool_snapshot(body["requirements"])
 
         def commit() -> None:
+            if by_guest:
+                self.state.guest_work[wid] = None
             self.state.requesters.setdefault(rid, rkey)
             self._lock_payment(body, cost)  # type: ignore[attr-defined]
             for kept in probation:
@@ -643,7 +651,8 @@ class RoleRules:
 
     def _independence_now(self, wf: WorkflowState) -> dict[str, Any]:
         done = [r for r in (*selection.ROLES, selection.CORROBORATION) if r in selection.ROLES or r in wf.contributed]
-        return independence_now(self.state, self.params_at(wf.height), {r: self.node(wf.holder(r)["node_id"]) for r in done})
+        return independence_now(self.state, self.params_at(wf.height), {r: self.node(wf.holder(r)["node_id"]) for r in done},
+                                self.counting_in(wf))  # type: ignore[attr-defined]
 
     def independence_of(self, wf: WorkflowState) -> dict[str, Any]:
         """How its contributors are related, for its status: as it was when its last role closed, or as it is
@@ -701,6 +710,8 @@ class RoleRules:
             raise RegistryError("corroboration assignment does not match the one recomputed from the ledger")
         self._validate_grants(full["grants"])
         self._check_cap(len(full["grants"]))
+        if full["grants"] and wf.workflow_id in self.state.guest_work:
+            self._guest_room(len(full["grants"]))  # type: ignore[attr-defined]
         payload = full
 
         def commit() -> None:

@@ -9,7 +9,6 @@ import re
 from typing import Any
 
 from .. import records
-from ..affiliations import owner_of, owners
 from ..beacon import POINTS
 from ..canonical import content_hash
 from ..keys import verify
@@ -308,7 +307,8 @@ class CommitRevealRules:
             raise RegistryError("invalid checker signature")
         if any(a["checker_id"] == body["checker_id"] for a in cr["attestations"]):
             raise RegistryError(f"checker {body['checker_id']} already attested workflow {wf.workflow_id}")
-        if owner_of(self.state, checker["operator_id"]) in owners(self.state, self.solving_operators(wf)):
+        counts = self.counting_in(wf)
+        if counts(checker["operator_id"]) in {counts(op) for op in self.solving_operators(wf)}:
             raise RegistryError(f"operator {checker['operator_id']}, or one of its group, holds a solving role in workflow "
                                 f"{wf.workflow_id}: its checkers may not attest it (ADR 0007 §7.4 item 3)")
         outcomes = body["outcomes"]

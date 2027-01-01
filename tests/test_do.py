@@ -28,7 +28,7 @@ GIVEN = {
     "criteria_hash": H, "disclosure_hash": H, "evidence_hash": H, "document_hash": H, "reason_hash": H, "review_hash": H,
     "application_id": "va-" + "1" * 32, "proposal_id": "vp-" + "1" * 32, "ballot_id": "ma-" + "1" * 32, "change_id": "rc-" + "1" * 32,
     "grant_id": "tg-" + "1" * 32, "candidacy_id": "oc-" + "1" * 32, "statement_id": "os-" + "1" * 32, "workflow_id": "wf-1", "gateway_id": "gw-1",
-    "requester_id": "rq-1", "supplier_id": "sp-1", "checker_id": "ck-1", "subject": "op-b", "power": "1", "group": "none", "answer": "agree",
+    "requester_id": "rq-1", "supplier_id": "sp-1", "checker_id": "ck-1", "subject": "op-b", "subject_key": OTHER, "power": "1", "group": "none", "answer": "agree",
     "incident_id": "in-1", "to": "op-b", "amount": "2500000", "office": "ethics", "offices": "ethics", "config": CONFIG, "authority": "operator",
     "validator_key": OTHER, "roles": "hypothesis,review", "nodes": '{"node-a": 1, "node-b": 2}'}
 LIMITS = json.dumps(dict.fromkeys(("call_model", "collect_artifact", "read_artifact", "write_artifact"), 3))

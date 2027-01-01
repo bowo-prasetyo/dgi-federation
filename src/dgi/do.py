@@ -77,7 +77,9 @@ PERSON = {
     "voteOnHolder": "offices:build_holder_vote",
     "voteOnRuleChange": "rule_changes:build_change_vote",
     "voteOnTreasuryGrant": "treasury:build_grant_vote",
+    "vouchFor": "guests:build_vouch",
     "withdrawApplication": "admission:build_withdrawal_of_application",
+    "withdrawVouch": "guests:build_vouch_withdrawal",
 }
 # What a program sends as part of its work: a running node, gateway, checker or requester, or a validator's application.
 AUTOMATIC = frozenset({

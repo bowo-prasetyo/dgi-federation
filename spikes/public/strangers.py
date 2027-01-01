@@ -4,7 +4,8 @@ to a registration, and nobody checks what it declares. About a minute:
     python spikes/public/strangers.py
 
 Three cases: the stranger's nodes say that they run one model; they claim a different one each; and the same, but all operators
-that nobody has vouched for share one place in the draw, as the operators of a declared group do. Then a flood of registrations."""
+that nobody has vouched for are guests, which share one place in the draw and have 200 places for nodes (the rule of ADR 0020
+§3.2, ``guests``, as it was built). Then a flood of registrations."""
 
 from __future__ import annotations
 
@@ -18,10 +19,12 @@ from dgi import selection
 from dgi.affiliations import pool_now
 from dgi.canonical import canonical_bytes
 from dgi.config import build_federation, load_config
+from dgi.guests import PLACES
 from dgi.keys import KeyPair
 from dgi.local_registry import LocalRegistry
 from dgi.operations import build_activation, build_registration
 from dgi.orderer import encode_operation
+from dgi.registry import RegistryError
 from dgi.tasks import load_tasks
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,15 +48,16 @@ def draws(lie: bool, together: bool) -> None:
     fed = build_federation(CFG, tasks := load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:1])
     fed.workflow.run(tasks[0])
     reg, had = fed.registry, 0
+    if together:  # the six of the pool are known, and the stranger's aren't
+        reg.machine.params = replace(reg.machine.params, guests=True)
+        reg.state.operators_served.update({r.operator_id: 1 for r in reg.state.nodes.values()})
     requirements = next(iter(reg.state.workflows.values())).requirements
-    for n in (6, 24, 54, 300):
+    for n in (6, 24, 54, PLACES if together else 300):
         for i in range(had, n):
             reg.register_node(registration(i, lie))
             reg.activate_node(build_activation(CFG.network_id, f"{MINE}{i}", key(f"operator {i}")))
         had, frozen = n, reg.machine._pool_snapshot(requirements)
-        pool = pool_now(reg.state, reg.machine.params, frozen)
-        if together:
-            pool = [{**e, "group": "guests"} if e["node_id"].startswith(MINE) else e for e in pool]
+        pool = pool_now(reg.state, reg.machine.params, frozen, reg.machine.counting(reg.machine.params))
         times = 1000 if n < 100 else 150
         some = both = 0
         began = time.perf_counter()
@@ -65,6 +69,11 @@ def draws(lie: bool, together: bool) -> None:
         took = 1000 * (time.perf_counter() - began) / times
         print(f"  {n:4} nodes of {n + 6:4}: a role in {some / times:4.0%} of the workflows, both solvers in {both / times:4.0%}; "
               f"{took:5.1f} ms a draw, {len(canonical_bytes(frozen)) / 1024:4.0f} KB kept for each open workflow")
+    if together:
+        try:
+            reg.register_node(registration(had, lie))
+        except RegistryError as e:
+            print(f"  One more: {e}")
 
 
 def flood(n: int = 3000) -> None:

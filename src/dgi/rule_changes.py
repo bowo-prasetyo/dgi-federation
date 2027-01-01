@@ -43,7 +43,7 @@ SETTINGS = ("max_comparisons_per_block", "max_retirements_per_block", "max_beaco
             "max_open_calibration_sets", "validator_proposal_window")
 PERIODS = ("setting_notice", "setting_voting", "setting_wait", "rule_notice", "rule_voting", "rule_wait")
 RULES = ("max_operator_power_permille", "min_validator_operators", "application_notice", "application_life",
-         "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "min_members",
+         "validator_trial", "validator_terms_in_a_row", "node_suspension_max", "declared_operators", "guests", "guest_period", "min_members",
          "member_term", "presidium", "office_term", "office_terms_in_a_row", "office_report_period",
          "coin", "coin_supply", "coin_new", "coin_role_price", "coin_fee", "coin_transfers", *PERIODS)
 FIXED = ("max_block_bytes", "max_deadline_operation_bytes", "g_max", "e_max", "vote_extensions", "block_interval_ms",

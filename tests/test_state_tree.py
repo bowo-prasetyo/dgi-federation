@@ -104,6 +104,9 @@ def populated() -> RegistryState:
     s.rule_changes["rc-1"] = {"proposer": "op-2", "changes": [{"name": "min_members", "from": 5, "to": 6}], "votes": {}, "stops": {}}
     s.rule_proposers["op-2"] = {"number": 1, "open": "rc-1"}
     s.operator_presence["op-2"] = {"number": 1, "away_since": 9}  # ADR 0017
+    s.vouches["op-3"] = {"op-1": {"key": "k", "at": 9}}  # ADR 0020
+    s.vouchers["op-1"] = {"number": 1, "given": [9], "for": ["op-3"]}
+    s.operators_served["op-1"], s.operators_seen["op-1"], s.guest_work["wf-1"] = 9, 9, None
     s.ancestor_validator_keys["ed25519:Vk0"] = None
     s.rule_changes_objected["rc-1"] = None
     s.offices["ethics"] = {"holder": "op-2", "since": 3, "ends": 90, "next": None, "votes": {}}  # ADR 0018

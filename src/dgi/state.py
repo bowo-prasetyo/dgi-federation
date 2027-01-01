@@ -321,6 +321,15 @@ class RegistryState:
     # Operators that have left the network at some time (ADR 0017 §3.1): operator_id -> {"number": of its last leaving or
     # return, "away_since": the height at which it left, or None once it is back}.
     operator_presence: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Guests (ADR 0020 §3.2, :mod:`dgi.guests`). Operator, registered or not -> who vouches for it: {operator_id: {"key": the one that
+    # the vouch names, "at": when}}; who has ever vouched -> {"number": of its last vouch or withdrawal, "given": the heights of
+    # those in the last period, "for": whom it vouches for now}; the operators that held a place to the end of its term, and
+    # have none now -> when; where there are guests, operator_id -> when it last sent something; and the running work that guests asked for.
+    vouches: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    vouchers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    operators_served: dict[str, int] = field(default_factory=dict)
+    operators_seen: dict[str, int] = field(default_factory=dict)
+    guest_work: dict[str, None] = field(default_factory=dict)
     # Gateways (ADR 0011 §3.1): gateway_id -> {"operator_id", "public_key", "tls_public_key", "stopped_at",
     # "anchor": None or {"seq", "head", "height"}}, never removed; every key one has held -> its gateway.
     gateways: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -394,6 +403,7 @@ COLLECTIONS = (
     "office_supported", "office_candidates", "office_served", "office_draw", "office_statements", "office_period",
     "accounts", "treasury", "treasury_grants", "treasury_proposers", "treasury_grants_objected",
     "coins_locked", "work_undrawn", "blocks_signed", "coins_sent", "former_operator_keys",
+    "vouches", "vouchers", "operators_served", "operators_seen", "guest_work",
 )
 # Maps whose values are changed in place without a read through the map: their in-place changes are
 # logged by ``StateMachine.touched`` (a checkpoint is never changed once recorded).

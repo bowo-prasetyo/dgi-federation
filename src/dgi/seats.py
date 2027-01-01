@@ -215,6 +215,7 @@ class SeatRules:
                 return
             self.state.validators[old]["status"] = "exited"
             self.state.validator_served[self.state.validators[old]["operator_id"]]["left"] = height
+            self._served_out(self.state.validators[old]["operator_id"], height)  # type: ignore[attr-defined]  (ADR 0020 §3.2)
             if old in self.state.validator_applying:
                 self._end_application(self.state.validator_applying[old])  # type: ignore[attr-defined]
         ends = self._next_end(seat, height)

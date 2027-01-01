@@ -43,6 +43,7 @@ from dgi.consensus import Governance
 from dgi.do import PERSON, file_hash
 from dgi.gateway.mail import connect_messages
 from dgi.gateways import LIMITED_ACTIONS
+from dgi.guests import build_vouch
 from dgi.keys import KeyPair
 from dgi.membership import (
     build_member_application,
@@ -160,6 +161,12 @@ class Network:
     def after_notice(self) -> None:
         self.net.wait_height(self.net.committed(0) + NOTICE + 2, 0)
 
+    def vouch(self, subject: str, key: str, *by: str) -> None:
+        for op in by:
+            said = self.operator(op)
+            self.d.commit("vouchFor", build_vouch(self.id, operator_id=op, operator_key=MEMBERS[op], subject=subject, subject_key=key,
+                                                  number=len(said["vouches_for"]) + 1))
+
     def admit_member(self, aid: str) -> None:
         for op in ("m-0", "m-1", "m-2"):
             self.d.commit("voteAsMember", build_member_vote(self.id, operator_id=op, operator_key=MEMBERS[op], ballot_id=aid, number=1))
@@ -204,7 +211,7 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind((HOST, port))  # the guide's own ports: fails here, with the reason, if another program has one
     d = Deployment(cfg, tasks, tmp_path, monkeypatch, 1, extra=2, validator_criteria=WANTED, params={
-        "application_notice": NOTICE, "validator_trial": 5, "member_term": 4000, "application_life": 5000},
+        "application_notice": NOTICE, "validator_trial": 5, "member_term": 4000, "application_life": 5000, "guests": True},
                    governance=Governance(tuple((op, k.public) for op, k in MEMBERS.items()), ASKED, TEXT))
     nodes = new = first = carrier = None
     (held,) = hold_ports(1)
@@ -214,6 +221,8 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
         nodes = Nodes(d, 5)
         connect_messages(d.fed, d.network)
         others, net = Network(d), d.net
+        for i, (op, key) in enumerate(sorted(d.fed.operator_keys.items())):  # those of the first AI nodes are known, and the newcomer isn't
+            others.vouch(op, key.public, f"m-{i % 4}", f"m-{(i + 1) % 4}")
         boss = tmp_path / "validator-operator.key"
         net.operator_key(0).save(boss)
         genesis = tmp_path / "published-genesis.json"
@@ -248,6 +257,8 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
                 (tmp_path / "limits.json").write_text(json.dumps(dict.fromkeys(LIMITED_ACTIONS, 12)))
                 command("do", "proposeGatewayPolicy", "--gateways", str(tmp_path / "gateways.json"), "--limits", str(tmp_path / "limits.json"),
                         "--anchor-interval", "5", "--key", str(boss), "--node", others.rpc, "--yes", "--out", str(new.dir / "policy.json"))
+            if "GUEST" in block:
+                new.env |= {"GUEST": "gus", "GUEST_KEY": KeyPair.from_seed(b"h" * 32).public}
             if "BALLOT" in block:
                 new.env["BALLOT"] = aid = others.another_member() if "voteAsMember" in block else others.another_validator()
                 others.after_notice()
@@ -269,6 +280,14 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
                     d.commit("approveValidatorChange", build_approval(others.id, proposal_id=pid, validator_key=net.consensus_key(i)))
                 held.close()  # the address is the newcomer's gateway's
                 assert others.operator("carrier")["gateways"] == {"carrier-gateway": None}
+            if block.strip() == "dgi key show operator.key":
+                code, out = new.run('dgi status --home node --operator "$OPERATOR"')
+                assert code == 1 and "newcomer is a guest" in out, out
+                others.vouch("newcomer", re.search(r"ed25519:\S+", said)[0], "m-3", "m-4")
+                code, out = new.run('dgi status --home node --operator "$OPERATOR"')
+                assert code == 0 and "guest" not in out, out
+            if "vouchFor" in block:
+                assert others.operator("newcomer")["vouches_for"] == ["gus"]
             if "suspendNode" in block and "signed.json" in block:  # nothing is sent by the machine with the key
                 assert others.operator("newcomer")["nodes"] == {"newcomer-node": "Active"}
             if "dgi do --in signed.json" in block:

@@ -28,7 +28,7 @@ This is a prototype for research and testing. No network runs it.
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
 | 6 | The economic layer | Built: ADR [0019](docs/decisions/0019-the-economic-layer.md). It has four steps: a report of who contributed what, a coin with a treasury, off by default, paying with it for work and for validators, and passing coins on, which is off by default too. An operator's key can be replaced. |
-| 7 | A public federation | In progress: ADR [0020](docs/decisions/0020-a-public-federation.md). Built: tools and [a guide](docs/join/README.md) for joining. To come: a limit on what strangers can do, a first genesis, a trial on machines of different people, and an independent audit |
+| 7 | A public federation | In progress: ADR [0020](docs/decisions/0020-a-public-federation.md). Built: tools and [a guide](docs/join/README.md) for joining, and guests: strangers share one place in the draw until others vouch for them, which is off by default. To come: a first genesis, a trial on machines of different people, and an independent audit |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
 
@@ -44,7 +44,7 @@ Where that question stands is in [PHASE1_RESULTS.md](docs/phase1/PHASE1_RESULTS.
 
 Phase 2 is a minimal DGI blockchain: shared authorization and tamper-evident records, without putting routine AI communication on-chain. Built and tested, under [ADR 0007](docs/decisions/0007-consensus-boundary.md) and [ADR 0009](docs/decisions/0009-randomness-beacon.md):
 
-- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 66 operations has a JSON Schema.
+- **The state machine.** Every operation is validated and applied by one deterministic state machine. Its app hash covers the whole state, and each of its 68 operations has a JSON Schema.
 - **Consensus.** The state machine runs behind CometBFT v0.40.1 validators, with forced inclusion of deadline-sensitive operations through vote extensions, so a proposer cannot keep them out. The mock runs give the same results on four validators as on the single-validator orderer.
 - **Validators.** A validator set that the validators themselves can change, with one key per validator and per-operator caps. How one gets in is part of Phase 5.
 - **Node lifecycle.** Registration and activation, key rotation, capability grants and revocation, and suspension, reinstatement and exit. Records carry an explicit finality label.

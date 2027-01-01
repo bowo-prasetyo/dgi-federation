@@ -81,6 +81,9 @@ def needs(facts: dict[str, Any], unfit: Callable[..., str | None] = versions.unf
         return out
     if op["left_at"] is not None:
         return [*out, f"Operator {op['operator_id']} left the network at height {op['left_at']}: joinNetwork brings it back."]
+    if op.get("guest"):  # an older node does not say
+        out.append(f"Operator {op['operator_id']} is a guest: it shares one place in every draw with all other guests, until two members or "
+                   f"validators of different owners vouch for it ({len(op['vouched_by'])} so far; vouchFor).")
     for key, v in op["validators"].items():
         if v["status"] == "suspended":
             out.append(f"Validator {key} is suspended: once it runs again, ask for its return (proposeValidatorRemoval with the "
