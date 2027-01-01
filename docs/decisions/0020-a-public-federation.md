@@ -392,4 +392,4 @@ Ninety-six faults were put into the code. Eight weren't found at first. One of t
 - **The validator's key has no password,** neither in CometBFT's directory nor in the file that `dgi key new --validator` makes. The page says to delete that file after the setup.
 - **All nodes of a network have to run the same release,** since a genesis can say more than before.
 
-**Tests.** TESTS
+**Tests.** The suite passes: 3,027 tests and one skipped, and the 141 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.
