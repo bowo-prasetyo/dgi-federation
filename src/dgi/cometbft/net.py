@@ -99,6 +99,23 @@ class Node:
         return self.cmt is not None and self.cmt.poll() is None
 
 
+def write_settings(path: Path, settings: dict[tuple[str, str], str]) -> None:
+    """Change settings, by (section, name), in the ``config.toml`` that CometBFT wrote; the rest stays as it is."""
+    section, lines, left = "", [], set(settings)
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1]
+        key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else None
+        if key is not None and (section, key) in settings:
+            line = f"{key} = {settings[(section, key)]}"
+            left.discard((section, key))
+        lines.append(line)
+    if left:
+        raise ValueError(f"{path} has no setting {', '.join('.'.join(filter(None, k)) for k in sorted(left))}: it is another CometBFT's")
+    path.write_text("\n".join(lines) + "\n")
+
+
 class Rpc:
     """Calls to CometBFT nodes, by index: ``url`` gives each one's RPC address."""
 
@@ -169,6 +186,32 @@ class Rpc:
         return int(self.state(i)["height"])
 
 
+    def outcome(self, tx: str, i: int = 0) -> tuple[int, int, str] | None:
+        """(height, result code, what the ledger said) of ``tx`` in the chain, or None (CometBFT's tx index)."""
+        found = self._indexed(tx, i)
+        return None if found is None else (int(found["height"]), int(found["tx_result"].get("code", 0)),
+                                           found["tx_result"].get("log", ""))
+
+    def find(self, tx: str, i: int = 0) -> tuple[int, int, int] | None:
+        """(height, position, result code) of ``tx`` in the chain, or None."""
+        found = self._indexed(tx, i)
+        return None if found is None else (int(found["height"]), int(found["index"]), int(found["tx_result"].get("code", 0)))
+
+    def _indexed(self, tx: str, i: int) -> dict[str, Any] | None:
+        digest = hashlib.sha256(tx.encode("utf-8")).hexdigest().upper()
+        body = _get(f"{self.url(i)}/tx?hash=0x{digest}", self.rpc_timeout)
+        return None if "error" in body else body["result"]
+
+    def ask(self, path: str, data: Any, i: int = 0) -> Any:
+        """A view of node ``i``'s application (:meth:`dgi.cometbft.app.AbciApplication.query`), for ``data``: text, or
+        anything as JSON."""
+        text = data if isinstance(data, str) else json.dumps(data)
+        response = self.rpc(i, "abci_query", path=path, data="0x" + text.encode("utf-8").hex())["response"]
+        if int(response.get("code", 0)):
+            raise RuntimeError(response.get("log", "query failed"))
+        return json.loads(base64.b64decode(response["value"]))
+
+
 class FullNode(Rpc):
     """One node that runs already, by its RPC address, for :class:`dgi.cometbft.orderer.NetworkOrderer`. It is
     trusted: a gateway's own full node, which checks the validators' signatures (ADR 0011 §3.2 item 15)."""
@@ -202,6 +245,8 @@ class LocalNet(Rpc):
     node_env: dict[int, dict[str, str]] = field(default_factory=dict)
     # Environment variables for a validator's application process, over PYTHONHASHSEED=0 (a test).
     app_env: dict[int, dict[str, str]] = field(default_factory=dict)
+    # What starts a node's application: a test may name a subclass's file.
+    app_command: tuple[str, ...] = (sys.executable, "-m", "dgi.cometbft.app")
     # Nodes that are not validators at the genesis, after the n validators: started only when named
     # (Amendment 17, §34.5 item 8: one is admitted).
     extra: int = 0
@@ -278,7 +323,6 @@ class LocalNet(Rpc):
 
     def _configure(self, node: Node, peers: str, extra: dict[tuple[str, str], str] | None = None) -> None:
         path = node.home / "config" / "config.toml"
-        section, lines = "", []
         # ``extra``: change only these settings of a node already configured.
         settings = extra if extra is not None else {
             ("", "proxy_app"): f'"unix://{node.abci}"',
@@ -292,15 +336,7 @@ class LocalNet(Rpc):
             # local setting, which changes how fast a block is agreed, not what is agreed.
             ("consensus", "peer_gossip_sleep_duration"): '"10ms"',
         }
-        for line in path.read_text().splitlines():
-            stripped = line.strip()
-            if stripped.startswith("[") and stripped.endswith("]"):
-                section = stripped[1:-1]
-            key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else None
-            if key is not None and (section, key) in settings:
-                line = f"{key} = {settings[(section, key)]}"
-            lines.append(line)
-        path.write_text("\n".join(lines) + "\n")
+        write_settings(path, settings)
 
     # -- processes -----------------------------------------------------------------------
     def start(self, *indices: int) -> None:
@@ -311,7 +347,7 @@ class LocalNet(Rpc):
                    **self.app_env.get(i, {})}
             with (node.home / "app.out").open("ab") as out:
                 node.app = subprocess.Popen(
-                    [sys.executable, "-m", "dgi.cometbft.app", "--home", str(node.app_home),
+                    [*self.app_command, "--home", str(node.app_home),
                      "--genesis", str(node.home / "config" / "genesis.json"), "--socket", str(node.abci),
                      "--config", str(node.home / "config" / "config.toml"),
                      "--snapshot-interval", str(self.snapshot_interval), "--snapshot-keep", str(self.snapshot_keep)],
@@ -406,28 +442,6 @@ class LocalNet(Rpc):
         (node.app_home / "recovery.json").write_text(json.dumps(package, sort_keys=True))
         subprocess.run([self.binary, "unsafe-reset-all", "--home", str(node.home)], check=True, capture_output=True)
 
-    def byzantine(self, i: int, drop: list[str], *, forced_too: bool = False) -> None:
-        """Validator ``i`` leaves the operations ``drop`` (op_ids) out of its proposals; forced ones
-        too if ``forced_too``. An empty list makes it honest again."""
-        path = self.nodes[i].app_home / "byzantine.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"drop": drop, "forced_too": forced_too}))
-
-    def insert(self, i: int, txs: list[str]) -> None:
-        """Validator ``i`` adds ``txs`` to the end of each of its proposals, whatever CheckTx says.
-        An empty list makes it honest again."""
-        path = self.nodes[i].app_home / "byzantine.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"insert": txs}))
-
-    def crash(self, i: int, point: str, height: int | None, linger: float = 0.0) -> None:
-        """Validator ``i``'s application kills itself at ``point`` of block ``height`` (§10.8 item 3), ``linger`` seconds
-        after it: so that the others get its votes for that block, and a whole network stops at one height.
-        Without a height: at the first block that changes the validators."""
-        path = self.nodes[i].app_home / "crash.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"point": point, "height": height, "linger": linger}))
-
     def close(self) -> None:
         self.stop()
 
@@ -488,16 +502,6 @@ class LocalNet(Rpc):
         key = json.loads((self.nodes[i].home / "config" / "priv_validator_key.json").read_text())
         return key["address"]
 
-    def find(self, tx: str, i: int = 0) -> tuple[int, int, int] | None:
-        """(height, position, result code) of ``tx`` in the chain, or None (CometBFT's tx index)."""
-        digest = hashlib.sha256(tx.encode("utf-8")).hexdigest().upper()
-        url = f"http://127.0.0.1:{self.nodes[i].rpc}/tx?hash=0x{digest}"
-        body = _get(url)
-        if "error" in body:
-            return None
-        r = body["result"]
-        return int(r["height"]), int(r["index"]), int(r["tx_result"].get("code", 0))
-
     def commit(self, tx: str, *indices: int, timeout: float = 60) -> tuple[int, int, int]:
         """Submit ``tx`` and wait until it is in a block: (height, position, result code)."""
         codes = self.submit(tx, *indices)
@@ -507,16 +511,10 @@ class LocalNet(Rpc):
 
     def node(self, node_id: str, i: int = 0) -> dict[str, Any]:
         """The node's lifecycle view (Amendment 19): its status at the next height, key and suspensions."""
-        r = self.rpc(i, "abci_query", path="/node", data="0x" + node_id.encode("utf-8").hex())
-        if int(r["response"].get("code", 0)):
-            raise RuntimeError(r["response"].get("log", "query failed"))
-        return json.loads(base64.b64decode(r["response"]["value"]))
+        return self.ask("/node", node_id, i)
 
     def workflow(self, workflow_id: str, i: int = 0) -> dict[str, Any]:
-        r = self.rpc(i, "abci_query", path="/workflow", data="0x" + workflow_id.encode("utf-8").hex())
-        if int(r["response"].get("code", 0)):
-            raise RuntimeError(r["response"].get("log", "query failed"))
-        return json.loads(base64.b64decode(r["response"]["value"]))
+        return self.ask("/workflow", workflow_id, i)
 
 def rfc3339_ms(text: str) -> int:
     """CometBFT's header time (RFC 3339, UTC, up to nanoseconds) in milliseconds since the epoch."""

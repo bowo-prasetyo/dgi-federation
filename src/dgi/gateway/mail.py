@@ -286,6 +286,9 @@ class NodeService:
             why = f"{type(e).__name__}: {e}"
             self._tell(gid, f"could not do what it was asked for {gid}: {why}")
             reply = self.node.give_up(request["body"], why)
+        else:
+            if "no_answer" in (said := reply["body"]["payload"]):  # its operator may have to see to its model
+                self._tell(gid, f"gave no answer for {gid}: {said.get('error')}")
         self.done[gid] = _Work(wid, reply)
         self._see_to(gid)
 

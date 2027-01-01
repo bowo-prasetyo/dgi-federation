@@ -155,7 +155,9 @@ def _check_lineage(node_id: str, m: ModelProvenance) -> None:
                          "\"teachers_named\"")
 
 
-def load_config(path: Path) -> FederationConfig:
+def load_config(path: Path, *, least: int = 3) -> FederationConfig:
+    """``least``: how many nodes it names at least. Three make a federation; whoever runs one in another's network, or only
+    checks, names fewer."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     nodes = []
     for n in raw.get("nodes", []):
@@ -189,8 +191,9 @@ def load_config(path: Path) -> FederationConfig:
             raise ValueError(f"node {spec.node_id}: capabilities must be distinct kinds from {TASK_KINDS}; "
                              f"got {', '.join(bad)}")
         nodes.append(NodeConfig(spec=spec, provider=n["provider"]))
-    if len(nodes) < 3:
-        raise ValueError("a federation needs at least three nodes (hypothesis, derivation and review)")
+    if len(nodes) < least:
+        raise ValueError("a federation needs at least three nodes (hypothesis, derivation and review)" if least == 3
+                         else f"the config names {len(nodes)} nodes, and at least {least} is needed")
     if len({n.spec.node_id for n in nodes}) != len(nodes):
         raise ValueError("duplicate node_id")
     verification = raw.get("verification", {})

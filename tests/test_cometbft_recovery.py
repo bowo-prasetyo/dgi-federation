@@ -22,10 +22,10 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set", allow_module_level=True)
 
 import test_cometbft
+from faulty import FaultyNet
 from test_cometbft import Chain, _all_lazy
 
 from dgi.cometbft.app import GenesisMismatch, load_genesis
-from dgi.cometbft.net import LocalNet
 from dgi.cometbft.recovery import (
     RecoveryRefused,
     load_package,
@@ -71,7 +71,7 @@ def _halt(net):
 
 def test_a_validator_a_moment_behind_does_not_keep_the_chain_from_halting(tmp_path, monkeypatch):
     """The harness's own race, made certain: one validator is away while the others commit and are gone."""
-    net = LocalNet(tmp_path / "net", "late-net").init()
+    net = FaultyNet(tmp_path / "net", "late-net").init()
     late, crash, heights = net.n - 1, net.crash, []
 
     def hold(i: int, point: str, height: int) -> None:

@@ -1,0 +1,19 @@
+# An AI node for a network that you join (docs/join/2-ai-node.md). Change everything in capitals.
+
+network_id = "THE-NETWORKS-ID"
+
+[[nodes]]
+node_id = "YOUR-OPERATOR-node"
+operator_id = "YOUR-OPERATOR"
+role = "hypothesis"                     # only used where the nodes are not drawn
+capabilities = ["math", "general"]       # the kinds of task that it takes: math, code, general
+infrastructure = ["host:YOUR-OPERATOR"] # what it shares with others: a host, a provider
+[nodes.model]
+model_id = "qwen2.5:7b-instruct"        # the model as Ollama names it
+family = "qwen"
+provider = "self-hosted"
+lineage_status = "declared"             # "unknown" if you don't know what it was trained from
+known_ancestors = ["qwen2.5"]
+[nodes.provider]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
