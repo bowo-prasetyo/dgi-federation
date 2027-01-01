@@ -197,7 +197,8 @@ def test_every_page_is_run_and_names_only_what_there_is():
             assert operation in PERSON, operation
 
 
-def test_a_newcomer_goes_through_the_guide_from_the_first_page_to_the_last(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F811
+# A short name: it is part of the path of the node's socket, which may have 107 bytes.
+def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F811
     for port in (26656, 26657):
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

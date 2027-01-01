@@ -100,8 +100,10 @@ def test_each_operation_is_a_persons_or_a_programs():
 
 
 @pytest.mark.parametrize("operation", sorted(do.PERSON))
-def test_every_operation_of_a_person_is_made_and_every_signed_field_is_shown(operation, keys, tmp_path, capsys):
+def test_every_operation_of_a_person_is_made_and_every_signed_field_is_shown(operation, keys, tmp_path, capsys, monkeypatch):
     more = []
+    if operation == "declareReady":  # it needs the release's own libraries, and CI's Python jobs have no protobuf
+        monkeypatch.setattr(environment, "not_as_made_for", list)
     if operation == "updateProvenance":
         more = ["--current", json.dumps({"model": {}, "runtime": {}, "model_provenance_id": H, "runtime_provenance_id": H, "provenance_version": 1})]
     if operation == "proposeGatewayPolicy":
