@@ -1,4 +1,4 @@
-# 6. Leaving
+# 7. Leaving
 
 You can stop each part by itself, with the operations `exitNode`, `exitGateway`, `leaveMembership` and `exitValidator`. To leave a membership:
 

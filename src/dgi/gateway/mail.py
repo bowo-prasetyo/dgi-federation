@@ -18,7 +18,7 @@ from concurrent.futures import TimeoutError as OutOfTime
 from http.client import HTTPException
 from typing import Any
 
-from ..artifacts import SignedArtifact, verify_artifact
+from ..artifacts import SignedArtifact, artifact_of, verify_artifact
 from ..keys import KeyPair
 from ..orderer import SingleValidatorOrderer
 from ..registry import RegistryError, build_publish_answer
@@ -208,12 +208,7 @@ class GatewayBus:
         """The contribution as the ledger has it. A node that records its work and sends no reply takes only its
         artifact's own signature with it, and the ledger's checkpoint stands for that."""
         if artifact is None:
-            first = checkpoint["participants"][0]
-            artifact = {"body": {"artifact_type": checkpoint["artifact"]["artifact_type"],
-                                 "content_hash": checkpoint["artifact"]["content_hash"],
-                                 "network_id": checkpoint["network_id"], "producer": {"node_id": first["node_id"]},
-                                 "workflow_id": checkpoint["workflow"]["workflow_id"]},
-                        "signer": first["node_id"], "signature": ""}
+            artifact = artifact_of(checkpoint)
         return {"payload": {"artifact": artifact, "checkpoint": checkpoint}}
 
     def _record(self, reply: dict[str, Any]) -> None:
@@ -391,9 +386,11 @@ def connect_messages(federation: Any, network: GatewayNetwork, **bus: Any) -> No
     federation.bus = requester.bus = GatewayBus(network, federation.registry, requester.requester_id, requester.key, **bus)
 
 
-def open_node(node_id: str, config: Any, *, genesis: Any, rpc: str, key: KeyPair, tasks: Any = ()) -> NodeService:
+def open_node(node_id: str, config: Any, *, genesis: Any, rpc: str, key: KeyPair, tasks: Any = (),
+              ledger: Any = None) -> NodeService:
     """A registered node as a process of its own (item 17). ``config``: the federation's, whose entry for the node
-    names its model. ``tasks``: for the mock provider alone, whose answers are written in them."""
+    names its model. ``tasks``: for the mock provider alone, whose answers are written in them.
+    ``ledger``: the file that it keeps the blocks in."""
     from ..cometbft.app import load_genesis
     from ..cometbft.net import FullNode
     from ..cometbft.orderer import NetworkOrderer
@@ -406,7 +403,7 @@ def open_node(node_id: str, config: Any, *, genesis: Any, rpc: str, key: KeyPair
         raise ValueError(f"the config names no node {node_id}")
     provider = build_provider(entry.spec.model.model_id, entry.spec.model.family, entry.provider)
     spec = effective_spec(entry.spec, provider, config)
-    orderer = NetworkOrderer(FullNode(rpc), load_genesis(genesis))
+    orderer = NetworkOrderer(FullNode(rpc), load_genesis(genesis), ledger=ledger)
     orderer.follow()
     registry = LocalRegistry(orderer.network_id, orderer=orderer)
     record = registry.state.nodes.get(node_id)

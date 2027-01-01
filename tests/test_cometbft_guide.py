@@ -31,6 +31,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
+import test_cometbft_messages
 from test_cometbft import cfg, tasks  # noqa: F401  (fixtures)
 from test_cometbft_gateway_network import HOST, Deployment
 from test_cometbft_messages import Nodes
@@ -56,7 +57,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GUIDE = ROOT / "docs" / "join"
 PAGES = sorted(GUIDE.glob("[0-9]-*.md"))
 WORD = "a password of the newcomer"
-STAYS = re.compile(r"(^|\s)dgi (start|node serve|gateway serve)\s")
+STAYS = re.compile(r"(^|\s)dgi (start|node serve|gateway serve|checker serve)\s")
 NOTICE = 10
 ASKED, TEXT, WANTED = hash_value("what is asked of a member"), hash_value("the constitution"), hash_value("what is asked of a validator")
 MEMBERS = {f"m-{i}": KeyPair.from_seed(bytes([i + 1]) * 32) for i in range(5)}
@@ -195,7 +196,7 @@ class Network:
 
 def test_every_page_is_run_and_names_only_what_there_is():
     """Nothing in the guide that a reader could type goes by unchecked."""
-    assert len(PAGES) == 6 and all(blocks(p) for p in PAGES)
+    assert len(PAGES) == 7 and all(blocks(p) for p in PAGES)
     for page in GUIDE.glob("*.md"):
         text = page.read_text(encoding="utf-8")
         assert set(re.findall(r"^```(\w*)$", text, re.MULTILINE)) <= {"bash", "sh", ""}, page
@@ -218,6 +219,10 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
     model = ThreadingHTTPServer((HOST, 0), Model)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     try:
+        question = (GUIDE / "tasks.example.jsonl").read_text()  # the others' models know its answer, too
+        known = tmp_path / "known-tasks.jsonl"
+        known.write_text(test_cometbft_messages.TASKS.read_text().rstrip("\n") + "\n" + json.dumps({**json.loads(question), "mock": {"correct": "4", "distractors": ["4"]}}) + "\n")
+        monkeypatch.setattr(test_cometbft_messages, "TASKS", known)
         nodes = Nodes(d, 5)
         connect_messages(d.fed, d.network)
         others, net = Network(d), d.net
@@ -234,6 +239,7 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
         # What the guide tells the reader to write.
         for name in ("reason.txt", "disclosure.md"):
             (new.dir / name).write_text("words of the newcomer\n")
+        (new.dir / "tasks.jsonl").write_text(question)
         (new.dir / "ai-node.password").write_text(WORD + "\n")
         (new.dir / "ai-node.password").chmod(0o600)
         example = (GUIDE / "ai-node.example.toml").read_text()
@@ -310,6 +316,10 @@ def test_a_newcomer_joins(cfg, tasks, tmp_path, monkeypatch, capsys):  # noqa: F
                 others.until("blocks without it", lambda: not _signs(net, new))
                 code, out = new.run('dgi status --home node --operator "$OPERATOR"')
                 assert "\nvalidator " not in out.replace("\r", ""), out
+            if "dgi ask" in block:
+                (line,) = map(json.loads, (new.dir / "results.jsonl").read_text().splitlines())
+                assert line["status"] == "agreed" and line["record"]["accepted_answer"] == "4", line
+                assert new.run(block)[0] == 0 and len((new.dir / "results.jsonl").read_text().splitlines()) == 1  # a task with a line isn't asked again
             if "leaveMembership" in block:
                 assert others.operator("newcomer")["member"] is None
             if "leaveNetwork" in block:

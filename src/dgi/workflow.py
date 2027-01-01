@@ -51,7 +51,7 @@ from typing import Any
 
 from . import acceptance, schemas, selection
 from .affiliations import UNDECLARED
-from .artifacts import ArtifactStore, SignedArtifact
+from .artifacts import ArtifactStore, SignedArtifact, artifact_of
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
 from .canonical import hash_value, parse_json
 from .gateway import Collected, GatewayRefused
@@ -75,6 +75,7 @@ from .registry import (
     expiring_workflow_id,
     rounded_register_by,
 )
+from .rules import GRANT_TTL
 from .tasks import Task
 from .transport import LocalBus, TransportError
 from .verification import (
@@ -444,6 +445,17 @@ def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
     return {"workflows": reproduced, "mismatches": mismatches}
 
 
+class NotChecked(RuntimeError):
+    """The checkers of others haven't attested in time."""
+
+
+def recorded_contribution(registry: Any, wf: Any, role: str, node_id: str) -> tuple[SignedArtifact, str]:
+    """What the ledger has of a role that is done. It doesn't keep the artifact's own signature, and its checkpoint, which the
+    node signed, stands for that."""
+    checkpoint = registry.state.checkpoints[registry.state.checkpoints_by_workflow[wf.workflow_id][f"{role}/{node_id}"]]
+    return SignedArtifact(**artifact_of(checkpoint)), checkpoint["checkpoint_id"]
+
+
 class Workflow:
     """Runs one workflow per task under task-scoped role assignment (ADR 0001)."""
 
@@ -466,6 +478,8 @@ class Workflow:
         # On a drand network: where the runner fetches a named round's signature (ADR 0009 §3 item 5),
         # such as :class:`dgi.beacon.HttpRelay`; it returns None while the round is not published.
         self.beacon_source: Callable[[int], str | None] | None = None
+        # In a network whose checkers are other people's: wait for their outcomes, and attest nothing (ADR 0020 §13).
+        self.others_check = False
 
     def _contents(self, wid: str) -> Any:
         """Where the requester reads what the workflow's roles contributed: it has the store's ``get``."""
@@ -500,6 +514,20 @@ class Workflow:
         return hash_value({"checks_salt": signature})[len("sha256:"):]
 
     def _assign(self, task: Task, wid: str) -> None:
+        """Register the workflow and have its roles drawn: what of this the ledger has already isn't done again."""
+        if wid not in self.registry.state.workflows:
+            self._register(task, wid)
+        while self.registry.seed_for(wid) is None:
+            if self.registry.machine.beacon is not None:
+                self._await_round(wid, DRAW)
+                if self.registry.workflow(wid).outcome in ("unassigned", STOPPED):
+                    return
+                continue
+            self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
+        if self.registry.workflow(wid).assignment is None:
+            self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
+
+    def _register(self, task: Task, wid: str) -> None:
         checked = not check_is_derivable(comparison_spec(task))
         requirements, machine = self.selection.requirements(task.kind), self.registry.machine
         self.registry.register_workflow(build_workflow_registration(
@@ -511,14 +539,6 @@ class Workflow:
             checks_commitment=checks_commitment(self.registry.network_id, wid, task.task_id, checks_of(task),
                                                 self._salt(wid)) if checked else None,
             pay_at_most=machine.work_cost(requirements)["total"] if machine.params.coin else None))  # ADR 0019 §3.3
-        while self.registry.seed_for(wid) is None:
-            if self.registry.machine.beacon is not None:
-                self._await_round(wid, DRAW)
-                if self.registry.workflow(wid).outcome in ("unassigned", STOPPED):
-                    return
-                continue
-            self.registry.append_beacon(self.selection.beacon_seed or self.registry.network_id)
-        self.registry.record_role_assignment(self.registry.prepare_role_assignment(wid))
 
     def _await_round(self, wid: str, kind: str) -> None:
         """On a drand network: relay every round the network waits on that drand has published, not
@@ -559,6 +579,8 @@ class Workflow:
             if holder is None or wf.outcome in ("insufficient", STOPPED):
                 return None
             node_id = holder["node_id"]
+            if role in wf.contributed:
+                return recorded_contribution(self.registry, wf, role, node_id)  # before this requester was started again
             grant_id = self.registry.active_grant(wf, role, node_id)
             stopped = self._stopped(wf, role, node_id, grant_id)
             if stopped is not None:  # it can record nothing: the role moves on without waiting for its deadline
@@ -613,6 +635,9 @@ class Workflow:
         wf = self.registry.workflow(wid)
         carried: dict[str, str] = {}
         unread: list[str] = []
+        if wf.checks["revealed"] is not None:  # before this requester was started again
+            self._attest(task, wid)
+            return
         for role, answer in sorted(wf.checks["answer_roles"].items()):
             try:
                 text = self._contents(wid).get(answer["content_hash"]).decode("utf-8")
@@ -646,15 +671,31 @@ class Workflow:
         cr = self.registry.workflow(wid).checks
         if not cr["attest_roles"]:
             return
+        if self.others_check:
+            self._await_checkers(wid)
+            return
         outcomes = {}
         for role in cr["attest_roles"]:
             answer = parse_json(cr["answers"][role]["text"]).get("answer")
             outcomes[role] = check_result_dict(check(task, answer, allow_code_execution=self.allow_code_execution))
         for checker_id, key in self.checkers:
-            if self.registry.workflow(wid).checks["outcomes_settled_at"] is not None:
+            cr = self.registry.workflow(wid).checks
+            if cr["outcomes_settled_at"] is not None:
                 return
+            if any(a["checker_id"] == checker_id for a in cr["attestations"]):
+                continue  # before this requester was started again
             self.registry.attest_checks(build_attestation(self.registry.network_id, workflow_id=wid,
                                                           checker_id=checker_id, checker_key=key, outcomes=outcomes))
+
+    def _await_checkers(self, wid: str) -> None:
+        """Until enough checkers of others have attested. The rules give them no deadline (ADR 0007 §7.4), so after as long
+        as a role has, this gives up with :class:`NotChecked`. It can be taken up again when they are back."""
+        wf = self.registry.workflow(wid)
+        until = self.registry.height + wf.requirements.get("deadline", GRANT_TTL)
+        while wf.checks["outcomes_settled_at"] is None and wf.stopped is None:
+            if self.registry.height >= until:
+                raise NotChecked(f"too few checkers attested the checks of workflow {wid} by height {until}")
+            self.registry.advance(1)
 
     def _wait_out(self, wf: Any, role: str, node_id: str) -> None:
         """Let the ledger pass the holder's deadline. In replay mode beacon rounds stand in for the
@@ -711,8 +752,9 @@ class Workflow:
                               roles={a["role"]: a["node_id"] for a in wf.current}, assignment_outcome=wf.outcome,
                               withdrawals=len(wf.withdrawals))
 
-    def run(self, task: Task) -> WorkflowResult:
-        wid = self._workflow_id(task)
+    def run(self, task: Task, wid: str | None = None) -> WorkflowResult:
+        """``wid``: a workflow of this requester for this task that was begun before, to be finished."""
+        wid = wid or self._workflow_id(task)
         try:
             return self._run(task, wid)
         except (RegistryError, GatewayRefused, TransportError):
@@ -757,8 +799,9 @@ class Workflow:
             # ADR 0005: the policy accepts agreement only if a third independent solver confirms it.
             # It is drawn now, from the ledger, on the requester's word that the answers agree. The synthesis
             # proves it, and shows the answers, only once the third solver has given its own (§6).
-            claim = build_agreement_claim(self.registry.network_id, workflow_id=wid, requester_key=self.requester.key)
-            self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, claim["signature"]))
+            if wf.claim is None and wf.corroboration is None:
+                claim = build_agreement_claim(self.registry.network_id, workflow_id=wid, requester_key=self.requester.key)
+                self.registry.assign_corroboration(self.registry.prepare_corroboration(wid, claim["signature"]))
             third = self._contribute(wid, selection.CORROBORATION, "solve",
                                      {**shown, "sequence": 4, "artifact_type": "corroboration"})
             if third is not None:

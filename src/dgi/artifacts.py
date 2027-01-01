@@ -32,6 +32,15 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def artifact_of(checkpoint: dict[str, Any]) -> dict[str, Any]:
+    """A contribution's artifact, as far as its checkpoint on the ledger tells it: without the signature that it had of its own."""
+    first = checkpoint["participants"][0]
+    return {"body": {"artifact_type": checkpoint["artifact"]["artifact_type"], "content_hash": checkpoint["artifact"]["content_hash"],
+                     "network_id": checkpoint["network_id"], "producer": {"node_id": first["node_id"]},
+                     "workflow_id": checkpoint["workflow"]["workflow_id"]},
+            "signer": first["node_id"], "signature": ""}
+
+
 class ArtifactStore:
     """Content-addressed store, in memory or backed by a directory."""
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import collections
+import fcntl
 import os
 import queue
 import shutil
@@ -191,23 +192,42 @@ class AgreementError(RuntimeError):
     """The validators, or the follower and the chain, disagree on a state hash."""
 
 
+def _hold(ledger: Path) -> Any:
+    """Two followers must not write one ledger: the second is refused, for as long as the first runs."""
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    held = ledger.with_name(ledger.name + ".lock").open("w")
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        held.close()
+        raise RecoveryError(f"another process keeps its blocks in {ledger}: each needs a file of its own") from None
+    return held
+
+
 class NetworkOrderer:
     """Submit operations to CometBFT validators and serve committed state from a follower."""
 
     # Heights pass while an operation waits for its block, so the registry sends requests, not
     # payloads prepared for the next height (§11.2).
     requests_only = True
+    _held: Any = None  # its ledger's lock, if it has a ledger
 
     def __init__(self, net: LocalNet | FullNode, genesis: Genesis, view_path: Path | None = None, *,
-                 clock: bool = False, timeout: float = 120) -> None:
+                 clock: bool = False, timeout: float = 120, ledger: Path | None = None) -> None:
+        """``ledger``: a file of the follower's own for the blocks. Without one they stay in memory, and a follower that
+        starts again fetches them all again: on a chain of weeks that is gigabytes, and most of an hour (ADR 0020 §13)."""
         self.net, self.genesis, self.clock, self.timeout = net, genesis, clock, timeout
         self.network_id = genesis.chain_id
-        self.app = Application(genesis.chain_id, BlockStore(None, genesis.chain_id, "application", genesis.start),
+        self._held = None if ledger is None else _hold(ledger)
+        self.app = Application(genesis.chain_id, BlockStore(ledger, genesis.chain_id, "application", genesis.start),
                                view_path, genesis=genesis)
         if self.app.stateless:  # it follows from the first block
             raise RecoveryError(NO_ANCESTOR)
+        if ledger is not None:
+            self.app.load()
         self.lock = threading.RLock()
-        self.app_hashes: dict[int, str] = {genesis.start: self.app.info()[1]}  # height -> the follower's app hash after it
+        # height -> the follower's app hash after it; with a ledger only that of the last height, which the next header confirms
+        self.app_hashes: dict[int, str] = dict([self.app.info()])
         self.checked = 0  # the highest height whose app hash a later header confirmed
 
     @property
@@ -259,6 +279,8 @@ class NetworkOrderer:
             with self.app.lock:
                 results, app_hash = self.app.finalize_block(block)
                 self.app.commit()
+            if self._held is not None:
+                self.app_hashes.clear()
             self.app_hashes[height] = app_hash
             return block, results
 
@@ -326,6 +348,8 @@ class NetworkOrderer:
         for sender in senders.values():
             sender.close()
         alive = self.wait_senders(wait)
+        if self._held is not None:
+            self._held.close()
         if alive:
             warnings.warn(f"senders still in an RPC call after {wait:g} s: validators {alive}", RuntimeWarning,
                           stacklevel=2)

@@ -182,6 +182,8 @@ def run_tests(solution: str, tests: str, *, module_name: str = "solution", label
     ``error`` results (pytest could not run properly) are never cached, since
     they may be transient. ``passed`` and ``failed``, including timeouts, are.
     """
+    if not (isinstance(module_name, str) and module_name.isascii() and module_name.isidentifier()):  # a stranger's, and part of a path
+        return CheckResult("error", f"pytest:{label}-tests", "the module's name isn't a name")
     key = (solution, tests, module_name, label, TIMEOUT_SECONDS, MEMORY_LIMIT_BYTES, CPU_LIMIT_SECONDS, _sandbox)
     if key in _cache:
         _cache.move_to_end(key)

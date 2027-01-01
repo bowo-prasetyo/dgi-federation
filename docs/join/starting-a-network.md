@@ -83,3 +83,22 @@ dgi start --home node --peer "$PEER"
 ```
 
 The node keeps the peers, so the next time `dgi start --home node` is enough. The first block comes at `genesis_time`, when validators with more than two thirds of the power are there. In another window, `dgi status --home node` says how it goes.
+
+## 6. The checkers start
+
+Some tasks have a check that the ledger can't do by itself. The operators of checkers do those, each on a machine of its own, with [a node that reads along](1-reading-along.md). At least two are needed: **while fewer than two run, such work waits, and nothing on the ledger says why.**
+
+Take [`checker.example.toml`](checker.example.toml) as `checker.toml`. It says whether this checker runs code that models have written, which needs [bubblewrap](https://github.com/containers/bubblewrap). The ledger keeps which versions are installed here. After an update, register a new checker with another name.
+
+```bash
+dgi key new checker.key
+dgi do registerChecker --config checker.toml --checker-id "$OPERATOR-checks" --checker-key checker.key --operator-id "$OPERATOR" --key operator.key
+```
+
+Run it. Like an AI node, it takes the password from a file that only you can read:
+
+```bash
+DGI_KEY_PASSWORD_FILE=checker.password dgi checker serve --checker-id "$OPERATOR-checks" --config checker.toml --genesis genesis.json --key checker.key --ledger checker-blocks.sqlite
+```
+
+**The tasks come from strangers.** A formula is worked out in a process of its own, with a limit on time and memory; code runs in a sandbox. Still, run a checker on a machine, or as a user, that holds nothing else of value.

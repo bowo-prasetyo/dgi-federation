@@ -1,0 +1,32 @@
+{
+  "name": "dgi-trial-1",
+  "genesis_time": "2027-06-01T12:00:00Z",
+  "document": "@document.md",
+  "constitution": "@constitution.md",
+  "member_criteria": "@member-criteria.md",
+  "validator_criteria": "@validator-criteria.md",
+  "beacon": "quicknet",
+  "params": {
+    "vote_extensions": true,
+    "guests": true,
+    "min_members": 3,
+    "application_notice": 57600,
+    "validator_trial": 28800,
+    "validator_proposal_window": 57600,
+    "setting_notice": 14400,
+    "setting_voting": 86400,
+    "setting_wait": 28800,
+    "rule_notice": 43200,
+    "rule_voting": 115200,
+    "rule_wait": 115200
+  },
+  "validators": [
+    {"operator_id": "ada", "operator_public_key": "ed25519:...", "public_key": "ed25519:...", "power": 1}
+  ],
+  "members": [
+    {"operator_id": "bea", "public_key": "ed25519:..."}
+  ],
+  "checker_operators": [
+    {"operator_id": "bea", "public_key": "ed25519:..."}
+  ]
+}

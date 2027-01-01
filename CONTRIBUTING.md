@@ -20,7 +20,7 @@ The whole suite takes about 12 minutes on four cores if you run its files in fou
 3. **Each change has a test that fails without it.** For rules we also put faults in on purpose, and see that a test finds each.
 4. **No test is skipped or weakened to get a green run.**
 5. **A new operation** needs a schema, a line on what it does, and a place in the lists of `src/dgi/do.py`. Tests say what is missing.
-6. **A change to `docs/join`** is run by a test, command by command. Blocks marked `bash` are run as they stand.
+6. **A change to `docs/join` or `docs/trial`** is run by a test, command by command. Blocks marked `bash` are run as they stand.
 
 Write plainly: short sentences, common words, and numbers that were measured. Say what isn't known.
 

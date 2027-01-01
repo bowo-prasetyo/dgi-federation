@@ -373,7 +373,7 @@ def open_gateway(gateway_id: str, *, genesis: Path, rpc: str, state_dir: Path, l
     from ..cometbft.net import FullNode
     from ..cometbft.orderer import NetworkOrderer
     from .client import ask_for_copy, send_notice
-    source = FullNodeSource(NetworkOrderer(FullNode(rpc), load_genesis(genesis)), wall_ms)
+    source = FullNodeSource(NetworkOrderer(FullNode(rpc), load_genesis(genesis), ledger=state_dir / "ledger.sqlite"), wall_ms)
     gateway = Gateway(None, gateway_id, log_key, source, store=ArtifactStore(state_dir / "artifacts"),
                       log_path=state_dir / "log.jsonl", witness_path=witness)
     try:
