@@ -1,4 +1,9 @@
-# DGI Federation
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo.svg" alt="DGI Federation" height="96">
+  </picture>
+</h1>
 
 Distributed General Intelligence Federation: an open protocol for independent AI nodes that collaborate under a shared constitution, with no sovereign authority.
 
@@ -7,6 +12,7 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 - Phase 2: [`docs/phase2/START_HERE.md`](docs/phase2/START_HERE.md), the consensus boundary ([ADR 0007](docs/decisions/0007-consensus-boundary.md)), the randomness beacon ([ADR 0009](docs/decisions/0009-randomness-beacon.md)), and the operations' schemas ([OPERATION_SCHEMAS.md](docs/phase2/OPERATION_SCHEMAS.md))
 - Phases 3 to 6: the ADRs named under [Status](#status-phase-6-the-economic-layer-in-progress)
 - Every decision: [`docs/decisions`](docs/decisions/README.md)
+- The logo and how to use it: [`docs/brand`](docs/brand/README.md)
 
 ## Status: Phase 6 (the economic layer), built
 

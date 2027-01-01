@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="#111111" role="img" aria-label="DGI Federation">
+  <title>DGI Federation</title>
+  <path d="M239 144A95 95 0 1 0 144 239V144Z"/>
+  <path d="M276 52H460V236H368V144H276Z"/>
+  <path d="M52 276H144V368H236V460H144A92 92 0 0 1 52 368Z"/>
+  <path d="M368 276H460V368L368 460H276V368H368Z"/>
+</svg>
