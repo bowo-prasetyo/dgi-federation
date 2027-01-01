@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted); steps 4 and 5 are not.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held; step 5 is not built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
