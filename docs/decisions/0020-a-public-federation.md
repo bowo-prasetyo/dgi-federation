@@ -1,0 +1,194 @@
+# ADR 0020: A public federation, which strangers can join without being trusted
+
+- **Status:** **Proposed** (2027-01-01), as a design. Nothing of it is built. §8 has seven decisions for the owner.
+- **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
+- **Date:** 2027-01-01
+- **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
+
+## 1. Context
+
+Phase 7 is done when independent people can "operate, inspect, verify, and contribute to the federation without relying on a central organization". The spec lists node software, independent validators, open documentation, a security audit, tools, adapters to other systems, a public genesis, and monitoring.
+
+Phases 1 to 6 built the rules. All of it has run on one machine, started by one person, with keys that one program made. This phase is about what changes when that is no longer so. Part of it isn't software: **no code can make participants independent, or audit itself.**
+
+## 2. What was found
+
+Everything here was tried on `main` after pull request 248, unless it says "read".
+
+### 2.1 What an outsider can do today
+
+1. **Installing works.** The package, built and put into an empty environment, runs, and `dgi version` gives the same source hash as the checkout.
+2. **Joining doesn't.** No command makes a key, sends an operation or sets up a node. Registering an operator, applying as a validator, voting and leaving all need a program that one writes oneself. Reading is well covered, by nine reports.
+3. **Keys lie in files without a password** (read, `src/dgi/keys.py`). Its own comment says that this is for development only.
+4. **A node obeys two files made for the tests** (read, `src/dgi/cometbft/app.py`). `byzantine.json` makes it leave out operations or add invalid ones, and `crash.json` makes it stop. Only who can write to its directory can use them, but a release shouldn't have them.
+5. **Nobody can tell which CometBFT a node runs.** The binary of v0.40.1 calls itself 0.39.0, since that text in its source wasn't changed. The ledger pins our source and libraries, not the engine.
+
+### 2.2 What a stranger can take
+
+**Registering and activating a node needs only one's own signatures.** Nobody agrees to it, it costs nothing, and nobody checks what it says about its model. [`spikes/public/strangers.py`](../../spikes/public/strangers.py) gives one stranger many nodes, each under an operator of its own, beside the six nodes of the mock pool. It then draws roles with the real code, 1,000 times for each row (150 for the last):
+
+| The stranger's nodes | It says they run one model: both solvers are its | It claims a different model for each: **both solvers are its** | The same, but all strangers share one place (§3.2): both solvers | It gets some role then |
+|---|---|---|---|---|
+| 6 of 12 | 0% | **28%** | 0% | 51% |
+| 24 of 30 | 0% | **68%** | 0% | 51% |
+| 54 of 60 | 0% | **84%** | 0% | 51% |
+| 300 of 306 | 0% | **97%** | 0% | 53% |
+
+- **Who has both solvers decides what is *Agreed*.** Without an objective check, two independent solvers that agree are the evidence. With one liar behind both, a wrong answer is accepted, and a third solver is likely the liar's too. Tasks with a complete check are safe from this.
+- **The rule about independent models works, but only against the honest.**
+- **Giving all strangers one place together ends it,** whatever they claim and however many they are. The draw already treats a declared group that way.
+- **Registrations also cost everybody else.** Each is 1.2 KB in every copy of the ledger and takes 1.1 ms. A full mempool of 5,000 is about 5 seconds of work for each node and 6 MB. With 300 such nodes, each open workflow keeps 176 KB, and a draw takes 20 ms instead of 0.1.
+- **Without a coin, a stranger can also fill the cap on open roles** for nothing (ADR 0019 §2.1).
+
+### 2.3 What distance does
+
+[`spikes/public/distance.py`](../../spikes/public/distance.py) runs four validators, with the traffic between each pair held back. The block interval is 1,000 ms, and each row ran for 40 seconds:
+
+| Delay, each way | Time for a block | A wait of 7 days becomes | A term of office (30,000,000 blocks) |
+|---|---|---|---|
+| 0 ms | 1.21 s | 8.5 days | 421 days |
+| 50 ms | 1.33 s | 9.3 days | 463 days |
+| 100 ms | 1.54 s | 10.8 days | 534 days |
+| 200 ms | 1.82 s | 12.7 days | 631 days |
+
+- **Consensus held.** Every block was decided in its first round, in all four runs.
+- **All periods get longer,** since they are counted in blocks. The defaults assume one second. That is safe, because nobody gets less time than promised, but it isn't what people would expect.
+- **Not shown:** lost packets, narrow lines, more than four validators, slow disks, and clocks that differ.
+
+### 2.4 What a first genesis would let through
+
+A genesis with a public-sounding name, four validators and nothing else is accepted by the checks of names and rules. (A node would still ask it to name its environment.) It then has:
+
+- **the stand-in beacon, which anybody can compute in advance,** and so choose which workflow goes to whom;
+- no members, so its rules can never be changed;
+- no criteria for validators, so nobody can apply;
+- checkers that anybody can register;
+- **no signature of anybody it names.** Only a branch asks for those.
+
+### 2.5 What has never been tried
+
+- **A real beacon round.** ADR 0009 §9 item 14 said so in December, and it is still true: the place where this is built can't reach drand.
+- Two machines. Two people. A day of running without a restart. A new release on a network that others run.
+- **There is no text of the constitution,** nor of the criteria for members and validators. The ledger takes only their hashes.
+- Nothing in the repository says how to report a security problem in private. There is no `SECURITY.md` and no `CONTRIBUTING.md`.
+
+## 3. Decision
+
+**Anybody can read, verify and take part, and nobody counts as independent just because they say so.** Before a network calls itself public, it has run on machines of different people and passed tests that were fixed in advance.
+
+### 3.1 Step 1: tools and a guide for joining
+
+1. **`dgi key`** makes a key, and protects it with a password. `dgi key show` prints the public part. Programs that run alone read the password from a file or the environment. CometBFT keeps the validator's key in its own file, and that stays so.
+2. **`dgi do`** makes any operation that a person sends: register, activate, apply, vote, leave and the others. It **shows in plain words what will be signed,** asks, signs and sends it to one's own node. Signing can be done on a machine without a network: `--out` writes the signed operation, and `--in` sends it.
+3. **`dgi setup`** makes the directory of a node from a genesis: CometBFT's settings, as the genesis needs them, with the query port open to this machine only. It names the hash of the CometBFT program it found.
+4. **`dgi status`** says whether one's own node keeps up, whether its validator's votes arrive, when a membership or a term ends, which votes wait for one's answer, and whether disk or clock is a problem. It exits with 1 if something needs attention, so any monitoring can use it. Nothing is sent to anybody.
+5. **The switches for tests leave the node.** They move to a class of its own in the tests, which starts the same application.
+6. **A guide for each way to take part,** in `docs/join/`: reading along, a node, a gateway, a validator, a member. Every command in it is run by a test. `CONTRIBUTING.md` and `SECURITY.md` come with it.
+
+### 3.2 Step 2: guests
+
+7. **An operator is a guest until two others vouch for it.** Known from the start are the operators that the genesis names. Members and operators of validators are known as well, since a vote admitted them. The rule is a setting of the genesis, `guests`, off by default, so the networks of today stay as they are.
+8. **All guests together count as one owner in the draw.** They have one place, however many they are, and at most one of them solves in a workflow. So a guest gets real work and a record, and can't confirm itself. Its answer and that of a known operator can still agree.
+9. **`vouchFor`** names an operator and its key. A member or an operator of a validator with power can sign it. Two are needed, of different owners, and neither of the guest's. **Who was only vouched for can't vouch,** so strangers can't bring each other in.
+10. **An owner can vouch for five others in 30 days,** and can take it back at any time. With fewer than two left, an operator is a guest again. The ledger shows who vouched for whom, so a bad judgement is visible.
+11. **Guests have at most a quarter of the open roles for the work they ask for,** and so do requesters that no known operator stands behind. They can block each other, and nobody else.
+12. **There are at most 200 nodes of guests at once.** A place becomes free when its operator is vouched for or leaves, or has done nothing for 30 days. Somebody who was vouched for before registering needs no such place, so a flood can't keep them out.
+
+### 3.3 Step 3: the first genesis
+
+13. **`dgi genesis plan`, `sign`, `collect` and `check`,** as a branch has them (ADR 0017 §3.2). Everybody it names signs it, and its name ends in its own hash, so two networks can't be mistaken for each other.
+14. **A genesis says what it is for:** `public: true` or nothing. A node refuses a public one that has any gap of §2.4, or `guests` off, or fewer than `min_validator_operators` owners.
+15. **`dgi genesis check` shows every period in days,** for the time per block that was measured in the trial. So the numbers are chosen knowingly. Periods stay counted in blocks.
+16. **Drafts of the texts:** the constitution, and the criteria for members and validators. They say what the code does and what it can't enforce. People have to decide on them.
+
+### 3.4 Step 4: a trial between real machines
+
+17. **A network for the trial, with a name that says so, and a last block that is announced before it starts.** Nothing in it has value or goes along afterwards.
+18. **Conditions, fixed now:** at least four validators of four people who don't work for each other, on at least three providers and in two countries; 30 days; the real beacon; real models.
+19. **Each of these is done once, and has to succeed:** one validator gone for a day, and back; a provider's machines switched off; somebody new joins by the guide alone, with no help; a key replaced; a validator admitted and one removed; a rule changed; a new release taken over; an incident from report to end; a stop of all validators and the recovery.
+20. **It passes if** no two nodes disagree on a block, no work is lost without a reason on the ledger, blocks come on at least 99% of the minutes apart from the planned stops, and everything in item 19 worked. What fails is fixed and done again. If it changed a rule, the 30 days start again.
+21. **Meanwhile, distance goes into CI:** the proxy of §2.3, with loss and a cut between two halves.
+
+### 3.5 Step 5: the audit, and the start
+
+22. **A description of the protocol in one place,** good enough to write a second implementation from. An auditor needs it, and so does whoever doesn't want to trust our code.
+23. **Somebody independent audits the code,** at the release that is meant to start. I can prepare it: a model of the threats, where to look first, and what each test covers. **My own review is no audit,** since I wrote most of the code.
+24. **Nothing that the audit calls serious is open at the start.** Everything it found is published, with what was done about it.
+25. **Then the genesis is signed by those who will run it.** The coin is off, and so are transfers. Nobody can start or stop the network alone, including the owner of this repository.
+
+## 4. Every limit, and its way out
+
+| Limit | Way out | Depends on |
+|---|---|---|
+| A guest wants to count as independent | two members or validators of different owners vouch for it | them |
+| Nobody vouches | apply as a member or a validator, which is decided by a vote; or go on as a guest | the voters |
+| All 200 places of guests are taken | be vouched for before registering | two others |
+| Two who vouch are dishonest | both vouches are on the ledger; validators suspend the nodes, and the vouchers can be removed by a vote | the existing votes |
+| The quarter for guests' work is full | ask through a known operator, or wait until roles close | time |
+| A password is forgotten | the key is lost; an operator's key can be replaced only with the old one | nobody |
+| Nobody can be found for the trial or the audit | the network isn't called public | people |
+
+## 5. What it proves, and what it does not
+
+- **Proved by the ledger:** who vouched for whom and when, that guests never confirmed each other, and who signed the genesis.
+- **Not proved: that two known operators are independent.** Two who vouch can be wrong, or be paid. Vouching makes lying need accomplices with something to lose. It doesn't make it impossible.
+- **Not proved: what model a node runs.** That can't be seen from outside. Its record on tasks with a check says more than its declaration.
+- **The first group is chosen by people.** The spec allows this as a start, not as a permanent class (§9.3). Terms and admission by vote are the way on.
+- **Passing the trial shows that it worked once,** among people who wanted it to.
+- **This design gives no legal advice.** Running a public service can bring duties on personal data, on content and on liability, which differ by country.
+
+## 6. Checks, fixed before the build
+
+**Step 1**
+
+1. In an empty environment, with only the guide's commands: a key, a node, a registration, a role done, a vote, leaving. On four CometBFT validators.
+2. Every operation that a person sends can be made with `dgi do`, and what it shows names every field that is signed. A list in the tests makes sure that a new operation isn't forgotten.
+3. A wrong password, a damaged key file, a key file that others can read: each is refused, and no message shows the key.
+4. The files of §2.1 item 4 change nothing in a released node, and the tests that used them still pass.
+5. `dgi status` notices each problem that it names, made on purpose.
+
+**Step 2**
+
+6. The table of §2.2 with the build's own rules: never both solvers, nor a solver and the third one, for any number of guests.
+7. Every refusal of `vouchFor`: one's own owner, two of one owner, a sixth in 30 days, a guest, somebody only vouched for, a wrong key. Taking it back while work is under way.
+8. A flood of registrations and of requests. Known operators register, ask and work as before.
+9. A network without `guests` has the same results as before. A branch and state sync carry guests and vouches along. Faults put in one by one are found.
+
+**Step 3**
+
+10. A public genesis with each gap of §2.4 alone is refused, with the reason. So is one with a signature missing or changed.
+11. The first network made that way starts on CometBFT, with the keys of each validator made apart from the others.
+
+**Steps 4 and 5** have their conditions in items 18 to 20 and 24.
+
+## 7. What it does not settle
+
+1. **Adapters to other systems,** which the spec lists (§15). None is planned before the start. Each is another way in for an attacker, and no user has asked for one. All reports give JSON, which others can build on.
+2. **A second implementation.** The description of item 22 makes one possible.
+3. **Keys in special hardware.** Validators with power should want it. Whether the usual tools can sign our vote extensions wasn't tried.
+4. **Private work.** Everything on the ledger is public. Whoever asks for work must not put personal data in it.
+5. **Names.** An operator can call itself after somebody else. Vouching names the key, so those who vouch see whom they mean.
+6. **The ports that the tests pick** can be taken by another program before they are used. This failed one run of this week. It gets a small fix of its own.
+
+## 8. The owner's decisions
+
+1. **How does a stranger get to count?** Recommended: **two vouches, from members or validators of different owners** (§3.2). A vote on each operator is safer, and would soon be too much work for the voters. A deposit in coins would sell independence to whoever is rich. Leaving it as it is means that no unchecked answer can be trusted in public.
+2. **What can a guest do before that?** Recommended: **work, with all guests sharing one place, so that only one of them solves in a workflow** (item 8). The alternative is no work at all. It is simpler, but then a guest has no record that anybody could judge.
+3. **May periods stay counted in blocks?** Recommended: **yes, with the days shown before signing** (item 15). Counting by the clock is easier to understand, but then each rule depends on the validators' clocks.
+4. **Is a trial required, with these conditions?** Recommended: **yes, 30 days and four people** (§3.4). It is the slowest part, and the only one that shows what one machine can't.
+5. **Is an outside audit required before the start?** Recommended: **yes** (items 23 and 24). It costs money, or needs somebody who volunteers. Without it, the network should go on calling itself a trial.
+6. **No coin at the start?** Recommended: **yes, off** (item 25). Both groups can introduce it later by a vote. A new network has enough to learn, and a coin attracts attackers and legal duties.
+7. **No adapters before the start?** Recommended: **yes, none** (§7 item 1).
+
+**Order of the build:** the steps as above, each with its own pull request and build record. Steps 1 to 3 I can build here.
+
+**What only people can do:** find three others for the trial, decide on the constitution and the criteria, find and pay an auditor, and sign the genesis. Looking for people can start now, since it takes longest. For a first real beacon round I need access to `api.drand.sh`, or somebody runs the one command in ADR 0009 §9 item 14.
+
+## 9. Considered and not chosen
+
+- **Only people who were invited.** It is the safest, and it isn't a public federation.
+- **Proof of who somebody is,** by documents or a service. The network would depend on that service, and hold personal data.
+- **Proof of work for a registration.** It costs an attacker little and an honest newcomer something, and proves nothing about independence.
+- **Checking claims about models by asking test questions.** It can show that two nodes answer alike, never that they differ. The pair records of ADR 0001 already use what it can show.
+- **One program that hosts nodes for everybody.** It is the easiest way to join, and one machine whose failure or owner decides everything.
+- **Starting now and calling it a beta.** The names, records and votes of the first weeks stay on the ledger for good, and §2.2 would be part of them.
