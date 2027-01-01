@@ -162,7 +162,10 @@ def test_a_version_starts_everywhere_at_once_and_an_old_release_stops_before_it(
         net.wait(lambda: all(net.committed(i) >= last for i in (0, 1, 2, 3, LATE)), timeout=90, what="every node to have it")
         net.wait(lambda: not net.rpc(3, "status")["sync_info"]["catching_up"], timeout=60, what="validator 3 back")
         assert net.commit(chain.checkpoint("review"), 0, 1, 2, 3)[2] == CODE_APPLIED
-        top = min(net.committed(i) for i in (0, 1, 2, 3, LATE))
+        # Its snapshot can be of a height past ``last``, and of that height it never gets the block: only of those after it.
+        net.wait(lambda: net.height(LATE) > 0, timeout=60, what="a block at the new node")
+        top = net.height(LATE)
+        net.wait(lambda: all(net.committed(i) >= top for i in (0, 1, 2, 3, LATE)), timeout=60, what="every node to have that one")
         assert len({net.rpc(i, "block", height=top)["block"]["header"]["app_hash"] for i in (0, 1, 2, 3, LATE)}) == 1
         restored = [json.loads(x) for x in (net.nodes[LATE].app_home / "abci.log").read_text().splitlines()]
         assert [e["height"] > at for e in restored if e["event"] == "restored"] == [True]

@@ -178,8 +178,9 @@ def test_a_person_types_the_password_twice_and_it_isnt_shown(tmp_path):
                 os.write(ours, left.pop(0).encode() + b"\n")
                 said += b" "
                 said = said.replace(b": ", b". ")
-        os.close(ours)
-        return run.wait(20), said.decode()
+        code = run.wait(20)
+        os.close(ours)  # only now: hanging up can kill a program that is still about to end
+        return code, said.decode()
 
     code, said = typed(WORD, WORD + "!")
     assert code == 1 and "differ" in said and not (tmp_path / "k").exists()

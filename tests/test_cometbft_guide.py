@@ -99,9 +99,10 @@ class Newcomer:
             elif out[seen:].endswith("Type yes: "):
                 os.write(ours, b"yes\n")
                 seen = len(out)
-        os.close(ours)
+        code = proc.wait(timeout=20)
+        os.close(ours)  # only now: hanging up kills a shell that is still about to end
         self.said.append(f"$ {block}{out}")
-        return proc.wait(timeout=20), out
+        return code, out
 
     def leave_running(self, block: str) -> Path:
         log = self.dir / f"window-{len(self.running)}.out"
