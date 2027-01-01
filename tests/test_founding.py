@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from dgi import founding, versions
+from dgi import environment, founding, versions
 from dgi.beacon import quicknet
 from dgi.canonical import hash_value
 from dgi.cli import main
@@ -79,10 +79,14 @@ def planned(choices, tmp_path) -> Genesis:
 
 
 def signed(genesis: Genesis, *but: str) -> Genesis:
-    for o, k in EVERYBODY.items():
-        if o not in but:
-            genesis = founding.sign(genesis, o, k)
-    return genesis
+    """By the keys alone: ``founding.sign`` refuses where a library is missing, as in CI's jobs without CometBFT."""
+    return add_signatures(genesis, {o: key(o).sign(genesis.chain_id, SIGN_GENESIS, signed_record(genesis, o)) for o in signers(genesis) if o not in but})
+
+
+@pytest.fixture
+def whole_install(monkeypatch):
+    """As if every library of the release were here."""
+    monkeypatch.setattr(environment, "not_as_made_for", list)
 
 
 def starts(genesis: Genesis) -> Application:
@@ -287,15 +291,14 @@ def test_what_a_plan_needs(choices, tmp_path):
 def test_a_network_that_does_not_call_itself_public_needs_little(choices, tmp_path):
     g = founding.plan({k: choices[k] for k in founding.NEEDED} | {"document": hash_value("d")}, tmp_path)
     assert not g.public and g.governance is None and set(signers(g)) == set(VALIDATORS)
-    for o in VALIDATORS:
-        g = founding.sign(g, o, key(o))
-    starts(g)
+    starts(signed(g))
     said = " ".join(founding.worth_knowing(g))
     assert "It couldn't, because" in said and "it names no members" in said
     assert "nothing is missing" in " ".join(founding.worth_knowing(replace(founding.plan(choices, tmp_path), public=False)))
 
 
-def test_who_can_sign_what(planned, monkeypatch):
+def test_who_can_sign_what(planned, monkeypatch, whole_install):
+    assert founding.sign(planned, "v0", key("v0")) == signed(planned, *(o for o in EVERYBODY if o != "v0"))
     with pytest.raises(founding.FoundingError, match="gives operator zed no place"):
         founding.sign(planned, "zed", key("zed"))
     with pytest.raises(founding.FoundingError, match="isn't the key of operator v0"):
@@ -326,7 +329,7 @@ def test_every_parameter_that_counts_blocks_is_shown_as_time(planned):
     assert "guest_period" not in {r["name"] for r in founding.periods(replace(planned.params, guests=False), 1)}
 
 
-def test_what_the_check_says(planned, tmp_path):
+def test_what_the_check_says(planned, tmp_path, whole_install):
     (tmp_path / "other.md").write_text("another text")
     half = signed(planned, "m3", "c0")
     r = founding.check(half, 1210, (tmp_path / "constitution.md", tmp_path / "other.md"))
@@ -352,7 +355,7 @@ def test_what_the_check_says(planned, tmp_path):
         founding.check(Genesis("a", planned.validators))
 
 
-def test_a_check_with_another_release(planned, monkeypatch):
+def test_a_check_with_another_release(planned, monkeypatch, whole_install):
     monkeypatch.setattr(versions, "RUNNING", hash_value("another release"))
     r = founding.check(planned)
     assert len(r["other_release"]) == 1 and "This isn't the release" in founding.describe(r) and "(this one)" not in founding.describe(r)

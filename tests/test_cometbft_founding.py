@@ -38,7 +38,8 @@ def wait(what: str, predicate, timeout: float = 90):
     return found
 
 
-def test_a_group_starts_a_network(tmp_path):
+# A short name: it is part of the path of each node's socket, which may have 107 bytes.
+def test_a_group_starts(tmp_path):
     make, make_validators, plan, sign, collect, check, setup, start = blocks(PAGE)  # every command of the page, in its order
     assert STAYS.search(start) and not any(STAYS.search(b) for b in (make, make_validators, plan, sign, collect, check, setup))
     people = {o: Newcomer(tmp_path / o, {"OPERATOR": o, "BLOCK_MS": "1500"}) for o in (*VALIDATORS, *MEMBERS, *CHECKERS)}
