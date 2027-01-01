@@ -11,7 +11,7 @@ from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import pytest
-from branches import DOCUMENT, Group, comes, federation, key
+from branches import ASKED, DOCUMENT, Group, comes, federation, key
 from test_calibration import _commit, _reveal
 from test_forced_inclusion import Scenario, cfg, tasks  # noqa: F401  (fixtures)
 from test_leaving import random_events
@@ -28,6 +28,7 @@ from test_validators import CRITERIA, NET, raw
 
 from dgi import branching, environment
 from dgi.admission import build_application
+from dgi.beacon import quicknet
 from dgi.branch import (
     ENDS,
     GOES,
@@ -40,6 +41,7 @@ from dgi.branch import (
 )
 from dgi.config import build_federation, load_config
 from dgi.consensus import (
+    PUBLIC_LEAST,
     SIGN_BRANCH,
     Ancestor,
     Branch,
@@ -410,7 +412,7 @@ def test_whatever_is_signed_names_the_network_first():
     for path in sorted((ROOT / "src" / "dgi").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "sign" \
-                    and ast.unparse(node.func.value) != "branching":  # a function that calls a key's
+                    and ast.unparse(node.func.value) not in ("branching", "founding"):  # functions that call a key's
                 first = ast.unparse(node.args[0]) if node.args else ""
                 if first.endswith("network_id") or first == "genesis.chain_id":
                     said += 1
@@ -533,6 +535,20 @@ def test_what_cannot_be_planned_or_signed(net):
         branching.sign(genesis, copy, op, net.okey(op))
     with pytest.raises(branching.BranchError, match="isn't one of this branch"):
         branching.collect(genesis, {group.members[0]: "AAAA"})
+
+
+def test_a_branch_that_calls_itself_public_has_no_gap_either(net):
+    """ADR 0020 §3.3 item 14."""
+    group, copy = Group(), read(net.s.net)
+    with pytest.raises(GenesisError, match="says that its network is public.*drand's quicknet.*checker_operators.*guests is off.*rule_wait is 5"):
+        branching.plan(copy, group.choices(public=True))
+    fit = {"public": True, "beacon": {"source": "drand", **quicknet().to_dict()}, "validator_criteria": ASKED, "params": {**PUBLIC_LEAST, "guests": True},
+           "checker_operators": [{"operator_id": o, "public_key": key(o).public} for o in ("c0", "c1")]}
+    done = group.genesis(copy, **fit)
+    check_identity(done)
+    assert done.public and done.to_dict()["public"] is True and "c0" not in dict(done.branch.signatures)  # as before, a branch's checkers don't sign
+    with pytest.raises(GenesisError, match="isn't this genesis's"):
+        check_identity(replace(done, public=False))
 
 
 def raw_hex(net_, i: int) -> str:

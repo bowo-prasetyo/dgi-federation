@@ -26,13 +26,14 @@ from .consensus import (
     GenesisError,
     Governance,
     Validator,
+    add_signatures,
     check_identity,
     hash_bytes,
     own_name,
     signed_record,
     signers,
 )
-from .keys import KeyPair, verify
+from .keys import KeyPair
 from .nodes import BY_VALIDATORS, in_force
 from .orderer import Application, BlockStore, StateHasher, ancestor_state
 from .snapshot import Snapshot, encode_metadata
@@ -97,7 +98,7 @@ def first_state(genesis: Genesis, copy: Copy) -> str:
 # -- the plan -----------------------------------------------------------------------------------------------------------
 
 NEEDED = {"name", "document_hash", "validators", "governance"}
-OPTIONAL = {"params", "validator_criteria", "checker_operators", "beacon", "lifted", "genesis_time"}
+OPTIONAL = {"params", "validator_criteria", "checker_operators", "beacon", "lifted", "genesis_time", "public"}
 
 
 def plan(copy: Copy, choices: dict[str, Any]) -> Genesis:
@@ -130,7 +131,7 @@ def plan(copy: Copy, choices: dict[str, Any]) -> Genesis:
         beacon=beacon, validator_criteria=choices.get("validator_criteria"), governance=Governance.from_dict(choices["governance"]),
         branch=Branch(copy.ancestor, choices["document_hash"],
                       {"number": copy.version, "source_hash": versions.RUNNING, "environment": environment.pinned()},
-                      tuple(sorted(choices.get("lifted", ()))), GENESIS_HASH), origin=copy.snapshot)
+                      tuple(sorted(choices.get("lifted", ()))), GENESIS_HASH), public=choices.get("public", False), origin=copy.snapshot)
     assert draft.branch is not None
     done = replace(draft, branch=replace(draft.branch, first_state=first_state(draft, copy)))
     return replace(done, chain_id=own_name(choices["name"], done))
@@ -188,12 +189,10 @@ def sign(genesis: Genesis, copy: Copy, operator_id: str, key: KeyPair) -> Genesi
 
 def collect(genesis: Genesis, signatures: dict[str, str]) -> Genesis:
     """The genesis with these signatures too, each checked."""
-    branch, want = genesis.branch, signers(genesis)
-    assert branch is not None
-    for op, s in signatures.items():
-        if op not in want or not verify(want[op], genesis.chain_id, SIGN_BRANCH, signed_record(genesis, op), s):
-            raise BranchError(f"the signature of operator {op} isn't one of this branch")
-    return replace(genesis, branch=replace(branch, signatures=tuple(sorted({**dict(branch.signatures), **signatures}.items()))))
+    try:
+        return add_signatures(genesis, signatures)
+    except GenesisError as e:
+        raise BranchError(str(e)) from None
 
 
 # -- the check -------------------------------------------------------------------------------------------------------------

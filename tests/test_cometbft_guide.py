@@ -199,7 +199,7 @@ def test_every_page_is_run_and_names_only_what_there_is():
     for page in GUIDE.glob("*.md"):
         text = page.read_text(encoding="utf-8")
         assert set(re.findall(r"^```(\w*)$", text, re.MULTILINE)) <= {"bash", "sh", ""}, page
-        assert ("```sh" in text) == (page.name == "README.md"), page  # the installation alone is not run here
+        assert ("```sh" in text) == (page.name == "README.md"), page  # the installation alone is not run here; starting-a-network.md is run by test_cometbft_founding.py
         for operation in re.findall(r"`dgi do (?!OPERATION)([a-z]\w+)", text):
             assert operation in PERSON, operation
 

@@ -250,7 +250,7 @@ def _check_people(genesis: Genesis, state: RegistryState) -> None:
 def machine_of(genesis: Genesis, state: RegistryState | None = None) -> StateMachine:
     """The state machine before the network's first block. ``state``: what goes along, for a branch."""
     return StateMachine(genesis.chain_id, genesis.params, genesis.checker_operators, genesis_validators(genesis),
-                        genesis.beacon, genesis.validator_criteria, genesis.governance, genesis.branch, state)
+                        genesis.beacon, genesis.validator_criteria, genesis.governance, genesis.branch, state, genesis.founding)
 
 
 def first_machine(genesis: Genesis, ancestor: RegistryState) -> StateMachine:

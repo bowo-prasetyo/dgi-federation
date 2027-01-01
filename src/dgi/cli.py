@@ -892,11 +892,16 @@ def _cmd_key_new(args: argparse.Namespace) -> int:
     """Make a key in a new file, locked with a password (ADR 0020 §3.1 item 1)."""
     import getpass
 
-    from .keys import KeyPair, password_from_env, write_key
+    from .keys import KeyPair, password_from_env, write_key, write_validator_key
 
     def run() -> int:
         if Path(args.file).exists():
             raise ValueError(f"{args.file} exists: no key is ever written over")
+        if args.validator:  # CometBFT reads it, and knows no password
+            write_validator_key(Path(args.file), key := KeyPair.generate())
+            print(key.public)
+            print(f"wrote {args.file}, as CometBFT keeps it, and open to whoever can read it. Only one machine may ever sign with it", file=sys.stderr)
+            return 0
         password = None if args.no_password else password_from_env()
         if password is None and not args.no_password:
             if not sys.stdin.isatty():
@@ -910,6 +915,52 @@ def _cmd_key_new(args: argparse.Namespace) -> int:
         print(f"wrote {args.file}. Keep a copy of it somewhere else"
               + (": it is open to whoever can read it" if password is None else ", and the password: nobody can make either again"),
               file=sys.stderr)
+        return 0
+    return _errors(run)
+
+
+def _cmd_genesis(args: argparse.Namespace) -> int:
+    """Plan, sign or check the first genesis of a network (ADR 0020 §3.3)."""
+    def run() -> int:
+        from . import founding
+        from .cometbft.app import load_genesis
+        from .consensus import add_signatures, signers
+        from .do import file_hash, unlock
+
+        what, path = args.genesis_command, Path(args.out if args.genesis_command == "plan" else args.genesis)
+        if what == "plan":
+            if path.exists():
+                raise ValueError(f"{path} is there already")
+            chosen = Path(args.choices)
+            genesis = founding.plan(json.loads(chosen.read_text(encoding="utf-8")), chosen.parent)
+            founding.write(path, genesis)
+            print(founding.describe(founding.check(genesis)))
+            print(f"\nWrote {path}. Nobody has signed it yet: give it to everybody it names.")
+            return 0
+        genesis = load_genesis(path)
+        if what == "collect":
+            for other in args.copies:
+                copy = load_genesis(Path(other))
+                if copy.chain_id != genesis.chain_id or copy.founding is None:
+                    raise ValueError(f"{other} is another genesis: {copy.chain_id}")
+                genesis = add_signatures(genesis, dict(copy.founding.signatures))
+            founding.write(path, genesis)
+            missing = [o for o in signers(genesis) if o not in dict(genesis.founding.signatures)]
+            print(f"Not signed yet: {', '.join(missing)}" if missing else
+                  f"Everybody has signed {genesis.chain_id}.\nPublish {path} with its hash, in more than one place:\n{file_hash(str(path))}")
+            return 1 if missing else 0
+        report = founding.check(genesis, args.block_ms, tuple(Path(t) for t in args.text))
+        if what == "check":
+            print(json.dumps(report, indent=2, sort_keys=True) if args.json else founding.describe(report))
+            return 1 if report["problems"] else 0
+        print(founding.describe(report))
+        if wrong := [p for p in report["problems"] if "hasn't signed" not in p]:
+            raise ValueError("nothing was signed: " + "; ".join(wrong))
+        print(f"\nYou sign all of this as operator {args.operator_id}. Your signature can't be taken back once others have it.")
+        if not args.yes and input("Type yes: ").strip() != "yes":
+            raise ValueError("nothing was signed")
+        founding.write(path, founding.sign(genesis, args.operator_id, unlock(args.key)))
+        print(f"Signed. Send {path} back to whoever collects the signatures.")
         return 0
     return _errors(run)
 
@@ -940,8 +991,11 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             raise ValueError("--trust-height and --trust-hash come together")
         made = home.setup(Path(args.home), Path(args.genesis), binary=home.find_binary(args.cometbft), genesis_hash=args.genesis_hash,
                           peers=tuple(args.peer), listen=args.listen, external=args.external_address, rpc_port=args.rpc_port,
-                          trust=None if args.trust_height is None else (args.trust_height, args.trust_hash), servers=tuple(args.snapshot_server))
+                          trust=None if args.trust_height is None else (args.trust_height, args.trust_hash), servers=tuple(args.snapshot_server),
+                          validator_key=None if args.validator_key is None else Path(args.validator_key))
         print(f"A node of network {made['network_id']} in {made['home']}")
+        print(f"it says it is     {'public' if made['public'] else 'nothing about being public'}"
+              + (f", and {made['signed_by']} operators signed it" if made["signed_by"] else ", and nobody signed it"))
         print(f"genesis           {made['genesis_hash']}")
         print(f"this release      {made['source_hash']}")
         print(f"CometBFT {made['cometbft_version']:<8} {made['cometbft_hash']} ({made['cometbft']})")
@@ -959,7 +1013,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
         from .cometbft import home
 
         return home.start(Path(args.home), binary=home.find_binary(args.cometbft), snapshot_interval=args.snapshot_interval,
-                          snapshot_keep=args.snapshot_keep, new_cometbft=args.new_cometbft)
+                          snapshot_keep=args.snapshot_keep, new_cometbft=args.new_cometbft, peers=tuple(args.peer))
     return _errors(run)
 
 
@@ -1001,6 +1055,7 @@ def _own_parsers(sub: Any, command: str | None) -> None:
     p = keys.add_parser("new", help="a new key, in a new file that a password locks")
     p.add_argument("file")
     p.add_argument("--no-password", action="store_true", help="leave it open, for a program that starts by itself")
+    p.add_argument("--validator", action="store_true", help="a validator's key, as CometBFT keeps it, for a genesis that names it before there is a node")
     p.set_defaults(func=_cmd_key_new)
     p = keys.add_parser("show", help="the public part, which others may have")
     p.add_argument("file")
@@ -1033,6 +1088,7 @@ def _own_parsers(sub: Any, command: str | None) -> None:
     p.add_argument("--genesis-hash", help="refuse any other genesis than the one with this hash (sha256:...)")
     p.add_argument("--cometbft", help="the CometBFT program (DGI_COMETBFT_BIN, or cometbft on the path)")
     p.add_argument("--peer", action="append", default=[], metavar="ID@HOST:PORT", help="a node to connect to, as often as there are some")
+    p.add_argument("--validator-key", metavar="FILE", help="a validator's key that the genesis names already (dgi key new --validator)")
     p.add_argument("--listen", default="0.0.0.0:26656", metavar="HOST:PORT", help="where other nodes reach it (0.0.0.0:26656)")
     p.add_argument("--external-address", metavar="HOST:PORT", help="the address to tell others, if it is another one")
     p.add_argument("--rpc-port", type=int, default=26657, help="where it answers you, on this machine only (26657)")
@@ -1045,6 +1101,7 @@ def _own_parsers(sub: Any, command: str | None) -> None:
     p.add_argument("--home", required=True)
     p.add_argument("--cometbft", help="the CometBFT program (DGI_COMETBFT_BIN, or cometbft on the path)")
     p.add_argument("--new-cometbft", action="store_true", help="you have built CometBFT again: run with this one from now on")
+    p.add_argument("--peer", action="append", default=[], metavar="ID@HOST:PORT", help="from now on connect to these, in place of those before")
     p.add_argument("--snapshot-interval", type=int, help="offer a snapshot every this many heights")
     p.add_argument("--snapshot-keep", type=int, help="how many snapshots to keep")
     p.set_defaults(func=_cmd_start)
@@ -1287,12 +1344,38 @@ def main(argv: list[str] | None = None) -> int:
         if name == "plan":
             q.add_argument("--height", type=int, required=True, help="the block to start from; the next one has to be in the copy")
             q.add_argument("--choices", required=True, help="a JSON file: name, document_hash, validators, governance; and "
-                                                            "params, validator_criteria, checker_operators, beacon, lifted, "
+                                                            "params, validator_criteria, checker_operators, beacon, lifted, public, "
                                                             "genesis_time")
             q.add_argument("--out", required=True, help="a directory for genesis.json and ancestor.snapshot")
         elif name == "sign":
             q.add_argument("--operator-id", required=True)
             q.add_argument("--key", required=True, help="the file with the operator's key")
+
+    p = sub.add_parser("genesis", help="the first genesis of a network, signed by everybody it names (ADR 0020 §3.3)")
+    p = p.add_subparsers(dest="genesis_command", required=True)
+    for name, about in (
+            ("plan", "make it from a file with the choices, for this release and this Python"),
+            ("sign", "see what it says, and sign it as the operator of one of its validators, members or checkers"),
+            ("collect", "put the signatures of other copies into this one; exits with 1 while one is missing"),
+            ("check", "see what it says, how long its periods are, and what is wrong with it; exits with 1 if anything is")):
+        q = p.add_parser(name, help=about)
+        q.set_defaults(func=_cmd_genesis)
+        if name == "plan":
+            q.add_argument("--choices", required=True, help="a JSON file, as docs/join/genesis-choices.example.json")
+            q.add_argument("--out", required=True, help="the new genesis.json")
+            continue
+        q.add_argument("--genesis", required=True, help="its genesis.json")
+        if name == "collect":
+            q.add_argument("copies", nargs="+", help="signed copies of it")
+            continue
+        q.add_argument("--block-ms", type=float, help="how long a block takes, as it was measured: periods are shown for that")
+        q.add_argument("--text", action="append", default=[], metavar="FILE", help="a text that it should name; as often as there are some")
+        if name == "sign":
+            q.add_argument("--operator-id", required=True)
+            q.add_argument("--key", required=True, help="the file with the operator's key")
+            q.add_argument("--yes", action="store_true", help="don't ask before it is signed")
+        else:
+            q.add_argument("--json", action="store_true", help="print it as JSON")
 
     p = sub.add_parser("validators", help="the validator set and its shares against the cap, from a CometBFT node "
                                           "(ADR 0007 §34.3 item 9)")

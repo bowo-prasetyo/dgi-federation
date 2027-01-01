@@ -179,6 +179,10 @@ def write_key(path: Path, key: KeyPair, password: str | None) -> None:
         salt, nonce = os.urandom(16), os.urandom(12)
         doc |= {"scrypt": {**SCRYPT, "salt": _b64(salt)}, "nonce": _b64(nonce),
                 "locked": _b64(_lock(password, salt).encrypt(nonce, key._raw(), key.public.encode()))}
+    _write_new(path, doc)
+
+
+def _write_new(path: Path, doc: dict[str, Any]) -> None:
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError as e:
@@ -187,6 +191,22 @@ def write_key(path: Path, key: KeyPair, password: str | None) -> None:
         f.write(json.dumps(doc, indent=2) + "\n")
         f.flush()
         os.fsync(f.fileno())
+
+
+def write_validator_key(path: Path, key: KeyPair) -> None:
+    """As CometBFT keeps a validator's key, for ``dgi setup --validator-key``: a new file, which has no password."""
+    import base64
+
+    raw, public = key._raw(), key.private_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    _write_new(path, {"address": hashlib.sha256(public).digest()[:20].hex().upper(),
+                      "pub_key": {"type": "tendermint/PubKeyEd25519", "value": base64.b64encode(public).decode()},
+                      "priv_key": {"type": "tendermint/PrivKeyEd25519", "value": base64.b64encode(raw + public).decode()}})
+
+
+def is_validator_key(path: Path) -> bool:
+    read_key(path)  # says what is wrong with a damaged one
+    doc = _document(path)
+    return isinstance(doc, dict) and "priv_key" in doc
 
 
 def _document(path: Path) -> dict[str, Any] | str:

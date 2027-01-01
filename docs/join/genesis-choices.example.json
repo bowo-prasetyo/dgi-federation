@@ -1,0 +1,25 @@
+{
+  "name": "example",
+  "public": true,
+  "genesis_time": "2027-06-01T12:00:00Z",
+  "document": "@document.md",
+  "constitution": "@constitution.md",
+  "member_criteria": "@member-criteria.md",
+  "validator_criteria": "@validator-criteria.md",
+  "beacon": "quicknet",
+  "params": {
+    "vote_extensions": true,
+    "guests": true,
+    "application_notice": 604800,
+    "validator_trial": 86400
+  },
+  "validators": [
+    {"operator_id": "ada", "operator_public_key": "ed25519:...", "public_key": "ed25519:...", "power": 1}
+  ],
+  "members": [
+    {"operator_id": "bea", "public_key": "ed25519:..."}
+  ],
+  "checker_operators": [
+    {"operator_id": "cem", "public_key": "ed25519:..."}
+  ]
+}

@@ -63,6 +63,7 @@ from .canonical import hash_value
 from .consensus import (
     Branch,
     ConsensusParams,
+    Founding,
     Governance,
     answer_role_key,
     beacon_round_key,
@@ -353,11 +354,12 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
                  validators: tuple[tuple[bytes, int, str, str], ...] = (),
                  beacon: DrandChain | None = None, validator_criteria: str | None = None,
                  governance: Governance | None = None, branch: Branch | None = None,
-                 state: RegistryState | None = None) -> None:
+                 state: RegistryState | None = None, founding: Founding | None = None) -> None:
         self.network_id = network_id
         # The height the genesis stands at: that of the block a branch starts from (ADR 0017 §3.2 item 7), else 0.
         self.start = branch.ancestor.height if branch is not None else 0
-        self.first_version = branch.version if branch is not None else versions.FIRST
+        signed = branch or founding
+        self.first_version = signed.version if signed is not None else versions.FIRST
         self.params = params or ConsensusParams()
         # The genesis's drand beacon, or None for the stand-in (ADR 0009 §3 items 1 and 9).
         self.beacon = beacon

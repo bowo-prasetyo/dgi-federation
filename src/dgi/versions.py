@@ -8,7 +8,7 @@ a block only if it is that release, or one that names it in :data:`KNOWN`: :func
 it changes ask the state machine's ``version``. What the versions before it do must stay as it is, so that their blocks
 can still be replayed.
 
-**A later release** (a correction, or the next version) adds the hash that was voted on, or that a branch's genesis names,
+**A later release** (a correction, or the next version) adds the hash that was voted on, or that a signed genesis names,
 to that version's entry. It then
 says that it gives the same results under that version. Nothing checks this but its tests.
 """
@@ -24,7 +24,7 @@ from .canonical import hash_value
 
 # Each version that this release knows, with the source hashes of the releases voted for it that this one stands in for.
 KNOWN: dict[int, tuple[str, ...]] = {1: ()}
-# The version of every genesis but a branch's, which names its own. Its release and environment are the genesis's own.
+# The version of every genesis that nobody signs; one that is signed names its own (ADR 0017 §3.2, ADR 0020 §3.3). Its release and environment are the genesis's own.
 FIRST: dict[str, Any] = {"number": 1, "source_hash": None, "environment": None}
 EXIT_UNKNOWN = 3  # a process that stopped for another release or environment
 

@@ -12,12 +12,12 @@ You can take part in five ways. Each needs the one before it only where it says 
 | Vote on rules and members | 1, and the members' approval | [4. A member](4-member.md) |
 | Vote on blocks | 1 on a machine that is always on, and the validators' approval | [5. A validator](5-validator.md) |
 
-[6. Leaving](6-leaving.md) says how to stop, in part or for good.
+[6. Leaving](6-leaving.md) says how to stop, in part or for good. [Starting a network](starting-a-network.md) is for a group that begins one of its own.
 
 ## Words
 
 - **Operator**: you, as the ledger knows you: a name that you choose, and a key. Everything that you run belongs to your operator.
-- **Genesis**: the file that a network starts from. Its hash tells one network from another.
+- **Genesis**: the file that a network starts from. Its hash tells one network from another. `dgi genesis check --genesis FILE` shows what it says and who signed it, if it was made for that.
 - **Height**: the number of a block. The rules count time in heights.
 
 ## Install
@@ -32,7 +32,7 @@ go install github.com/cometbft/cometbft/cmd/cometbft@v0.40.1
 export DGI_COMETBFT_BIN=$HOME/go/bin/cometbft
 ```
 
-**Take the DGI release that the network runs, not the newest source.** `dgi version` prints the hash of its source: compare it with the one that the network publishes. Until the members have voted for a new version of the software, the ledger names no hash, and nothing refuses a node with another release. Such a node can disagree with the others, and stop.
+**Take the DGI release that the network runs, not the newest source.** `dgi version` prints the hash of its source: compare it with the one that the network publishes. A genesis that was signed by everybody it names also names the release, and another one doesn't start from it. Other networks name none until the members have voted for a new version of the software. There, nothing refuses a node with another release. Such a node can disagree with the others, and stop.
 
 Another version of CometBFT is refused, by `dgi setup`, by `dgi start` and by the application itself. CometBFT v0.40.1 calls itself 0.39.0, which is right.
 

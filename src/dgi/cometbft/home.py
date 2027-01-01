@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from .. import environment, versions
-from ..consensus import Genesis
+from ..consensus import Genesis, check_identity, signers
 from ..do import file_hash
+from ..keys import is_validator_key
 from . import engine_problem
-from .app import ANCESTOR_SNAPSHOT, load_genesis, named_environment
+from .app import ANCESTOR_SNAPSHOT, load_genesis, named_environment, state_sync
 from .net import BINARY_ENV, write_settings
 
 ENGINE_FILE = "engine.json"  # which CometBFT program this node runs with
@@ -84,8 +85,9 @@ def environment_problems(genesis: Path) -> list[str]:
 
 def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None = None, peers: tuple[str, ...] = (),
           listen: str = "0.0.0.0:26656", external: str | None = None, rpc_port: int = 26657,
-          trust: tuple[int, str] | None = None, servers: tuple[str, ...] = ()) -> dict[str, Any]:
-    """A new directory for a node, with a new validator's key and node key of its own. What it found and made."""
+          trust: tuple[int, str] | None = None, servers: tuple[str, ...] = (), validator_key: Path | None = None) -> dict[str, Any]:
+    """A new directory for a node, with a node key of its own, and a new validator's key or the one in the file
+    ``validator_key``, that a genesis names already. What it found and made."""
     if home.exists() and any(home.iterdir()):
         raise HomeError(f"{home} isn't empty: a node that is there already keeps its keys and its ledger")
     got = file_hash(str(genesis))
@@ -94,11 +96,16 @@ def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None =
     if (trust is None) != (not servers) or servers and len(servers) < 2:
         raise HomeError("to start from a snapshot, name a trusted height, its block's hash, and two servers or more")
     parsed: Genesis = load_genesis(genesis)
+    check_identity(parsed)  # a name that is its own, and every signature, where it is a genesis that is signed
     sock, cometbft = socket_of(home), engine(binary)
+    if validator_key is not None and not is_validator_key(validator_key):
+        raise HomeError(f"{validator_key} isn't a validator's key as CometBFT keeps it: dgi key new --validator makes one")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     home.chmod(0o700)
     _run(binary, "init", "--home", str(home))
     config = home / "config"
+    if validator_key is not None:
+        shutil.copyfile(validator_key, config / "priv_validator_key.json")
     shutil.copyfile(genesis, config / "genesis.json")
     if (genesis.parent / ANCESTOR_SNAPSHOT).exists():  # a branch's (ADR 0017 §3.2)
         shutil.copyfile(genesis.parent / ANCESTOR_SNAPSHOT, config / ANCESTOR_SNAPSHOT)
@@ -118,17 +125,23 @@ def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None =
     return {"home": str(home.absolute()), "network_id": parsed.chain_id, "genesis_hash": got, "node_id": _run(binary, "show-node-id", "--home", str(home)),
             "validator_key_file": str((config / "priv_validator_key.json").absolute()),
             "cometbft": str(binary), "cometbft_hash": cometbft["hash"], "cometbft_version": cometbft["version"],
-            "source_hash": versions.RUNNING, "environment_problems": environment_problems(genesis)}
+            "source_hash": versions.RUNNING, "public": parsed.public, "signed_by": len(signers(parsed)) if parsed.founding or parsed.branch else 0,
+            # From a snapshot it begins under the version of that time, which the application asks for itself.
+            "environment_problems": environment_problems(genesis) if trust is None else []}
 
 
 def start(home: Path, *, binary: Path, snapshot_interval: int | None = None, snapshot_keep: int | None = None,
-          new_cometbft: bool = False) -> int:
+          new_cometbft: bool = False, peers: tuple[str, ...] = ()) -> int:
     """Run the application and CometBFT, until one ends or the process is told to stop; then both are stopped. The code of the
-    one that ended. ``new_cometbft``: from now on this node runs with this program, and no longer with the one before."""
+    one that ended. ``new_cometbft``: from now on this node runs with this program, and no longer with the one before.
+    ``peers``: from now on it connects to these, in place of those before."""
     config = home / "config"
     if not (config / "config.toml").exists():
         raise HomeError(f"{home} holds no node: dgi setup makes one")
-    if wrong := environment_problems(config / "genesis.json"):
+    # A node with a ledger runs in the environment of the version that it has got to, which a vote may have changed: the
+    # application knows it, and says so if this isn't it (ADR 0016 §3.3 item 20).
+    begins = not (home / "app" / "application.sqlite").exists() and not state_sync(config / "config.toml")
+    if begins and (wrong := environment_problems(config / "genesis.json")):
         raise HomeError("this Python isn't as the network's rules need it: " + "; ".join(wrong))
     found, before = engine(binary), _recorded_engine(home)
     if found["hash"] != before:
@@ -137,6 +150,8 @@ def start(home: Path, *, binary: Path, snapshot_interval: int | None = None, sna
                             (f"the CometBFT with hash {before}" if before else f"one that {home / ENGINE_FILE} doesn't name") +
                             ". If you changed it yourself, start once with --new-cometbft")
         _record_engine(home, found)
+    if peers:
+        write_settings(config / "config.toml", {("p2p", "persistent_peers"): json.dumps(",".join(peers))})
     sock, running = socket_of(home), []
     stopping = False
 
