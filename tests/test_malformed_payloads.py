@@ -14,6 +14,7 @@ from malformed import check_malformed, mutants
 
 from dgi.config import build_federation, load_config
 from dgi.keys import KeyPair, verify
+from dgi.operations import build_workflow_registration
 from dgi.orderer import Block, encode_operation
 from dgi.registry import CODE_APPLIED, CODE_REJECTED, RegistryError, StateMachine
 from dgi.tasks import load_tasks
@@ -68,6 +69,18 @@ def test_a_block_holding_a_malformed_operation_is_applied_with_it_refused(fed):
     assert not app.stopped and app.info()[0] == height + 1
 
 
+@pytest.mark.parametrize("bad", [[], {}, ["x"], {"x": 1}, None, 0])
+def test_a_requester_that_nobody_knows_with_a_key_that_is_none_stops_no_node(fed, bad):
+    """One unsigned operation of anybody's stopped every node that it was sent to (ADR 0019 §19)."""
+    app, net, h = fed.registry.orderer.app, fed.registry.network_id, fed.registry.height
+    payload = build_workflow_registration(
+        net, workflow_id=f"wf-odd.r{h + 9}", workflow_type="solve", task_id="t", task_hash="sha256:" + "7" * 64, seed_delay=1,
+        requirements={}, requester_id="nobody-knows-it", requester_key=KeyPair.from_seed(bytes(32)))
+    payload["body"]["requester_public_key"] = bad
+    r = app.check_tx(encode_operation(net, "registerWorkflow", payload))
+    assert r.code == CODE_REJECTED and "a key is text" in r.log and not app.stopped
+
+
 def test_a_key_or_signature_that_is_not_text_does_not_verify():
     k = KeyPair.from_seed(bytes(32))
     good = k.sign("n", "p", {"a": 1})
@@ -108,5 +121,7 @@ def test_each_copy_changes_one_thing_and_is_canonical_json():
     assert ("body/a/1 deleted", None) not in seen  # list items are replaced, not deleted
     assert any(h == "body with an extra field" for h, _ in seen)
     assert any(h == "<payload> = []" for h, _ in seen)
+    both = [m["body"] for h, m in mutants({"body": {"a_id": "a", "a_key": "k"}}) if "unknown and" in h]
+    assert {"a_id": "nobody-knows-it", "a_key": []} in both and all(b["a_id"] != "a" for b in both)
     assert payload == {"body": {"a": [1, 2], "b": "s"}, "sig": "x"}  # unchanged
     assert CODE_APPLIED == 0

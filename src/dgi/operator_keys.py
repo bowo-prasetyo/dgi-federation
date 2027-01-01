@@ -36,6 +36,8 @@ class OperatorKeyRules:
 
     def not_a_former_key(self, *keys: str) -> None:
         for key in keys:
+            if not isinstance(key, str):  # it comes from the payload, and stopped every node that looked it up (ADR 0019 §19)
+                raise _error("a key is text")
             if key in self.state.former_operator_keys:
                 raise _error("this key was an operator's, and has been replaced: it is used for nothing any more (ADR 0019 §3.4 item 16)")
 
@@ -43,6 +45,8 @@ class OperatorKeyRules:
         """The key that signs for an operator; ``new_key`` for one that isn't registered. Two operators can have had one key. Once
         one of them has replaced it, it signs for the other only what is ``replacing`` it."""
         key = self.state.operators.get(op, new_key)
+        if key is not None and not isinstance(key, str):
+            raise _error("a key is text")
         if key in self.state.former_operator_keys and not replacing:
             raise _error(f"the key of operator {op} was another operator's too, which has replaced it: it signs nothing any more but "
                          f"its own replacement, {ROTATE} (ADR 0019 §16)")
