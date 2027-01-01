@@ -1,0 +1,183 @@
+"""``dgi setup`` and ``dgi start`` (ADR 0020 §3.1 items 3 and 5, check 4 of §6): what they refuse, and that nothing in a node's
+directory makes a released node misbehave. The rest of them is run by the guide (``test_cometbft_guide.py``).
+
+Skipped unless ``DGI_COMETBFT_BIN`` names a ``cometbft`` binary of the pinned version."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("google.protobuf")
+if not os.environ.get("DGI_COMETBFT_BIN"):
+    pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
+
+from faulty import BYZANTINE, CRASH, FaultyNet
+
+from dgi.canonical import hash_value
+from dgi.cli import main
+from dgi.cometbft.app import load_genesis
+from dgi.cometbft.net import LocalNet, write_settings
+from dgi.do import file_hash
+from dgi.keys import KeyPair, public_of
+from dgi.orderer import encode_operation
+from dgi.validators import build_affiliation, consensus_key_bytes
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(scope="module")
+def genesis(tmp_path_factory):
+    net = LocalNet(tmp_path_factory.mktemp("net") / "net", "a-network", n=1).init()
+    path = tmp_path_factory.mktemp("published") / "genesis.json"
+    path.write_bytes((net.nodes[0].home / "config" / "genesis.json").read_bytes())
+    return path
+
+
+def setup(home: Path, genesis: Path, *more: str) -> int:
+    return main(["setup", "--home", str(home), "--genesis", str(genesis), *more])
+
+
+def test_a_directory_is_made_as_the_genesis_needs_it(genesis, tmp_path, capsys):
+    home = tmp_path / "node"
+    hash_ = "AB" * 32
+    assert setup(home, genesis, "--genesis-hash", file_hash(str(genesis)), "--peer", "a@h:1", "--peer", "b@h:2", "--rpc-port", "9001",
+                 "--external-address", "me.example:26656", "--trust-height", "500", "--trust-hash", hash_, "--snapshot-server", "x:1",
+                 "--snapshot-server", "y:2") == 0
+    said = capsys.readouterr().out
+    for shown in (file_hash(str(genesis)), file_hash(os.environ["DGI_COMETBFT_BIN"]), "a-network"):
+        assert shown in said
+    made = tomllib.loads((home / "config" / "config.toml").read_text())
+    assert made["rpc"]["laddr"] == "tcp://127.0.0.1:9001" and made["proxy_app"] == f"unix://{home}/run/app.sock"
+    assert made["p2p"]["persistent_peers"] == "a@h:1,b@h:2" and made["p2p"]["external_address"] == "me.example:26656"
+    assert made["consensus"]["timeout_commit"] == f"{load_genesis(genesis).params.block_interval_ms}ms"
+    assert made["statesync"] | {"enable": True, "trust_height": 500, "trust_hash": hash_, "rpc_servers": "x:1,y:2"} == made["statesync"]
+    assert home.stat().st_mode & 0o777 == 0o700
+    key = (home / "config" / "priv_validator_key.json").read_bytes()
+    public, locked = public_of(home / "config" / "priv_validator_key.json")  # CometBFT's own file, as it writes it
+    assert not locked and base64.b64encode(consensus_key_bytes(public)).decode() == json.loads(key)["pub_key"]["value"]
+    assert setup(home, genesis) == 1 and "isn't empty" in capsys.readouterr().err  # no key is lost by a second time
+    assert (home / "config" / "priv_validator_key.json").read_bytes() == key
+
+
+def test_what_setup_and_start_refuse(genesis, tmp_path, capsys):
+    def refused(*args, words: str) -> None:
+        assert main([str(a) for a in args]) == 1
+        said = capsys.readouterr().err
+        assert words in said and said.startswith("error: "), said
+
+    new = tmp_path / "new"
+    at = ("setup", "--home", new, "--genesis", genesis)
+    refused(*at, "--genesis-hash", hash_value("another"), words="it isn't the genesis you mean")
+    refused(*at, "--trust-height", "5", words="come together")
+    refused(*at, "--trust-height", "5", "--trust-hash", "AB", "--snapshot-server", "x:1", words="two servers")
+    refused(*at, "--cometbft", tmp_path / "none", words="CometBFT isn't here")
+    refused("setup", "--home", tmp_path / ("long" * 30), "--genesis", genesis, words="too long a path")
+    refused("start", "--home", new, words="holds no node")
+    refused("status", "--home", new, words="holds no node")
+    assert not new.exists()
+    # A genesis that needs another Python: the directory is made, and the node doesn't start before that is changed.
+    doc = json.loads(genesis.read_text())
+    doc["app_state"]["dgi"]["environment"]["python"] = "3.9"
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(doc))
+    assert setup(new, other) == 1 and "'3.9'" in capsys.readouterr().err
+    refused("start", "--home", new, words="'3.9'")
+    with pytest.raises(ValueError, match="another CometBFT's"):
+        write_settings(new / "config" / "config.toml", {("p2p", "no_such_setting"): "1"})
+
+
+def other_program(path: Path, says: str) -> Path:
+    """The real CometBFT behind another name, which says that it is version ``says``."""
+    path.write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "{says}" && exit 0\nexec "{os.environ["DGI_COMETBFT_BIN"]}" "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def test_a_node_runs_with_the_cometbft_of_its_release_and_of_its_setup(genesis, tmp_path, capsys):
+    """ADR 0020 §10.1: by mistake no node starts with another version, or with another program than the one before."""
+    home, old = tmp_path / "node", other_program(tmp_path / "old", "0.38.19")
+    assert setup(home, genesis, "--cometbft", str(old)) == 1
+    assert "calls itself '0.38.19'" in capsys.readouterr().err and not home.exists()
+    assert setup(home, genesis, "--rpc-port", "0", "--listen", "127.0.0.1:0") == 0
+
+    def start(*more: str) -> tuple[int | None, str]:
+        """Its exit code and what it said; None: it ran until it was stopped."""
+        log = tmp_path / "log"
+        with log.open("w") as out:
+            p = subprocess.Popen([sys.executable, "-m", "dgi.cli", "start", "--home", str(home), *more], stdout=out, stderr=out)
+            try:
+                end = time.monotonic() + 40
+                while p.poll() is None and "Completed ABCI Handshake" not in log.read_text() and time.monotonic() < end:
+                    time.sleep(0.1)
+                ended = p.poll()
+            finally:
+                p.send_signal(signal.SIGTERM)
+                p.wait(45)
+        return ended, log.read_text()
+
+    def refused(words: str, *more: str) -> None:
+        before = (home / "engine.json").read_bytes() if (home / "engine.json").exists() else None
+        code, said = start(*more)
+        assert code == 1 and words in said and "ABCI" not in said, said
+        assert before == ((home / "engine.json").read_bytes() if before is not None else None)
+
+    rebuilt = other_program(tmp_path / "rebuilt", "0.39.0+abc1234")  # the same version, from a build that adds its commit
+    refused("calls itself '0.38.19'", "--cometbft", str(old))
+    refused("calls itself '0.38.19'", "--cometbft", str(old), "--new-cometbft")  # the option is for a rebuild, and no other version
+    refused("start once with --new-cometbft", "--cometbft", str(rebuilt))
+    assert start()[0] is None
+    assert start("--cometbft", str(rebuilt), "--new-cometbft")[0] is None
+    assert start("--cometbft", str(rebuilt))[0] is None  # once was enough
+    refused("start once with --new-cometbft")  # and the one before is the other one now
+    (home / "engine.json").unlink()
+    refused("doesn't name")
+
+
+def test_the_application_refuses_another_cometbft_however_it_was_started(tmp_path):
+    from dgi.cometbft.app import AbciApplication, EngineMismatch, abci
+
+    net = LocalNet(tmp_path / "net", "a-network", n=1).init()
+    app = AbciApplication(tmp_path / "app", load_genesis(net.nodes[0].home / "config" / "genesis.json"))
+    assert app.handle(abci.Request(info=abci.RequestInfo(version="0.39.0"))).info.data == "dgi"
+    for says in ("0.38.19", "0.40.1", "0.39.01", ""):
+        with pytest.raises(EngineMismatch, match="this release is made for v0.40.1"):
+            app.handle(abci.Request(info=abci.RequestInfo(version=says)))
+
+
+@pytest.mark.parametrize("net_class", [LocalNet, FaultyNet])
+def test_a_released_node_has_no_switch_that_makes_it_misbehave(net_class, tmp_path):
+    """The files that the tests' own application reads are in its home. Only that one follows them."""
+    net = net_class(tmp_path / "net", "a-network", n=1).init()
+    home = net.nodes[0].app_home
+    home.mkdir(parents=True)
+    key = KeyPair.from_seed(b"k" * 32)
+    never = encode_operation("a-network", "declareAffiliation", build_affiliation(
+        "a-network", operator_id="nobody", operator_key=key, group=None, version=7))  # refused by every honest validator
+    (home / BYZANTINE).write_text(json.dumps({"insert": [never]}))
+    (home / CRASH).write_text(json.dumps({"point": "before_commit", "height": 6}))
+    try:
+        net.start()
+        if net_class is FaultyNet:
+            net.wait(lambda: net.nodes[0].app.poll() == 137, what="its death at block 6")
+            return
+        net.wait_ready()
+        net.wait_height(9)
+        assert net.nodes[0].app.poll() is None and not any(never in net.block(h)["txs"] for h in range(1, 9))
+    finally:
+        net.stop()
+
+
+def test_no_source_names_such_a_switch():
+    for path in (ROOT / "src").rglob("*.py"):
+        text = path.read_text()
+        assert "byzantine.json" not in text and "crash.json" not in text, path

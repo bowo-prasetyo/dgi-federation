@@ -11,8 +11,10 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -954,3 +956,29 @@ def test_a_state_directory_open_to_others_is_refused(tmp_path):
     with pytest.raises(ValueError, match="open to other users"):
         open_gateway("g", genesis=tmp_path / "g", rpc="", state_dir=tmp_path, log_key=keys_of("g")[1],
                      tls_key=keys_of("g")[2], listen=(HOST, 0))
+
+
+TOLD_IN_ANOTHER_THREAD = '''
+import signal, threading
+from types import SimpleNamespace
+from dgi.gateway.server import Service
+
+service = SimpleNamespace(stopping=threading.Event(), server=SimpleNamespace(failed=None))
+signal.signal(signal.SIGTERM, lambda *_: service.stopping.set())
+
+def other():
+    threading.Event().wait(0.5)  # the main thread waits by now
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+    threading.Event().wait(60)
+
+threading.Thread(target=other, daemon=True).start()
+assert Service.wait(service) is None
+'''
+
+
+@pytest.mark.skipif(not hasattr(signal, "pthread_kill"), reason="signals for one thread")
+def test_a_gateway_stops_whichever_thread_the_signal_reaches():
+    """CI found a gateway that ran on for 20 seconds after SIGTERM: a wait without a limit sleeps through a signal that the
+    system gives to another thread."""
+    subprocess.run([sys.executable, "-c", TOLD_IN_ANOTHER_THREAD], check=True, timeout=30,
+                   env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})

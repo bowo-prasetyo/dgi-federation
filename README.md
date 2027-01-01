@@ -11,6 +11,8 @@ Distributed General Intelligence Federation: an open protocol for independent AI
 - Phase 1 design: [`docs/phase1/PHASE1_DESIGN.md`](docs/phase1/PHASE1_DESIGN.md)
 - Phase 2: [`docs/phase2/START_HERE.md`](docs/phase2/START_HERE.md), the consensus boundary ([ADR 0007](docs/decisions/0007-consensus-boundary.md)), the randomness beacon ([ADR 0009](docs/decisions/0009-randomness-beacon.md)), and the operations' schemas ([OPERATION_SCHEMAS.md](docs/phase2/OPERATION_SCHEMAS.md))
 - Phases 3 to 6: the ADRs named under [Status](#status-phase-6-the-economic-layer-in-progress)
+- Joining a network, step by step: [`docs/join`](docs/join/README.md)
+- Changing the code: [`CONTRIBUTING.md`](CONTRIBUTING.md); reporting a security problem: [`SECURITY.md`](SECURITY.md)
 - Every decision: [`docs/decisions`](docs/decisions/README.md)
 - The logo and how to use it: [`docs/brand`](docs/brand/README.md)
 
@@ -26,7 +28,7 @@ This is a prototype for research and testing. No network runs it.
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
 | 6 | The economic layer | Built: ADR [0019](docs/decisions/0019-the-economic-layer.md). It has four steps: a report of who contributed what, a coin with a treasury, off by default, paying with it for work and for validators, and passing coins on, which is off by default too. An operator's key can be replaced. |
-| 7 | A public federation | Designed, not built: ADR [0020](docs/decisions/0020-a-public-federation.md). Tools for joining, a limit on what strangers can do, a first genesis, a trial on machines of different people, and an independent audit |
+| 7 | A public federation | In progress: ADR [0020](docs/decisions/0020-a-public-federation.md). Built: tools and [a guide](docs/join/README.md) for joining. To come: a limit on what strangers can do, a first genesis, a trial on machines of different people, and an independent audit |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
 
@@ -100,7 +102,7 @@ pip install -e .
 python -m pytest
 ```
 
-With the `test` extra installed, `python -m pytest -n 4 --dist loadfile` runs the tests on four cores, as CI does. A pull request that changes only documents (`README.md`, or Markdown files under `docs/`) runs no tests; a push to `main` always runs all of them.
+With the `test` extra installed, `python -m pytest -n 4 --dist loadfile` runs the tests on four cores, as CI does. A pull request that changes only documents (`README.md`, or Markdown files under `docs/`) runs no tests, unless it changes `docs/join`, whose commands a test runs; a push to `main` always runs all of them.
 
 Run the offline mock evaluation:
 
@@ -237,6 +239,10 @@ A comparison picked after seeing these results is exploratory: the same answers 
 Replay refuses answers recorded under different prompts or inference settings, and fails loudly on anything not recorded. Each recorded call keeps the model's reply text, so a reply the parser could not read can be parsed again after a parser fix, without the GPU: `dgi reparse --cache pool-cache --out pool-cache-reparsed`, then `dgi record` on the new cache asks only for reviews of answers that changed. After a review-prompt change, `dgi record --answers-from pool-cache --cache pool-cache-reviews` starts from the recorded answers and asks only for the reviews, and `dgi reviews --cache …` scores every recorded review against the objective check, so the two prompts are compared on the same answers ([why the review prompt changed](docs/results/reviewer-prompt.md)). `dgi gating --cache …` hides the check and compares ways of accepting an answer without it: the review alone, agreement between hypothesis and derivation, and both ([ADR 0002](docs/decisions/0002-what-the-review-is-for.md)). Reports and provenance say the answers were replayed. Step-by-step cells for a five-model pool on one GPU: [Colab](docs/colab/real-pool-experiment.md), or [Kaggle](docs/kaggle/real-pool-experiment.md) as one cell that runs unattended, with `dgi record --stop-after` to finish within Kaggle's 12-hour limit.
 
 > Mock results exercise the pipeline and the metrics. They say nothing about real models.
+
+### Taking part in a network
+
+`dgi key` makes a key that a password protects, `dgi setup` and `dgi start` make and run a node, and `dgi status` says whether anything needs you. `dgi do` makes any operation that a person sends, such as registering a node, applying, voting or leaving: it shows every field, asks, signs and sends it. [`docs/join`](docs/join/README.md) uses them step by step.
 
 ### The chain on local validators
 

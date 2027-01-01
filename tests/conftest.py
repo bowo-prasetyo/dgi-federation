@@ -181,10 +181,48 @@ def _coins_add_up_after_every_block() -> None:
     StateMachine.end_block = end_block
 
 
+# What dgi do asks of the ledger, by the field of the body. ``version`` of declareReady is the release's own.
+_FROM_THE_LEDGER = ("number", "version", "last_change", "since", "criteria_hash")
+
+
+def _the_ledger_names_what_an_operation_needs() -> None:
+    """In every test, whenever an operation that a person sends is accepted, its node would have named the same numbers and
+    versions beforehand (ADR 0020 §3.1 item 2, :mod:`dgi.operator_view`)."""
+    from dgi.do import PERSON
+    from dgi.operator_view import missing
+    from dgi.registry import StateMachine
+
+    real = StateMachine.apply
+
+    def apply(self, operation, payload, *a, **kw):
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if operation not in PERSON or not isinstance(body, dict):
+            return real(self, operation, payload, *a, **kw)
+        names = [n for n in _FROM_THE_LEDGER if body.get(n) is not None and (n, operation) != ("version", "declareReady")]
+        said = {k: v for k, v in body.items() if k not in names}
+        bars = operation in ("containNodes", "releaseNodes")
+        try:
+            if bars:
+                said["nodes"] = [n["node_id"] for n in body["nodes"]]
+            found = missing(self, operation, said)
+        except (TypeError, KeyError, AttributeError):  # a malformed one, which is refused
+            found = None
+        result = real(self, operation, payload, *a, **kw)
+        if getattr(result, "code", 1) == 0:
+            assert found is not None and {n: found.get(n) for n in names} == {n: body[n] for n in names}, (operation, found, body)
+            # A bar that was signed earlier leaves out a node that has changed since (ADR 0012): its version is an older one.
+            assert not bars or all(n["version"] <= found["nodes"][n["node_id"]] for n in body["nodes"]) \
+                and any(n["version"] == found["nodes"][n["node_id"]] for n in body["nodes"])
+        return result
+
+    StateMachine.apply = apply
+
+
 if os.environ["DGI_CHECK_MALFORMED"] == "1" or os.environ["DGI_CHECK_SCHEMAS"] == "1":
     _check_malformed_on_apply()
 _what_gives_no_power()
 _coins_add_up_after_every_block()
+_the_ledger_names_what_an_operation_needs()
 
 
 @pytest.fixture(autouse=True, scope="module")

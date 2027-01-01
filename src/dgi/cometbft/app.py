@@ -38,13 +38,8 @@ What the adapter adds to the application:
   proposal for H + 1 carries the certificate first, and the operations its recovery vote
   reported (``dgi.cometbft.recovery``).
 
-A test may make a validator Byzantine with ``byzantine.json`` in its home (read at each
-``PrepareProposal``): ``{"drop": [op_id, ...], "forced_too": bool}`` leaves those operations
-out of its proposals, even forced ones if ``forced_too``; ``{"insert": [tx, ...]}`` adds those
-operations to the end of its proposals, though CheckTx would refuse them. And ``crash.json``,
-``{"point": ..., "height": h}``, kills the process at a point of block h (§10.8 item 3):
-``finalize`` (during ``FinalizeBlock``), ``before_commit`` (between ``FinalizeBlock`` and
-``Commit``), ``commit_write`` (during the write at ``Commit``) or ``committed`` (after it).
+A test that needs a node to misbehave or to stop at a point of a block starts a subclass of the application, from its
+own directory (``tests/faulty.py``). Nothing that lies in a node's home makes this one do so (ADR 0020 §3.1 item 5).
 """
 
 from __future__ import annotations
@@ -58,7 +53,6 @@ import socket
 import stat
 import sys
 import threading
-import time
 import tomllib
 import traceback
 from dataclasses import asdict, fields, replace
@@ -80,6 +74,7 @@ from ..consensus import (
     hash_bytes,
     hash_text,
 )
+from ..operator_view import missing, outlook, standing
 from ..orderer import (
     MAX_MEMPOOL_BYTES,
     MAX_MEMPOOL_TXS,
@@ -101,6 +96,7 @@ from ..snapshot import (
     snapshot_hash,
 )
 from ..validators import UPDATE_DELAY, validator_report
+from . import engine_problem
 from .proto.tendermint.abci import types_pb2 as abci
 from .proto.tendermint.crypto import keys_pb2 as crypto
 from .proto.tendermint.types import params_pb2
@@ -108,8 +104,6 @@ from .proto.tendermint.types import params_pb2
 BLOCK_ID_FLAG_COMMIT = 2
 CHECK_TX_RECHECK = 1
 ACCEPT, REJECT = 1, 2  # ProcessProposal and VerifyVoteExtension statuses
-BYZANTINE = "byzantine.json"
-CRASH = "crash.json"
 CRASH_POINTS = ("finalize", "before_commit", "commit_write", "committed")
 LOG = "abci.log"
 COMMIT_WAIT_S = 5.0  # how long a query waits for the commit of a block already executed
@@ -117,6 +111,10 @@ COMMIT_WAIT_S = 5.0  # how long a query waits for the commit of a block already 
 
 def _update(public_key: bytes, power: int) -> Any:
     return abci.ValidatorUpdate(pub_key=crypto.PublicKey(ed25519=public_key), power=power)
+
+
+class EngineMismatch(RuntimeError):
+    """Another CometBFT than this release is made for."""
 
 
 class GenesisMismatch(RuntimeError):
@@ -312,9 +310,6 @@ class AbciApplication:
         self.snapshots = SnapshotStore(home / "snapshots.sqlite", snapshot_interval, snapshot_keep)
         self.app = Application(genesis.chain_id, self.store, None, fault=self._fault, genesis=genesis,
                                snapshots=self.snapshots)
-        self._crash: str | None = None
-        self._crash_on_change: str | None = None
-        self._linger = 0.0
         self.app.environment = environment
         self.app.load()
         self.certificate: dict[str, Any] | None = None
@@ -344,21 +339,11 @@ class AbciApplication:
             f.write(json.dumps({"event": event, **data}, sort_keys=True) + "\n")
 
     def _fault(self, point: str) -> None:
-        if point == self._crash:
-            self.log("crash", point=point)
-            time.sleep(self._linger)  # CometBFT goes on passing its votes to the others meanwhile
-            os._exit(137)  # as SIGKILL would: nothing more is written
+        """Called at each of ``CRASH_POINTS`` of a block. Nothing happens there: for a test's subclass."""
 
-    def _arm(self, height: int) -> None:
-        path = self.home / CRASH
-        plan = json.loads(path.read_text()) if path.exists() else {}
-        self._crash = plan["point"] if plan.get("height") == height else None
-        self._crash_on_change = plan["point"] if plan and plan["height"] is None else None
-        self._linger = plan.get("linger", 0.0)
-
-    def _byzantine(self) -> dict[str, Any]:
-        path = self.home / BYZANTINE
-        return json.loads(path.read_text()) if path.exists() else {}
+    def _proposed(self, txs: list[str], reports: dict[str, Any] | None, height: int) -> list[str]:
+        """The operations of this validator's proposal: what the application chose. For a test's subclass."""
+        return txs
 
     def _block(self, height: int, block_hash: bytes, commit_round: int, txs: list[str], time: Any = None) -> Block:
         """``time``: the header's (a protobuf Timestamp), carried on a drand network only (ADR 0009 §3 item 2)."""
@@ -393,6 +378,8 @@ class AbciApplication:
         return rec.height if rec is not None else self.genesis.start or None
 
     def info(self, req: Any) -> Any:
+        if wrong := engine_problem(req.info.version):  # also for a node that was started without dgi start
+            raise EngineMismatch(wrong)
         height, app_hash = self.app.info()
         if self.app.stateless or self._awaiting_start():
             height = 0
@@ -450,20 +437,7 @@ class AbciApplication:
             txs += [tx for tx in self.kept if tx not in txs]
         else:
             reports = self._reports(r.local_last_commit, r.height)
-        chosen = self.app.prepare_proposal(txs, r.height, max_bytes=r.max_tx_bytes, reports=reports)
-        byz = self._byzantine()
-        if byz.get("drop"):
-            forced = set()
-            if reports is not None and not byz.get("forced_too"):
-                try:
-                    forced = {op_id for _, _, op_id in self.app.forced(reports, r.height, reports.get("round", 0))}
-                except ReportsError:
-                    pass
-            drop = set(byz["drop"]) - forced
-            chosen = [tx for tx in chosen if _op_id(tx) not in drop]
-        for tx in byz.get("insert", []):  # operations no honest validator would admit (§9 item 4)
-            if tx not in chosen:
-                chosen.append(tx)
+        chosen = self._proposed(self.app.prepare_proposal(txs, r.height, max_bytes=r.max_tx_bytes, reports=reports), reports, r.height)
         self.log("prepare_proposal", height=r.height, txs=len(chosen),
                  votes=None if reports is None else len(reports["votes"]))
         return abci.Response(prepare_proposal=abci.ResponsePrepareProposal(txs=[t.encode("utf-8") for t in chosen]))
@@ -513,7 +487,6 @@ class AbciApplication:
         block = replace(block, misbehaviour=bad, signers=signed if len(r.decided_last_commit.votes) else None)
         if bad:
             self.log("misbehaviour", height=r.height, validators=list(bad))
-        self._arm(r.height)
         results, app_hash = self.app.finalize_block(block)
         self._finalized = block
         # The headers carry the version of the rules that their block is under (ADR 0016 §3.3).
@@ -523,7 +496,6 @@ class AbciApplication:
         if updates:
             self.log("validator_updates", height=r.height,
                      updates=[{"public_key": k.hex(), "power": p} for k, p in updates])
-            self._crash = self._crash or self._crash_on_change
         return abci.Response(finalize_block=abci.ResponseFinalizeBlock(
             tx_results=[abci.ExecTxResult(code=res.code, log=res.log) for res in results],
             validator_updates=[_update(k, p) for k, p in updates], consensus_param_updates=params,
@@ -543,7 +515,8 @@ class AbciApplication:
         registry's head hash. ``/workflow`` (data: its id): its registration height, seed delay,
         outcome, and for each role held now, the holder, its grant and its deadline. ``/beacon``: on a drand network, its chain and the rounds
         waited on and not recorded (ADR 0009 §3 item 5). ``/node`` (data:
-        its id): its operator, key, status at the next height, suspensions and exit (Amendment 19). Between ``FinalizeBlock``
+        its id): its operator, key, status at the next height, suspensions and exit (Amendment 19). ``/operator`` (data: its
+        id, or nothing) and ``/operation``: what an operator asks its own node (:mod:`dgi.operator_view`). Between ``FinalizeBlock``
         and ``Commit`` the state is that of a block not committed yet, so a query then waits for the commit."""
         if not self._saved.wait_for(lambda: self._finalized is None, COMMIT_WAIT_S):
             return abci.Response(query=abci.ResponseQuery(code=1, log="a block is being committed: ask again",
@@ -570,6 +543,11 @@ class AbciApplication:
                     f"no such workflow in the state; this node was restored from a snapshot at height {base} "
                     "and holds no workflow retired before it (ADR 0007 §35.3 item 8)")
                 return abci.Response(query=abci.ResponseQuery(code=1, log=log, height=height))
+        elif req.query.path in ("/operator", "/operation"):  # for dgi status and dgi do (ADR 0020 §3.1 items 2 and 4)
+            try:
+                value = self.app.query(lambda m: _operators_own(m, req.query.path, req.query.data.decode("utf-8")))
+            except (ValueError, TypeError, KeyError, AttributeError) as e:
+                return abci.Response(query=abci.ResponseQuery(code=1, log=f"malformed question: {type(e).__name__}", height=height))
         else:
             return abci.Response(query=abci.ResponseQuery(code=1, log="unknown path", height=height))
         return abci.Response(query=abci.ResponseQuery(code=0, value=json.dumps(value).encode(), height=height))
@@ -646,6 +624,13 @@ def _node_view(machine: Any, node_id: str) -> dict[str, Any] | None:
             "key_history": rec.key_history, "exited_at": rec.exited_at}
 
 
+def _operators_own(machine: Any, path: str, data: str) -> dict[str, Any]:
+    if path == "/operator":
+        return {**outlook(machine), "operator": standing(machine, data) if data else None}
+    asked = json.loads(data)
+    return missing(machine, asked["operation"], dict(asked["said"]))
+
+
 def _workflow_view(machine: Any, workflow_id: str) -> dict[str, Any] | None:
     wf = machine.state.workflows.get(workflow_id)
     if wf is None:
@@ -685,6 +670,9 @@ def _serve_connection(app: AbciApplication, conn: socket.socket, max_frame: int 
                 resp = app.handle(req)
             except versions.UnknownVersion as e:  # the node stops before a block that it can't judge (ADR 0016 §3.3 item 20)
                 app.log("unknown version", reason=str(e))
+                print(e, file=sys.stderr, flush=True)
+                os._exit(versions.EXIT_UNKNOWN)
+            except EngineMismatch as e:
                 print(e, file=sys.stderr, flush=True)
                 os._exit(versions.EXIT_UNKNOWN)
             except Exception:  # noqa: BLE001 (any error at all stops the node)
@@ -762,13 +750,14 @@ def accept_loop(app: AbciApplication, srv: socket.socket, max_connections: int =
 
 
 def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
-          snapshot_interval: int = SNAPSHOT_INTERVAL, snapshot_keep: int = SNAPSHOT_KEEP) -> None:
+          snapshot_interval: int = SNAPSHOT_INTERVAL, snapshot_keep: int = SNAPSHOT_KEEP,
+          application: type[AbciApplication] = AbciApplication) -> None:
     genesis = load_genesis(cmt_genesis)
     named = named_environment(cmt_genesis) or {}  # {}: refused, it has to name one
     check_node_config(cmt_config, genesis.params)
     socket_path = socket_path.absolute()
     check_proxy_app(cmt_config, socket_path)
-    app = AbciApplication(home, genesis, snapshot_interval, snapshot_keep, named)
+    app = application(home, genesis, snapshot_interval, snapshot_keep, named)
     # The environment is that of the version the next block is under. A node that starts from a snapshot doesn't know it
     # yet: it is asked again once the snapshot is restored.
     if app.app.stateless and not state_sync(cmt_config):
@@ -785,7 +774,7 @@ def serve(home: Path, cmt_genesis: Path, socket_path: Path, cmt_config: Path,
     accept_loop(app, srv)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, application: type[AbciApplication] = AbciApplication) -> None:
     parser = argparse.ArgumentParser(prog="python -m dgi.cometbft.app", description=__doc__.split("\n")[0])
     parser.add_argument("--home", type=Path, required=True, help="the application's directory")
     parser.add_argument("--genesis", type=Path, required=True, help="CometBFT's genesis.json")
@@ -799,7 +788,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--snapshot-keep", type=int, default=SNAPSHOT_KEEP, help="how many snapshots to keep")
     args = parser.parse_args(argv)
     try:
-        serve(args.home, args.genesis, args.socket, args.config, args.snapshot_interval, args.snapshot_keep)
+        serve(args.home, args.genesis, args.socket, args.config, args.snapshot_interval, args.snapshot_keep, application)
     except versions.UnknownVersion as e:
         print(e, file=sys.stderr, flush=True)
         raise SystemExit(versions.EXIT_UNKNOWN) from None
@@ -809,6 +798,6 @@ if __name__ == "__main__":
     main()
 
 
-__all__ = ["MAX_CONNECTIONS", "AbciApplication", "GenesisMismatch", "SocketError", "accept_loop",
+__all__ = ["MAX_CONNECTIONS", "AbciApplication", "EngineMismatch", "GenesisMismatch", "SocketError", "accept_loop",
            "check_node_config", "check_proxy_app", "listen", "load_genesis", "main", "max_frame_bytes", "parse_duration",
            "serve"]

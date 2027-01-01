@@ -19,8 +19,11 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set", allow_module_level=True)
 
+from faulty import FaultyNet
+
 from dgi import selection
 from dgi.canonical import hash_value
+from dgi.cometbft import orderer as orderer_module
 from dgi.cometbft.orderer import NetworkOrderer, stop_network
 from dgi.config import build_federation, load_config
 from dgi.keys import KeyPair
@@ -38,6 +41,7 @@ def network(monkeypatch, tmp_path):
     def on():
         monkeypatch.setenv("DGI_ORDERER", "cometbft")
         monkeypatch.setenv("DGI_COMETBFT_DIR", str(tmp_path))
+        monkeypatch.setattr(orderer_module, "LocalNet", FaultyNet)
     yield on
     stop_network()
 

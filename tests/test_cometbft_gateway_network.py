@@ -62,14 +62,14 @@ class Deployment:
     its models and artifacts through them alone."""
 
     def __init__(self, cfg, tasks, tmp_path, monkeypatch, n: int, *, extra: int | None = None,  # noqa: F811
-                 copies: int | None = None, retention: int | None = None) -> None:
+                 copies: int | None = None, retention: int | None = None, params: dict | None = None, **genesis) -> None:
         self.copies, self.retention = copies, retention
         self.cfg, self.tasks, self.dir, self.n = cfg, tasks, tmp_path, n
         self.procs: dict[int, subprocess.Popen] = {}
         self.held = hold_ports(n)
         self.net = net = LocalNet(tmp_path / "net", cfg.network_id, n=4, extra=extra or n, checker_operators=tuple(
             (op, _key(cfg, None, f"operator-{op}").public) for op in sorted({op for _, op in cfg.checkers})),
-                                  params=ConsensusParams(vote_extensions=True, block_interval_ms=200)).init()
+                                  params=ConsensusParams(vote_extensions=True, block_interval_ms=200, **(params or {})), **genesis).init()
         try:
             net.start(*range(4 + (extra or n)))
             net.wait_ready()

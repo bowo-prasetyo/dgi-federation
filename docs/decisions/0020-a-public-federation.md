@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Nothing of it is built.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Step 1 is built (§10, a build record that the owner accepted); steps 2 to 5 are not.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -194,3 +194,86 @@ All seven were decided as recommended (2027-01-01).
 - **Checking claims about models by asking test questions.** It can show that two nodes answer alike, never that they differ. The pair records of ADR 0001 already use what it can show.
 - **One program that hosts nodes for everybody.** It is the easiest way to join, and one machine whose failure or owner decides everything.
 - **Starting now and calling it a beta.** The names, records and votes of the first weeks stay on the ledger for good, and §2.2 would be part of them.
+
+## 10. Build record: step 1, tools and a guide for joining
+
+**Status:** built on 2027-01-01. This record was accepted by the owner on 2027-01-01.
+
+**What was built**
+
+| Item of §3.1 | Where |
+|---|---|
+| 1. Keys with a password | `dgi key new`, `dgi key show`; `src/dgi/keys.py`. scrypt with 128 MiB for each guess, and ChaCha20-Poly1305. A password has at least 12 characters. Files that other users can read are refused, also those without a password and CometBFT's own |
+| 2. Every operation of a person | `dgi do`; `src/dgi/do.py`. Its options are the parameters of the function that builds the operation, so none can be forgotten. The numbers and versions that an operation must name are asked of one's own node (`src/dgi/operator_view.py`), and shown with the rest before anything is signed. `--fields-out`, `--fields`, `--out` and `--in` carry an operation to a machine with the key and back |
+| 3. A node's directory | `dgi setup`, and `dgi start`, which runs the application and CometBFT together; `src/dgi/cometbft/home.py`. It refuses a genesis with another hash, a directory that isn't empty, and a Python that the rules don't allow. It can start from a snapshot |
+| 4. Does it need me? | `dgi status`; `src/dgi/node_status.py` |
+| 5. No switches for tests | They are in `tests/faulty.py`, in a class of the tests' own |
+| 6. The guide | [`docs/join`](../join/README.md), six pages; [`CONTRIBUTING.md`](../../CONTRIBUTING.md) and [`SECURITY.md`](../../SECURITY.md) |
+
+**No rule changed.** The state machine accepts and refuses what it did before.
+
+**What running the guide found.** The first draft of the guide was wrong in four places, and the code unhelpful in three. Reading had found none of them:
+
+1. The example named kinds of task that don't exist.
+2. A config had to describe three AI nodes, though a newcomer runs one. Now `dgi do` and `dgi node serve` take one.
+3. An AI node whose model gave no usable answer said nothing. Its roles moved on, its record got worse, and its window stayed silent. Now it says why.
+4. Each page made the operator's key again, which the program refuses. It is made once now, on the first page.
+5. **Whoever runs a gateway can't run an AI node** (ADR 0011 §3.1 item 7). The guide didn't say so.
+6. `dgi key new` asked for a password before it said that the file exists.
+7. The guide said that signing twice with a validator's key can't be undone. The validator is suspended, and a vote can bring it back. This one was found by reading the code again.
+
+**The checks of §6**
+
+1. **The guide, word for word** (`tests/test_cometbft_guide.py`): four CometBFT validators, and two newcomers with empty directories, since one person can't have both an AI node and a gateway. Every command of the six pages is run as it stands, at a terminal where the newcomer types passwords and "yes". One gets a role and does it, becomes a member and votes, becomes a validator, signs blocks and votes, and leaves. The other becomes a gateway. The test plays everybody else. CI runs it, and a change of the guide alone now runs the tests. **The installation isn't part of it.** I ran it once by hand in a new environment, with CometBFT built from its source.
+2. **Every operation of a person** is made in a test, and each signed field is looked for in what is shown. A new operation has to be put on the list of persons or of programs, or a test fails. And in the whole suite, whenever such an operation is accepted, the test compares what the node would have named beforehand.
+3. **Key files:** a wrong password, damage in each field, other users' access, and that no message shows a key or a password.
+4. **The old files for tests** in the home of a released node change nothing. The same two files make the tests' own application fail as before.
+5. **`dgi status`:** on real nodes, one that catches up, is cut off, or is stopped, a suspended AI node, and votes that wait. The clock, the disk, missing votes and the ends of terms are tested with made-up figures only.
+
+Twenty-seven faults were put into the code, and all are found. Four weren't at first: they were about how `dgi do` deals with a node that is behind, on another network, or refuses. Tests for that were added.
+
+**What to know**
+
+- **Your own node is believed.** It names the numbers that go into an operation. They are shown, but nobody knows by heart which one is right. A wrong one is refused by the ledger. What can do harm, such as an amount or a name, always comes from the person.
+- **CometBFT keeps the validator's key without a password.** Whoever reads that file can sign as the validator, and can't leave, apply or move coins with it, which needs the operator's key.
+- **The password for a program that starts by itself lies in a file,** beside the key. This protects a copy of the key, and not a machine that was broken into.
+- **The hash of CometBFT that `dgi setup` prints depends on the machine and the version of Go.** Two people get the same only with the same tools. It shows a change on one's own machine, and not what others run.
+- **Nobody but me has followed the guide.** A test doesn't get confused. The trial (§3.4) is the first real reader.
+- **Reporting a security problem in private** is turned off in the repository's settings. `SECURITY.md` points to it, and only the owner can turn it on.
+
+**Tests.** The suite passes: 2,894 tests and one skipped, and the 137 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. Not all did at first. Two failed because the comparison of check 2 was too strict about containments signed earlier, and one because it still used the switches that were removed. These were mistakes in tests; they were put right, and the files concerned were run again. The mock runs give the same results as before.
+
+### 10.1 Correction: whose key a validator's file holds, and which CometBFT runs
+
+**Status:** built on 2027-01-01, at the owner's request, before step 1 was merged. The owner found both.
+
+**The key file.** `dgi` took the validator's key from the first 32 bytes of the private key in `priv_validator_key.json`, and looked at nothing else. CometBFT v0.40.1 takes its public key from the **last** 32 bytes, and ignores `pub_key` and `address` (read in its source, and tried). With other bytes there, `dgi do applyValidator` would have registered one validator, and CometBFT voted as another. Its votes would never have counted.
+
+Now the file is refused unless the last 32 bytes, `pub_key` and `address` all belong to the key. The last two are checked because a wrong one shows damage. The code for recovery votes read the same file in the same way, and now uses the same check.
+
+**CometBFT.** `dgi setup` only printed which CometBFT it had found, and `dgi start` ran any: a node that was set up with v0.40.1 started with v0.38.19. Now:
+
+1. `dgi setup` and `dgi start` refuse a CometBFT that doesn't call itself what this release is made for. The application asks the same when CometBFT connects, and stops if it is another. That covers nodes that are started by hand.
+2. `dgi setup` records the program's hash in the node's directory (`engine.json`), and `dgi start` refuses another program. After building it again, `--new-cometbft` records the new one. It doesn't allow another version.
+
+**The guide was wrong too.** It said that a validator with another release of DGI is refused. That holds only once members have voted for a new version of the software: the first version of a network names no hash. The guide now says so. Naming it in the genesis changes the rules, and belongs to step 3.
+
+**What to know**
+
+- **v0.40.1 calls itself 0.39.0,** so the version can't tell those two apart. The recorded hash notices a later change, and not a wrong program from the start.
+- **This guards against mistakes.** A program can lie about its version, and nobody else can see what a validator runs.
+- **A later version of CometBFT needs a release of DGI** that is made for it.
+
+**Tests.** The key file is tried with ten kinds of damage, and a file that CometBFT wrote is accepted. Programs that call themselves another version, and a rebuilt one, are tried with `dgi setup`, `dgi start` and the option. I also tried the real v0.38.19 by hand, with `dgi start` and without it: both are refused. Eleven faults were put into the code, and all are found. The suite passes: 2,895 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.
+
+### 10.2 Correction: a gateway that didn't stop when told to
+
+**Status:** built on 2027-01-01. CI found it on the pull request of step 1, which hadn't touched this code.
+
+**The gateway.** One run of CI told a gateway to stop (SIGTERM) and waited 20 seconds. The blocks of that run show that it went on recording its log on the ledger all that time. Its main thread waited without a time limit. Python runs the handler of a signal only in the main thread, and if the system gives the signal to another thread, such a wait sleeps on. Sent to another thread on purpose, the signal is lost every time. That this happened in CI is the likely cause and not a proven one: 33 ordinary stops on a busy machine here all took under 0.3 seconds. Now the main thread looks twice a second. The other programs that run on did so already.
+
+Nothing wrong was decided or recorded. An operator who stopped a gateway could have found it still running.
+
+**A test that was too early.** In the same run, a vote was refused because it came 0.1 seconds too soon: all nodes had stored the block after which votes count, and none had executed it yet. The ledger was right. The tests' `wait_height` now waits until the block is executed.
+
+**Tests.** One sends the signal to another thread; it hangs without the correction. The suite passes: 2,896 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.

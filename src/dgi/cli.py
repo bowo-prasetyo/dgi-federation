@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -617,14 +618,14 @@ def _cmd_gateway_serve(args: argparse.Namespace) -> int:
     """Run one of the ledger's gateways (ADR 0011 §3.2), until it is told to stop or can't go on."""
     import signal
 
+    from .do import unlock
     from .gateway.server import open_gateway
-    from .keys import KeyPair
 
     try:
         host, _, port = args.listen.rpartition(":")
         service = open_gateway(
             args.gateway_id, genesis=Path(args.genesis), rpc=args.rpc, state_dir=Path(args.state_dir),
-            log_key=KeyPair.load(Path(args.log_key)), tls_key=KeyPair.load(Path(args.tls_key)),
+            log_key=unlock(args.log_key), tls_key=unlock(args.tls_key),
             listen=(host.strip("[]"), int(port)), witness=Path(args.witness) if args.witness else None)
     except ModuleNotFoundError as e:
         print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
@@ -647,12 +648,12 @@ def _cmd_node_serve(args: argparse.Namespace) -> int:
     """Run one registered node (ADR 0012 §3.3 item 17), until it is told to stop or can't go on."""
     import signal
 
+    from .do import unlock
     from .gateway.mail import open_node
-    from .keys import KeyPair
 
     try:
-        service = open_node(args.node_id, load_config(Path(args.config)), genesis=Path(args.genesis), rpc=args.rpc,
-                            key=KeyPair.load(Path(args.key)), tasks=load_tasks(Path(args.tasks)) if args.tasks else ())
+        service = open_node(args.node_id, load_config(Path(args.config), least=1), genesis=Path(args.genesis), rpc=args.rpc,
+                            key=unlock(args.key), tasks=load_tasks(Path(args.tasks)) if args.tasks else ())
     except ModuleNotFoundError as e:
         print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
         return 1
@@ -769,7 +770,7 @@ def _cmd_branch(args: argparse.Namespace) -> int:
     """Plan, sign or check a branch of a network, from one's own copy of its ledger (ADR 0017 §3.3)."""
     from . import branching
     from .consensus import signers
-    from .keys import KeyPair
+    from .do import unlock
     from .orderer import BlockStore
 
     def write(path: Path, doc: dict[str, Any]) -> None:
@@ -810,7 +811,7 @@ def _cmd_branch(args: argparse.Namespace) -> int:
                               **branching.goes_along(branch, ledger)}, indent=2, sort_keys=True))
             return 0
         if args.branch_command == "sign":
-            branch = branching.sign(branch, ledger, args.operator_id, KeyPair.load(Path(args.key)))
+            branch = branching.sign(branch, ledger, args.operator_id, unlock(args.key))
             write(Path(args.branch), branching.with_signatures(json.loads(Path(args.branch).read_text(encoding="utf-8")), branch))
             print(f"operator {args.operator_id} signed {branch.chain_id}")
             return 0
@@ -874,6 +875,186 @@ def _cmd_validators(args: argparse.Namespace) -> int:
     for flag in report["flags"]:
         print(f"FLAG: {flag}")
     return 1 if report["flags"] else 0
+
+
+def _errors(run: Callable[[], int]) -> int:
+    """A command of one's own node or key: what is wrong with it in one line."""
+    try:
+        return run()
+    except ModuleNotFoundError as e:
+        print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+    return 1
+
+
+def _cmd_key_new(args: argparse.Namespace) -> int:
+    """Make a key in a new file, locked with a password (ADR 0020 §3.1 item 1)."""
+    import getpass
+
+    from .keys import KeyPair, password_from_env, write_key
+
+    def run() -> int:
+        if Path(args.file).exists():
+            raise ValueError(f"{args.file} exists: no key is ever written over")
+        password = None if args.no_password else password_from_env()
+        if password is None and not args.no_password:
+            if not sys.stdin.isatty():
+                raise ValueError("no password: set DGI_KEY_PASSWORD_FILE, or leave the key open with --no-password")
+            password = getpass.getpass("New password: ")
+            if getpass.getpass("Again: ") != password:
+                raise ValueError("the two passwords differ: no key was made")
+        key = KeyPair.generate()
+        write_key(Path(args.file), key, password)
+        print(key.public)
+        print(f"wrote {args.file}. Keep a copy of it somewhere else"
+              + (": it is open to whoever can read it" if password is None else ", and the password: nobody can make either again"),
+              file=sys.stderr)
+        return 0
+    return _errors(run)
+
+
+def _cmd_key_show(args: argparse.Namespace) -> int:
+    from .keys import public_of
+
+    def run() -> int:
+        key, locked = public_of(Path(args.file))
+        print(key)
+        if locked:
+            print("locked with a password", file=sys.stderr)
+        return 0
+    return _errors(run)
+
+
+def _cmd_do(args: argparse.Namespace) -> int:
+    from . import do
+
+    return do.main(args)
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    def run() -> int:
+        from .cometbft import home
+
+        if (args.trust_height is None) != (args.trust_hash is None):
+            raise ValueError("--trust-height and --trust-hash come together")
+        made = home.setup(Path(args.home), Path(args.genesis), binary=home.find_binary(args.cometbft), genesis_hash=args.genesis_hash,
+                          peers=tuple(args.peer), listen=args.listen, external=args.external_address, rpc_port=args.rpc_port,
+                          trust=None if args.trust_height is None else (args.trust_height, args.trust_hash), servers=tuple(args.snapshot_server))
+        print(f"A node of network {made['network_id']} in {made['home']}")
+        print(f"genesis           {made['genesis_hash']}")
+        print(f"this release      {made['source_hash']}")
+        print(f"CometBFT {made['cometbft_version']:<8} {made['cometbft_hash']} ({made['cometbft']})")
+        print(f"the node's id     {made['node_id']}")
+        print(f"validator's key   {made['validator_key_file']}")
+        print("Compare the three hashes with those that the network publishes, from more than one place.")
+        for wrong in made["environment_problems"]:
+            print(f"before it can start: {wrong}", file=sys.stderr)
+        return 1 if made["environment_problems"] else 0
+    return _errors(run)
+
+
+def _cmd_start(args: argparse.Namespace) -> int:
+    def run() -> int:
+        from .cometbft import home
+
+        return home.start(Path(args.home), binary=home.find_binary(args.cometbft), snapshot_interval=args.snapshot_interval,
+                          snapshot_keep=args.snapshot_keep, new_cometbft=args.new_cometbft)
+    return _errors(run)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    """Whether one's own node, or its operator, needs anything; 1 if so (ADR 0020 §3.1 item 4)."""
+    import time
+
+    def run() -> int:
+        from . import node_status
+        from .cometbft import home
+        from .cometbft.net import FullNode
+
+        where = Path(args.home) if args.home else None
+        address = args.node or (home.home_of(where) if where else node_status.RPC)
+        try:
+            facts = node_status.look(FullNode(address), args.operator, where, int(time.time() * 1000))
+        except (OSError, RuntimeError, ValueError) as e:
+            needed, facts = [f"No node answers at {address} ({e}): start it, or look at why it stopped."], None
+        else:
+            needed = node_status.needs(facts)
+            if args.operator and facts["operator"] is None:
+                needed.append(f"The ledger knows no operator {args.operator} as of height {facts['height']}.")
+        if args.json:
+            print(json.dumps({"needs": needed, "facts": facts}, indent=2))
+        else:
+            if facts is not None:
+                print(node_status.summary(facts))
+            print("\n".join(f"! {n}" for n in needed) or "Nothing needs you.")
+        return 1 if needed else 0
+    return _errors(run)
+
+
+def _own_parsers(sub: Any, command: str | None) -> None:
+    """What an operator needs for its key, its node and what it says (ADR 0020 §3.1)."""
+    from . import do
+
+    p = sub.add_parser("key", help="make a key, or show the public part of one")
+    keys = p.add_subparsers(dest="key_command", required=True)
+    p = keys.add_parser("new", help="a new key, in a new file that a password locks")
+    p.add_argument("file")
+    p.add_argument("--no-password", action="store_true", help="leave it open, for a program that starts by itself")
+    p.set_defaults(func=_cmd_key_new)
+    p = keys.add_parser("show", help="the public part, which others may have")
+    p.add_argument("file")
+    p.set_defaults(func=_cmd_key_show)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        suppressed = argparse.SUPPRESS  # an option before the operation isn't undone by one left out after it
+        p.add_argument("--node", default=suppressed, metavar="URL", help="your own node (http://127.0.0.1:26657)")
+        p.add_argument("--offline", action="store_true", default=suppressed, help="ask no node, and write the operation with --out")
+        p.add_argument("--network-id", default=suppressed, help="without a node: the network it is for")
+        p.add_argument("--fields", default=suppressed, metavar="FILE", help="take the fields from a file that --fields-out wrote")
+        p.add_argument("--fields-out", default=suppressed, metavar="FILE",
+                       help="sign nothing: write the fields, for a machine with the key but no network. A key may be given as its public part")
+        p.add_argument("--in", dest="in_file", default=suppressed, metavar="FILE", help="send what --out wrote")
+        p.add_argument("--out", default=suppressed, metavar="FILE", help="write the signed operation and send nothing")
+        p.add_argument("--yes", action="store_true", default=suppressed, help="don't ask before it is sent")
+        p.add_argument("--wait", type=float, default=suppressed, metavar="SECONDS", help="how long to wait for its block (60)")
+
+    p = sub.add_parser("do", help="make, show, sign and send an operation of yours")
+    common(p)
+    p.set_defaults(func=_cmd_do, operation=None, node="http://127.0.0.1:26657", offline=False, network_id=None, fields=None,
+                   fields_out=None, in_file=None, out=None, yes=False, wait=60.0)
+    operations = p.add_subparsers(dest="operation", metavar="OPERATION")
+    if command == "do":  # fifty commands, each from its schema: only when one is asked for
+        do.add_parser(operations, common)
+
+    p = sub.add_parser("setup", help="make the directory of a node of your own, from a network's genesis")
+    p.add_argument("--home", required=True, help="a new directory, for its keys and its ledger")
+    p.add_argument("--genesis", required=True, help="the network's genesis.json")
+    p.add_argument("--genesis-hash", help="refuse any other genesis than the one with this hash (sha256:...)")
+    p.add_argument("--cometbft", help="the CometBFT program (DGI_COMETBFT_BIN, or cometbft on the path)")
+    p.add_argument("--peer", action="append", default=[], metavar="ID@HOST:PORT", help="a node to connect to, as often as there are some")
+    p.add_argument("--listen", default="0.0.0.0:26656", metavar="HOST:PORT", help="where other nodes reach it (0.0.0.0:26656)")
+    p.add_argument("--external-address", metavar="HOST:PORT", help="the address to tell others, if it is another one")
+    p.add_argument("--rpc-port", type=int, default=26657, help="where it answers you, on this machine only (26657)")
+    p.add_argument("--trust-height", type=int, help="start from a snapshot: a height that you trust")
+    p.add_argument("--trust-hash", help="the hash of the block there, asked of more than one operator")
+    p.add_argument("--snapshot-server", action="append", default=[], metavar="HOST:PORT", help="a node's RPC address to check against; two or more")
+    p.set_defaults(func=_cmd_setup)
+
+    p = sub.add_parser("start", help="run your node")
+    p.add_argument("--home", required=True)
+    p.add_argument("--cometbft", help="the CometBFT program (DGI_COMETBFT_BIN, or cometbft on the path)")
+    p.add_argument("--new-cometbft", action="store_true", help="you have built CometBFT again: run with this one from now on")
+    p.add_argument("--snapshot-interval", type=int, help="offer a snapshot every this many heights")
+    p.add_argument("--snapshot-keep", type=int, help="how many snapshots to keep")
+    p.set_defaults(func=_cmd_start)
+
+    p = sub.add_parser("status", help="whether your node, or its operator, needs anything; exit code 1 if so")
+    p.add_argument("--home", help="the node's directory: its address, and the disk it is on")
+    p.add_argument("--node", metavar="URL", help="its address, if it isn't in --home (http://127.0.0.1:26657)")
+    p.add_argument("--operator", metavar="ID", help="also the terms and the votes of this operator")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_status)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1125,6 +1306,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--budget", type=float, default=15.0,
                    help="the most seconds a pass spends fetching rounds (ADR 0009 §11.11 item 2)")
     p.set_defaults(func=_cmd_beacon_relay)
+
+    argv = sys.argv[1:] if argv is None else argv
+    _own_parsers(sub, argv[0] if argv else None)
 
     args = parser.parse_args(argv)
     return args.func(args)
