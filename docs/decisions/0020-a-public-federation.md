@@ -420,7 +420,7 @@ This is against mistakes and a genesis that was swapped. Somebody who can change
 
 ## 13. Build record: step 4, the trial is prepared
 
-**Status:** proposed, built on 2027-01-01. It waits for the owner's acceptance. **The trial itself hasn't been held.** That takes people, whom only the owner can find.
+**Status:** accepted by the owner on 2027-01-01, and built the same day. **The trial itself hasn't been held.** That takes people, whom only the owner can find.
 
 **What there is now**
 
