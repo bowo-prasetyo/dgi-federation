@@ -41,6 +41,7 @@ import json
 import re
 import struct
 from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidSignature
@@ -50,7 +51,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .beacon import DrandChain
+from .beacon import DrandChain, quicknet
 
 if TYPE_CHECKING:
     from .snapshot import Snapshot
@@ -575,9 +576,7 @@ class Branch:
             raise GenesisError("a branch names its version: {number, source_hash, environment} (ADR 0017 §3.2 item 8)")
         if any(not isinstance(n, str) for n in self.lifted) or list(self.lifted) != sorted(set(self.lifted)):
             raise GenesisError("lifted lists nodes in order, each once")
-        ops = [o for o, _ in self.signatures]
-        if any(not isinstance(v, str) for s in self.signatures for v in s) or ops != sorted(set(ops)):
-            raise GenesisError("signatures are by operator_id, in order, one of each")
+        _check_signatures(self.signatures)
 
     def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "lifted": list(self.lifted),
@@ -596,7 +595,124 @@ class Branch:
         return out
 
 
+START_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+@dataclass(frozen=True)
+class Founding:
+    """What makes a first genesis the word of everybody it names (ADR 0020 §3.3 item 13), as a branch's record does for a
+    branch. ``document_hash``: of the document that says who starts the network, and why. ``genesis_time``: when its first
+    block may come. ``version``: the version of the rules it starts under, with its release and environment. ``signatures``: of
+    the operators of its validators, its members and its checker operators, (operator_id, signature)."""
+
+    document_hash: str
+    genesis_time: str
+    version: dict[str, Any]
+    signatures: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        from .versions import is_version
+
+        if not is_hash(self.document_hash):
+            raise GenesisError("founding's document_hash is the hash of a document (ADR 0020 §3.3)")
+        try:
+            at = datetime.strptime(self.genesis_time, START_TIME).replace(tzinfo=UTC).strftime(START_TIME)
+        except (TypeError, ValueError):
+            at = None
+        if at != self.genesis_time:
+            raise GenesisError(f"genesis_time is a time in UTC, as 2027-06-01T12:00:00Z, and not {self.genesis_time!r}")
+        if not is_version(self.version, 1):
+            raise GenesisError("founding names its version: {number, source_hash, environment} (ADR 0020 §3.3)")
+        _check_signatures(self.signatures)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "signatures": [{"operator_id": o, "signature": s} for o, s in self.signatures]}
+
+    @staticmethod
+    def from_dict(said: Any) -> Founding:
+        """As :meth:`to_dict` gives it, and nothing else."""
+        try:
+            out = Founding(said["document_hash"], said["genesis_time"], said["version"],
+                           tuple((s["operator_id"], s["signature"]) for s in said["signatures"]))
+        except (KeyError, TypeError) as e:
+            raise GenesisError(f"founding is malformed: {e!r} (ADR 0020 §3.3)") from None
+        if out.to_dict() != said:
+            raise GenesisError("founding has a field that it doesn't have (ADR 0020 §3.3)")
+        return out
+
+
+def _check_signatures(signatures: tuple[tuple[str, str], ...]) -> None:
+    ops = [o for o, _ in signatures]
+    if any(not isinstance(v, str) for s in signatures for v in s) or ops != sorted(set(ops)):
+        raise GenesisError("signatures are by operator_id, in order, one of each")
+
+
+def check_founding(genesis: Genesis) -> None:
+    if genesis.founding is None:
+        return
+    if genesis.branch is not None:
+        raise GenesisError("a genesis is a network's first or a branch's, not both")
+    if not genesis.validator_operators:
+        raise GenesisError("a genesis that is signed names its validators' operators: they sign it (ADR 0020 §3.3)")
+    if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", o) for o in signers(genesis)):
+        raise GenesisError("an operator_id is 1 to 128 letters, digits, '.', '_', ':' or '-', and begins with a letter or a digit")
+    keys: dict[str, str] = {}
+    for op, key in [*((o, k) for _, o, k in genesis.validator_operators), *genesis.checker_operators]:
+        if keys.setdefault(op, key) != key:
+            raise GenesisError(f"operator {op} is given two keys, for its validator and as a checker operator")
+    used = [v.public_key for v in genesis.validators] + [consensus_key_bytes(k) for k in signers(genesis).values()]
+    if len(set(used)) != len(used):
+        raise GenesisError("a key is used twice: each operator has one of its own, and so has each validator (ADR 0020 §3.3)")
+
+
+PUBLIC_VALIDATORS = 4  # operators of validators, so that one of them can fail
+
+
+def public_gaps(genesis: Genesis) -> list[str]:
+    """What this genesis lacks for a network that calls itself public (ADR 0020 §2.4 and §3.3 item 14). Nothing here can show
+    that the people it names are independent of each other: those who sign it say so."""
+    p, out = genesis.params, []
+    if genesis.founding is None and genesis.branch is None:
+        out.append("nobody that it names has signed it")
+    if genesis.beacon != quicknet():
+        out.append("its beacon isn't drand's quicknet, so somebody could know in advance who is drawn")
+    if genesis.governance is None:
+        out.append("it names no members, so its rules could never be changed")
+    if genesis.validator_criteria is None:
+        out.append("it has no validator_criteria, so nobody could apply as a validator")
+    if not genesis.checker_operators:
+        out.append("it names no checker_operators, so anybody could register a checker")
+    if not p.guests:
+        out.append("guests is off, so one person with many names could confirm its own answers")
+    if p.min_validator_operators < PUBLIC_VALIDATORS:
+        out.append(f"min_validator_operators is {p.min_validator_operators}, and has to be {PUBLIC_VALIDATORS} at least")
+    power: dict[str, int] = {}
+    held = {v.public_key.hex(): v.power for v in genesis.validators}
+    for k, op, key in genesis.validator_operators:
+        power[key] = power.get(key, 0) + held[k]  # one key, one owner
+    if len(power) < p.min_validator_operators:
+        out.append(f"its validators have {len(power)} operators, fewer than min_validator_operators ({p.min_validator_operators})")
+    if power and 1000 * max(power.values()) > p.max_operator_power_permille * genesis.total_power:
+        out.append(f"one operator has more of the voting power than max_operator_power_permille ({p.max_operator_power_permille}) allows")
+    if not p.vote_extensions:
+        out.append("vote_extensions is off, so a proposer could leave out somebody's work until it is too late")
+    if not p.block_interval_ms:
+        out.append("block_interval_ms is 0, so no period in blocks means any length of time")
+    for name in ("checkpoints_without_grant", "local_mock_finality"):
+        if getattr(p, name):
+            out.append(f"{name} is on, which only reads old ledgers")
+    return out
+
+
+def check_public(genesis: Genesis) -> None:
+    if type(genesis.public) is not bool:
+        raise GenesisError("public is true, or isn't there (ADR 0020 §3.3 item 14)")
+    if genesis.public and (gaps := public_gaps(genesis)):
+        raise GenesisError("this genesis says that its network is public, and it isn't fit for that: " + "; ".join(gaps) + " (ADR 0020 §3.3 item 14)")
+
+
 SIGN_BRANCH = "signBranch"  # what the operators of a branch's validators and members sign
+SIGN_GENESIS = "signGenesis"  # and those that a network's first genesis names
 CHOSEN_CHARS = 17  # of a name, before "-" and 32 hex digits: CometBFT takes 50 characters
 _OWN_NAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,16})-([0-9a-f]{32})")
 
@@ -618,8 +734,9 @@ def record_hash(genesis: Genesis) -> str:
     """The hash of a genesis as a record: without its name, its signatures and its recoveries (ADR 0017 §3.2 item 9)."""
     record = genesis.to_dict()
     del record["chain_id"], record["recoveries"]
-    if "branch" in record:
-        del record["branch"]["signatures"]
+    for signed in ("branch", "founding"):
+        if signed in record:
+            del record[signed]["signatures"]
     return _hash_of(record)
 
 
@@ -638,9 +755,29 @@ def signed_record(genesis: Genesis, operator_id: str) -> dict[str, Any]:
 
 
 def signers(genesis: Genesis) -> dict[str, str]:
-    """Whose signatures a branch needs: the operators of its validators and its members, with their keys."""
-    out = {o: k for _, o, k in genesis.validator_operators}
+    """Whose signatures a genesis needs: the operators of its validators and its members, with their keys; and for a
+    network's first, those of its checkers."""
+    out = {o: k for _, o, k in genesis.validator_operators} | (dict(genesis.checker_operators) if genesis.founding is not None else {})
     return dict(sorted({**out, **dict(genesis.governance.members if genesis.governance is not None else ())}.items()))
+
+
+def add_signatures(genesis: Genesis, signatures: dict[str, str]) -> Genesis:
+    """The genesis with these too, each checked."""
+    from .keys import verify
+
+    what = "branch" if genesis.branch is not None else "founding"
+    record, want = genesis.branch or genesis.founding, signers(genesis)
+    if record is None:
+        raise GenesisError(f"{genesis.chain_id} is no genesis that anybody signs")
+    for op, s in signatures.items():
+        if op not in want or not verify(want[op], genesis.chain_id, signing_purpose(genesis), signed_record(genesis, op), s):
+            raise GenesisError(f"the signature of operator {op} isn't one of this {'branch' if what == 'branch' else 'genesis'}")
+    given = tuple(sorted({**dict(record.signatures), **signatures}.items()))
+    return replace(genesis, **{what: replace(record, signatures=given)})
+
+
+def signing_purpose(genesis: Genesis) -> str:
+    return SIGN_BRANCH if genesis.branch is not None else SIGN_GENESIS
 
 
 def check_identity(genesis: Genesis) -> None:
@@ -654,20 +791,22 @@ def check_identity(genesis: Genesis) -> None:
     if found is not None and genesis.chain_id != own_name(found[1], genesis):
         raise GenesisError(f"the name {genesis.chain_id!r} isn't this genesis's: with its record it would be "
                            f"{own_name(found[1], genesis)!r} (ADR 0017 §3.2 item 9)")
-    if genesis.branch is None:
+    record = genesis.branch or genesis.founding
+    if record is None:
         return
+    what, rule = ("branch", "ADR 0017 §3.2 item") if genesis.branch is not None else ("genesis", "ADR 0020 §3.3 item")
     if found is None:
-        raise GenesisError(f"a branch's name ends in the hash of its record, and {genesis.chain_id!r} doesn't "
-                           "(ADR 0017 §3.2 item 9)")
-    want, given = signers(genesis), dict(genesis.branch.signatures)
+        raise GenesisError(f"a {'branch' if what == 'branch' else 'signed genesis'}'s name ends in the hash of its record, and "
+                           f"{genesis.chain_id!r} doesn't ({rule} {9 if what == 'branch' else 13})")
+    by = f"{rule} {11 if what == 'branch' else 13}"
+    want, given = signers(genesis), dict(record.signatures)
     if missing := sorted(set(want) - set(given)):
-        raise GenesisError(f"operator {missing[0]} hasn't signed the branch ({len(missing)} of {len(want)} missing; "
-                           "ADR 0017 §3.2 item 11)")
+        raise GenesisError(f"operator {missing[0]} hasn't signed the {what} ({len(missing)} of {len(want)} missing; {by})")
     if extra := sorted(set(given) - set(want)):
-        raise GenesisError(f"operator {extra[0]} signed the branch, and has neither a validator nor a membership in it")
+        raise GenesisError(f"operator {extra[0]} signed the {what}, and has neither a validator nor a membership in it")
     for op, key in want.items():
-        if not verify(key, genesis.chain_id, SIGN_BRANCH, signed_record(genesis, op), given[op]):
-            raise GenesisError(f"operator {op}'s signature of the branch is wrong (ADR 0017 §3.2 item 11)")
+        if not verify(key, genesis.chain_id, signing_purpose(genesis), signed_record(genesis, op), given[op]):
+            raise GenesisError(f"operator {op}'s signature of the {what} is wrong ({by})")
 
 
 @dataclass(frozen=True)
@@ -691,7 +830,11 @@ class Genesis:
     governance: Governance | None = None
     # The network it is a branch of, and what follows from that; or None (ADR 0017 §3.2).
     branch: Branch | None = None
-    # That network's snapshot at H, if this node has it. No part of the genesis: it is checked against ``branch``, and only a
+    # For a network's first genesis that those it names have signed; or None (ADR 0020 §3.3 item 13).
+    founding: Founding | None = None
+    # Whether it says that its network is public: then it is refused with any gap that would make that untrue (item 14).
+    public: bool = False
+    # A branch's ancestor's snapshot at H, if this node has it. No part of the genesis: it is checked against ``branch``, and only a
     # node that starts from the first block needs it.
     origin: Snapshot | None = field(default=None, compare=False, repr=False)
 
@@ -724,6 +867,8 @@ class Genesis:
         if self.params.guests and not self.validator_operators:
             raise GenesisError("a genesis with guests names its validators' operators: who else could vouch? (ADR 0020 §3.2 item 9)")
         check_branch(self)
+        check_founding(self)
+        check_public(self)
 
     @property
     def start(self) -> int:
@@ -763,16 +908,19 @@ class Genesis:
                 **({"beacon": {"source": "drand", **self.beacon.to_dict()}} if self.beacon is not None else {}),
                 **({"validator_criteria": self.validator_criteria} if self.validator_criteria is not None else {}),
                 **({"governance": self.governance.to_dict()} if self.governance is not None else {}),
-                **({"branch": self.branch.to_dict()} if self.branch is not None else {})}
+                **({"branch": self.branch.to_dict()} if self.branch is not None else {}),
+                **({"founding": self.founding.to_dict()} if self.founding is not None else {}),
+                **({"public": True} if self.public else {})}
 
 
 def genesis_hash(genesis: Genesis) -> str:
     """The hash of a genesis or restart configuration: canonical JSON (sorted keys, no
-    whitespace). A recovery vote signs it, so every signer agrees on one restart. A branch's signatures
+    whitespace). A recovery vote signs it, so every signer agrees on one restart. Signatures of the genesis
     are left out: a signer can make another one that is right too, and it is still the same genesis."""
     said = genesis.to_dict()
-    if "branch" in said:
-        del said["branch"]["signatures"]
+    for signed in ("branch", "founding"):
+        if signed in said:
+            del said[signed]["signatures"]
     return _hash_of(said)
 
 

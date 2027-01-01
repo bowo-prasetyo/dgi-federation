@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Step 1 is built (§10, a build record that the owner accepted); steps 2 to 5 are not.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 and 2 are built (§10 and §11, build records that the owner accepted). Step 3 is built, and its record (§12) is proposed. Steps 4 and 5 are not built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -342,3 +342,54 @@ Eighty faults were put into the code. Fifteen weren't found at first. Two of the
 - **All nodes of a network have to run the same release,** since the rules changed.
 
 **Tests.** The suite passes: 2,959 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.
+
+## 12. Build record: step 3, the first genesis
+
+**Status:** built on 2027-01-01. **Proposed:** the owner has not accepted this record yet.
+
+**What was built**
+
+| Item of §3.3 | Where |
+|---|---|
+| 13. A genesis that everybody it names signs | `dgi genesis plan`, `sign`, `collect` and `check`; `src/dgi/founding.py`. In the genesis, a record `founding`: the hash of a document that says who starts the network and why, when the first block may come, the release and environment it starts with, and the signatures. Its name ends in its own hash |
+| 14. `public: true` | `public_gaps` in `src/dgi/consensus.py`. A node refuses such a genesis and names every gap at once |
+| 15. Periods as time | `dgi genesis check --block-ms`, and the same before anybody signs |
+| 16. Drafts | [`docs/texts`](../texts/README.md): a constitution, and what is asked of a member and of a validator. Each has a table of what the software checks and what it doesn't |
+
+[Starting a network](../join/starting-a-network.md) says step by step how a group does it. `dgi key new --validator` makes a validator's key before there is a node, `dgi setup --validator-key` takes it, and `dgi start --peer` names the other nodes once their ids are known.
+
+**An old genesis stays as it was.** Without `founding` and `public` it has the same hash and the same rules. Networks that aren't public, or that nobody signs, can still be started.
+
+**Where the build says more than the design, or something else**
+
+1. **Operators of checkers sign, too.** "Everybody it names" includes them. In a branch they still don't.
+2. **The genesis names its release.** So a node with other software stops before the first block, and nobody can sign with a release other than the one that is named. Before this, only a branch named one.
+3. **More gaps than the design lists.** A public genesis is also refused without vote extensions, with no pause between blocks, with `min_validator_operators` under 4, with one operator above the cap on power, and with the two switches for old ledgers on.
+4. **The beacon has to be drand's quicknet.** Any other one is refused for a public network, since this code can't tell who runs it. Another beacon needs a new release.
+5. **A node compares the rest of CometBFT's file with what was signed**: the start time, the sizes and the evidence rules. Otherwise two people with the same signatures could have started different networks. After a recovery, the height and the state where it goes on may differ.
+6. **No key is used twice** in such a genesis, for two operators or for an operator and a validator.
+7. **A branch can call itself public as well,** under the same conditions.
+8. **`dgi genesis check` names what is allowed but should be chosen knowingly:** no terms for validators, which no vote can change later; a coin from the start; one validator without which the network stops; exactly as many members as are needed.
+
+**What the build found in the code that was there**
+
+- **`dgi setup` didn't check signatures.** It made a node from a branch's genesis though one was missing, and only `dgi start` refused. Now both do.
+- **`dgi start` asked for the genesis's Python for ever.** After a vote for a new version with another environment, it would have refused the right one. Now it asks only before the first block. Later the application decides, which knows the version in force. This has never happened on a real network.
+
+**The checks of §6**
+
+10. **Each gap alone is refused with its reason** (`tests/test_founding.py`). So is a signature that is missing, of another key, for another network, for another purpose, or of somebody who isn't named. One gap can't come alone: with three owners, one of them has more than the cap allows.
+11. **A network made that way starts** (`tests/test_cometbft_founding.py`). Eleven people, each with a directory of its own, run every command of the page as it is written. Each makes its own keys, and gives away only public parts. The four validators agree on the first blocks, and one that stops comes back. **All of it ran on one machine.**
+
+Ninety-six faults were put into the code. Eight weren't found at first. One of them was in a check that could never fail, and that check was removed. For the other seven, tests were added or repaired. All are found now.
+
+**What to know**
+
+- **No program can see that the people are independent.** Four people of one company could sign a public genesis. The signatures only show who vouched for it.
+- **The texts are drafts.** Nobody has decided on them, and no lawyer has read them. Some of their places are left open on purpose, such as which tasks nobody may register, and personal data on a ledger that can't be changed.
+- **The usual settings are short for a public network.** A trial of a validator takes about 20 minutes, and an application is open for a day. The example sets a day and a week. All others should be looked at with `dgi genesis check`.
+- **The real beacon wasn't reached here.** The network started with quicknet named, and made blocks. Work needs a round of it before anybody is drawn. The trial (§3.4) is the first to try that.
+- **The validator's key has no password,** neither in CometBFT's directory nor in the file that `dgi key new --validator` makes. The page says to delete that file after the setup.
+- **All nodes of a network have to run the same release,** since a genesis can say more than before.
+
+**Tests.** TESTS

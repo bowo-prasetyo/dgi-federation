@@ -31,6 +31,7 @@ from dgi.do import file_hash
 from dgi.keys import KeyPair, public_of
 from dgi.orderer import encode_operation
 from dgi.validators import build_affiliation, consensus_key_bytes
+from dgi.versions import EXIT_UNKNOWN
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -92,8 +93,43 @@ def test_what_setup_and_start_refuse(genesis, tmp_path, capsys):
     other.write_text(json.dumps(doc))
     assert setup(new, other) == 1 and "'3.9'" in capsys.readouterr().err
     refused("start", "--home", new, words="'3.9'")
+    # Once there is a ledger, the version that it has got to says what is needed, and the application knows that alone: this
+    # ledger is at its beginning, so it stops with the code for another release or environment.
+    (new / "app").mkdir(mode=0o700)
+    (new / "app" / "application.sqlite").touch()
+    write_settings(new / "config" / "config.toml", {("rpc", "laddr"): '"tcp://127.0.0.1:0"', ("p2p", "laddr"): '"tcp://127.0.0.1:0"'})
+    done = subprocess.run([sys.executable, "-m", "dgi.cli", "start", "--home", str(new)], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == EXIT_UNKNOWN and "3.9" in done.stderr and "this Python isn't as" not in done.stderr, done.stderr
     with pytest.raises(ValueError, match="another CometBFT's"):
         write_settings(new / "config" / "config.toml", {("p2p", "no_such_setting"): "1"})
+
+
+def test_setup_takes_a_validators_key_that_a_genesis_names(genesis, tmp_path, capsys, monkeypatch):
+    """ADR 0020 §3.3: the key is there before the node is."""
+    key, home = tmp_path / "validator.json", tmp_path / "node"
+    assert main(["key", "new", "--validator", str(key)]) == 0
+    KeyPair.generate().save(tmp_path / "operator.key")
+    assert setup(home, genesis, "--validator-key", str(tmp_path / "operator.key")) == 1
+    assert "isn't a validator's key as CometBFT keeps it" in capsys.readouterr().err and not home.exists()
+    assert setup(home, genesis, "--validator-key", str(key)) == 0
+    made = home / "config" / "priv_validator_key.json"
+    assert made.read_bytes() == key.read_bytes() and made.stat().st_mode & 0o777 == 0o600
+    said = capsys.readouterr().out
+    assert "nothing about being public, and nobody signed it" in said
+    shown = subprocess.run([os.environ["DGI_COMETBFT_BIN"], "show-validator", "--home", str(home)], capture_output=True, text=True, check=True)
+    assert json.loads(shown.stdout)["value"] == json.loads(key.read_text())["pub_key"]["value"]  # CometBFT reads the same key
+    # From a snapshot, the version of that time says which Python it needs, and the genesis's isn't asked for.
+    doc = json.loads(genesis.read_text())
+    doc["app_state"]["dgi"]["environment"]["python"] = "3.9"
+    (tmp_path / "other.json").write_text(json.dumps(doc))
+    assert setup(tmp_path / "late", tmp_path / "other.json", "--trust-height", "500", "--trust-hash", "AB" * 32, "--snapshot-server", "x:1",
+                 "--snapshot-server", "y:2") == 0
+
+    def next_step(_binary):
+        raise RuntimeError("the environment was passed")
+    monkeypatch.setattr("dgi.cometbft.home.engine", next_step)
+    capsys.readouterr()
+    assert main(["start", "--home", str(tmp_path / "late")]) == 1 and capsys.readouterr().err == "error: the environment was passed\n"
 
 
 def other_program(path: Path, says: str) -> Path:

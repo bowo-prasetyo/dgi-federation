@@ -66,6 +66,7 @@ from ..canonical import parse_json
 from ..consensus import (
     Branch,
     ConsensusParams,
+    Founding,
     Genesis,
     Governance,
     Recovery,
@@ -74,6 +75,7 @@ from ..consensus import (
     hash_bytes,
     hash_text,
 )
+from ..founding import differences
 from ..operator_view import missing, outlook, standing
 from ..orderer import (
     MAX_MEMPOOL_BYTES,
@@ -122,7 +124,7 @@ class GenesisMismatch(RuntimeError):
 
 
 ANCESTOR_SNAPSHOT = "ancestor.snapshot"  # beside a branch's genesis.json (ADR 0017 §3.2 item 10)
-GENESIS_FIELDS = {"beacon", "branch", "checker_operators", "environment", "governance", "params", "recoveries", "validator_criteria",
+GENESIS_FIELDS = {"beacon", "branch", "checker_operators", "environment", "founding", "governance", "params", "public", "recoveries", "validator_criteria",
                   "validator_operators"}
 DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 
@@ -130,7 +132,9 @@ DUPLICATE_VOTE = 1  # CometBFT's misbehaviour type for a double sign
 def named_environment(path: Path) -> Any:
     """What the genesis names as the environment of its first version: Python, sympy, mpmath and ``PYTHONHASHSEED=0``
     (ADR 0007 §11.5 item 3). A process in another one refuses to start (:func:`serve`)."""
-    return ((json.loads(path.read_text()).get("app_state") or {}).get("dgi") or {}).get("environment")
+    dgi = (json.loads(path.read_text()).get("app_state") or {}).get("dgi") or {}
+    signed = dgi.get("branch") or dgi.get("founding")  # a genesis that is signed has it in the version that it names
+    return signed["version"]["environment"] if signed else dgi.get("environment")
 
 
 def load_genesis(path: Path) -> Genesis:
@@ -179,12 +183,15 @@ def load_genesis(path: Path) -> Genesis:
                       tuple((c["public_key"], c["operator_id"], c["operator_public_key"]) for c in ops), beacon,
                       dgi.get("validator_criteria"),
                       Governance.from_dict(dgi["governance"]) if "governance" in dgi else None,
-                      Branch.from_dict(dgi["branch"]) if "branch" in dgi else None)
-    if genesis.branch is not None:
-        if "environment" in dgi:
-            raise GenesisMismatch("a branch's environment is in the version it names, which its record covers (ADR 0017 §3.2 item 8)")
-        if (beside := path.with_name(ANCESTOR_SNAPSHOT)).exists():
-            genesis = replace(genesis, origin=Snapshot.load(beside))
+                      Branch.from_dict(dgi["branch"]) if "branch" in dgi else None,
+                      founding=Founding.from_dict(dgi["founding"]) if "founding" in dgi else None, public=dgi.get("public", False))
+    if "environment" in dgi and (genesis.branch or genesis.founding) is not None:
+        raise GenesisMismatch("the environment of a genesis that is signed is in the version it names, which its record covers "
+                              "(ADR 0017 §3.2 item 8)")
+    if genesis.founding is not None and (differ := differences(genesis, doc)):
+        raise GenesisMismatch(f"the file says otherwise than what was signed in {', '.join(differ)} (ADR 0020 §3.3 item 13)")
+    if genesis.branch is not None and (beside := path.with_name(ANCESTOR_SNAPSHOT)).exists():
+        genesis = replace(genesis, origin=Snapshot.load(beside))
     # A restart configuration (Amendment 7, §21), and a branch: CometBFT starts at H + 1 on the app hash at H.
     initial = int(doc.get("initial_height") or 0) or 1  # CometBFT reads "0" as 1
     rec = genesis.recovery
