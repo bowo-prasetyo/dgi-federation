@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Proposed** (2027-01-01), as a design. Nothing of it is built. §8 has seven decisions for the owner.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Nothing of it is built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -171,6 +171,8 @@ A genesis with a public-sounding name, four validators and nothing else is accep
 6. **The ports that the tests pick** can be taken by another program before they are used. This failed one run of this week. It gets a small fix of its own.
 
 ## 8. The owner's decisions
+
+All seven were decided as recommended (2027-01-01).
 
 1. **How does a stranger get to count?** Recommended: **two vouches, from members or validators of different owners** (§3.2). A vote on each operator is safer, and would soon be too much work for the voters. A deposit in coins would sell independence to whoever is rich. Leaving it as it is means that no unchecked answer can be trusted in public.
 2. **What can a guest do before that?** Recommended: **work, with all guests sharing one place, so that only one of them solves in a workflow** (item 8). The alternative is no work at all. It is simpler, but then a guest has no record that anybody could judge.

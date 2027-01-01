@@ -20,7 +20,7 @@ This is a prototype for research and testing. No network runs it.
 | 4 | Resilience and availability | Built: ADR [0013](docs/decisions/0013-artifact-availability.md), [0014](docs/decisions/0014-operator-dependencies.md) |
 | 5 | Governance | Built: who admits validators, and for how long, ADR [0015](docs/decisions/0015-validator-admission-and-terms.md); how the rules are changed, ADR [0016](docs/decisions/0016-changing-the-rules.md); and leaving and branching, ADR [0017](docs/decisions/0017-leaving-and-branching.md). Members are admitted, and settings, rules and the version of the software can be changed by a vote. Of the last part, the Presidium, the seven offices and what they publish are built, ADR [0018](docs/decisions/0018-the-presidium.md) |
 | 6 | The economic layer | Built: ADR [0019](docs/decisions/0019-the-economic-layer.md). It has four steps: a report of who contributed what, a coin with a treasury, off by default, paying with it for work and for validators, and passing coins on, which is off by default too. An operator's key can be replaced. |
-| 7 | A public federation | Proposed: ADR [0020](docs/decisions/0020-a-public-federation.md). Tools for joining, a limit on what strangers can do, a first genesis, a trial on machines of different people, and an independent audit |
+| 7 | A public federation | Designed, not built: ADR [0020](docs/decisions/0020-a-public-federation.md). Tools for joining, a limit on what strangers can do, a first genesis, a trial on machines of different people, and an independent audit |
 
 "Built" means built and tested on one machine. Each ADR says what it leaves open.
 
