@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 and 2 are built (§10 and §11, build records that the owner accepted). Step 3 is built, and its record (§12) is proposed. Steps 4 and 5 are not built.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted); steps 4 and 5 are not.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -345,7 +345,7 @@ Eighty faults were put into the code. Fifteen weren't found at first. Two of the
 
 ## 12. Build record: step 3, the first genesis
 
-**Status:** built on 2027-01-01. **Proposed:** the owner has not accepted this record yet.
+**Status:** built on 2027-01-01. This record was accepted by the owner on 2027-01-01.
 
 **What was built**
 
