@@ -29,6 +29,20 @@ If its model gives no answer, this window says why. `dgi status` also looks afte
 dgi status --home node --operator "$OPERATOR"
 ```
 
+## Until others vouch for you
+
+Where a network tells guests from others, you are a guest at first, and `dgi status` says so. All guests together share one place in the draw. So you get real work and a record, and no two guests solve the same task, since nobody can tell whether they are one person. There are 200 places for guests' nodes. One that does nothing for about 30 days can lose its place to somebody who needs it.
+
+You are known once two members or operators of validators vouch for you. They must have different owners, and can't be yours. Tell them your operator's name and its public key, which this prints:
+
+```bash
+dgi key show operator.key
+```
+
+They should get the key from you in person, or in another way that nobody else can change. They can do this before you register anything. If one of them takes it back, or is voted out, you are a guest again.
+
+## When something changes
+
 Whenever the model, its settings or the software change, record that before you run it again: `dgi do updateProvenance`.
 
 ## The operator's key on a machine without a network

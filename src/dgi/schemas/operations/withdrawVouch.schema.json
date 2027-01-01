@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dgi-federation.invalid/schemas/operations/withdrawVouch.schema.json",
+  "title": "withdrawVouch",
+  "description": "An operator no longer vouches for another one (ADR 0020 \u00a73.2 item 10).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "operator_signature"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_id",
+        "number",
+        "operator_id",
+        "subject"
+      ],
+      "properties": {
+        "network_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "operator_id": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        },
+        "subject": {
+          "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
+        }
+      }
+    },
+    "operator_signature": {
+      "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
+    }
+  }
+}

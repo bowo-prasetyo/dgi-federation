@@ -191,7 +191,7 @@ TABLE = {
         "proposeRuleChange", "reviewRuleChange", "declareReady", "voteOnRuleChange", "proposeValidatorPower", "proposeValidatorRemoval",
         "proposeAffiliation", "rotateValidatorKey", "exitValidator", "declareAffiliation", "rotateKey", "reinstateNode",
         "standForOffice", "voteOnCandidate", "voteOnHolder", "leaveOffice", "announceAbsence", "publishStatement",
-        "answerStatement", "proposeTreasuryGrant", "voteOnTreasuryGrant", "transferCoins",
+        "answerStatement", "proposeTreasuryGrant", "voteOnTreasuryGrant", "transferCoins", "vouchFor", "withdrawVouch",
         "revokeCapability", "containNodes", "releaseNodes", "stopWorkflow", "proposeGatewayPolicy", "exitGateway"], REFUSED),
 }
 

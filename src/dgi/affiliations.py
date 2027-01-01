@@ -8,7 +8,7 @@ of the validators (:mod:`dgi.validators`). These functions read the state, and c
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from . import diversity
@@ -19,6 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 # No identifier holds a "/", so no operator's id reads as a group.
 GROUP_PREFIX = "group/"
+GUESTS = "guests/"  # what all guests together count as (ADR 0020 §3.2, :mod:`dgi.guests`)
 CHALLENGED, ATTESTED, DECLARED, UNDECLARED = EVIDENCE_LEVELS = ("challenged", "attested", "declared", "undeclared")
 
 # What an operator can depend on (§3.2 item 7). ``keys``: key management or identity. ``software``: who builds what
@@ -89,34 +90,44 @@ def evidence_level(state: RegistryState, operators: Iterable[str]) -> str:
     return DECLARED
 
 
-def pool_now(state: RegistryState, params: ConsensusParams, pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def ticket(entry: dict[str, Any]) -> str:
+    """What an entry of a frozen pool is drawn as: its operator, or its operator's group, or all guests, as it was then."""
+    return GUESTS if entry.get("guest") else owner(entry["operator_id"], entry.get("group"))
+
+
+def pool_now(state: RegistryState, params: ConsensusParams, pool: list[dict[str, Any]],
+             counts: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
     """The frozen pool with the owners as they are now (§3.1 item 4). Tickets keep the groups that the pool was
-    frozen with: once the seed is known, an operator could look for a group name that draws well."""
+    frozen with: once the seed is known, an operator could look for a group name that draws well. ``counts``: what an operator
+    counts as, where guests count as one (:meth:`dgi.guests.GuestRules.counting`)."""
     out = []
     for e in pool:
-        now = owner_of(state, e["operator_id"])
-        marks: dict[str, Any] = {} if now == owner(e["operator_id"], e.get("group")) else {"owner": now}
+        now = counts(e["operator_id"]) if counts is not None else owner_of(state, e["operator_id"])
+        marks: dict[str, Any] = {} if now == ticket(e) else {"owner": now}
         if params.declared_operators and silent(state, e["operator_id"]):
             marks["undeclared"] = True
         out.append({**e, **marks} if marks else e)
     return out
 
 
-def relationships(state: RegistryState, params: ConsensusParams, a: NodeRecord, b: NodeRecord) -> dict[str, Any]:
+def relationships(state: RegistryState, params: ConsensusParams, a: NodeRecord, b: NodeRecord,
+                  counts: Callable[[str], str] | None = None) -> dict[str, Any]:
     """:func:`dgi.diversity.pair_relationships`, with what the ledger knows of the two nodes' operators."""
+    who = [counts(op) if counts is not None else owner_of(state, op) for op in (a.operator_id, b.operator_id)]
     return diversity.pair_relationships(
-        a, b, same_group=owner_of(state, a.operator_id) == owner_of(state, b.operator_id),
+        a, b, same_group=who[0] == who[1],
         undeclared=[op for op in (a.operator_id, b.operator_id) if params.declared_operators and silent(state, op)])
 
 
-def independence_now(state: RegistryState, params: ConsensusParams, holders: dict[str, NodeRecord]) -> dict[str, Any]:
+def independence_now(state: RegistryState, params: ConsensusParams, holders: dict[str, NodeRecord],
+                     counts: Callable[[str], str] | None = None) -> dict[str, Any]:
     """What a workflow keeps when its last role closes (§3.1 item 4): how its contributors are related, whether
     the two solvers are independent and on what evidence, and whether the third solver is of both."""
     solvers = [holders[r] for r in ("hypothesis", "derivation")]
     main = [rec for role, rec in holders.items() if role != "corroboration"]
 
     def related(a: NodeRecord, b: NodeRecord) -> dict[str, Any]:
-        return relationships(state, params, a, b)
+        return relationships(state, params, a, b, counts)
 
     out = {"diversity": diversity.describe(main, related),
            "models": {role: rec.model["model_id"] for role, rec in holders.items() if role != "corroboration"},

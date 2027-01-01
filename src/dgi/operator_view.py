@@ -210,6 +210,8 @@ FROM_STATE: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
     "voteOnCandidate": _on(("office_candidacies",), "candidacy_id", ("votes",)),
     "voteOnHolder": _office,
     "voteOnRuleChange": _on(("rule_changes",), "change_id", ("votes", "stops")),
+    "vouchFor": _all(_number("vouchers"), lambda m, said: {"subject_key": key} if (key := m.state.operators.get(said.get("subject"))) else {}),
+    "withdrawVouch": _number("vouchers"),
     "voteOnTreasuryGrant": _on(("treasury_grants",), "grant_id", ("votes", "stops")),
 }
 
@@ -301,6 +303,9 @@ def standing(m: StateMachine, op: str) -> dict[str, Any] | None:
         "member": None if member is None else {"since": member["since"], "until": member["until"],
                                                "rests": m.member_standing(h).get(op)},
         "office": None if office is None else {"name": office, **{k: s.offices[office][k] for k in ("since", "ends")}},
+        # None: here there are no guests (ADR 0020 §3.2).
+        "guest": m.is_guest(op) if m.params.guests else None, "vouched_by": m.vouched_by(op),
+        "vouches_for": list(s.vouchers.get(op, {"for": []})["for"]),
         "waiting": [] if left is not None else waiting(m, op)}
 
 

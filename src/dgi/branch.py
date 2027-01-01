@@ -169,7 +169,9 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         # Heights, the chain of entries and the counters go on, so nothing that names one means something else.
         "height", "head_hash", "authorization_epoch", "issuer_sequence", "signer_sequences",
         "operators", "former_operator_keys", "node_keys", "requesters", "requester_operators", "suppliers", "supplier_operators", "checkers",
-        "withdrawals_by_operator", "missed_syntheses", "task_first_registered")},
+        "withdrawals_by_operator", "missed_syntheses", "task_first_registered",
+        # Those of whoever holds no place in the branch end as it begins (ADR 0020 §3.2).
+        "vouches", "vouchers")},
     "nodes": _nodes, "records": _records, "reveal_records": _reveal_records, "claim_records": _claim_records,
     "calibration_sets": _calibration_sets, "validator_affiliations": _affiliations, "operator_presence": _presence,
     "ancestor_validator_keys": _validator_keys, "treasury": _treasury, "accounts": _accounts,
@@ -189,7 +191,7 @@ STATE: dict[str, str | Callable[[RegistryState], Any]] = {
         "rules_in_force", "rule_changes", "rule_proposers", "rule_changes_objected",
         "offices", "office_candidacies", "office_supported", "office_candidates", "office_served", "office_draw", "office_statements",
         "office_period", "treasury_grants", "treasury_proposers", "treasury_grants_objected", "coins_locked", "work_undrawn",
-        "blocks_signed", "coins_sent",
+        "blocks_signed", "coins_sent", "operators_served", "operators_seen", "guest_work",
         "gateways", "gateway_keys", "gateway_policies", "gateway_policy_grants")}}
 
 

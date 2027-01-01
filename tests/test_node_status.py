@@ -46,7 +46,7 @@ def test_each_problem_of_a_node_is_noticed_alone(changes, words):
 
 
 @pytest.mark.parametrize("changes, words", [
-    ({"left_at": 5}, "left the network"), ({"nodes": {"node-a": "Suspended"}}, "reinstateNode"), ({"nodes": {"node-a": "Registered"}}, "activateNode"),
+    ({"left_at": 5}, "left the network"), ({"guest": True, "vouched_by": ["op-b"]}, "(1 so far; vouchFor)"), ({"nodes": {"node-a": "Suspended"}}, "reinstateNode"), ({"nodes": {"node-a": "Registered"}}, "activateNode"),
     ({"member": {"since": 1, "until": 2_000, "rests": None}}, "renewMembership"),
     ({"validators": {KEY: {**OPERATOR["validators"][KEY], "status": "suspended"}}}, "is suspended"),
     ({"validators": {KEY: {**OPERATOR["validators"][KEY], "term_ends": 2_000}}}, "applyValidator")])

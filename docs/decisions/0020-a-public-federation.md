@@ -277,3 +277,68 @@ Nothing wrong was decided or recorded. An operator who stopped a gateway could h
 **A test that was too early.** In the same run, a vote was refused because it came 0.1 seconds too soon: all nodes had stored the block after which votes count, and none had executed it yet. The ledger was right. The tests' `wait_height` now waits until the block is executed.
 
 **Tests.** One sends the signal to another thread; it hangs without the correction. The suite passes: 2,896 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.
+
+## 11. Build record: step 2, guests
+
+**Status:** built on 2027-01-01. This record was accepted by the owner on 2027-01-01.
+
+**What was built**
+
+| Item of §3.2 | Where |
+|---|---|
+| 7. Who is a guest | `src/dgi/guests.py`. Two settings of the genesis, which a vote can change later: `guests`, off by default, and `guest_period`, 2,600,000 heights, about 30 days |
+| 8. One place in the draw | All guests count as one owner: in the draw, for a replacement, for the third solver, and where a result says whether its solvers were independent |
+| 9 and 10. Vouching | `vouchFor` and `withdrawVouch`. `dgi do` makes both |
+| 11. A quarter of the open roles | Checked when work is registered, and when a third solver is drawn for it. Work that waits for its draw counts as three roles |
+| 12. 200 places for nodes | Checked at `registerNode`. The refusal says how to get in all the same |
+
+`dgi status --operator` says that an operator is a guest, and who vouches for it. The guide for joining explains it to newcomers and members.
+
+**What it changes** (`spikes/public/strangers.py`, beside the six known nodes of the mock pool, a different model claimed for each):
+
+| The stranger's nodes | Both solvers before | Both solvers with `guests` | A role with `guests` |
+|---|---|---|---|
+| 6 | 28% | 0% | 52% |
+| 24 | 68% | 0% | 52% |
+| 54 | 84% | 0% | 52% |
+| 200 | – | 0% | 51% |
+| 300 | 97% | the 201st is refused | |
+
+More nodes give a stranger nothing any more.
+
+**Where the build says more than the design, or something else**
+
+1. **Guests count as one among those who check answers, too.** The design spoke of the draw only. In the mode where anybody can run a checker (ADR 0007 §11), two strangers could otherwise have settled what an answer is worth.
+2. **A place for a node is not free at once when its operator leaves.** It is taken until `guest_period` has passed since the node was registered. Otherwise one stranger could register and leave for ever, and each time leave a record behind in every copy of the ledger. Being vouched for does free it at once.
+3. **A guest's node that does nothing for a period keeps its place until somebody needs it.** Then the one that was idle longest goes. Doing something means an operation of one's own. That others report a missed deadline doesn't count.
+4. **Who was a member or a validator to the end of its term stays known,** and so do those it vouched for. Who is voted out, signs twice, or leaves before the end, takes its vouches along. Otherwise every change of office would have made guests of others.
+5. **A group is known if one of its operators is.** It is one owner all the same, so this gives nobody a second place.
+6. **A vouch names the key as well as the operator,** and can be given before the operator has registered anything. Somebody else who takes the name gets nothing from it.
+7. **Taking a vouch back doesn't make room for another** in the same 30 days. Of two members of one owner, only the one that counts can vouch.
+8. **People can vouch while `guests` is still off.** So a network can first vouch for those who are there, and then vote the rule in. Work that runs then goes on by the rules under which it began.
+9. **In a branch** (ADR 0017), the vouches of those who hold a place in it go on, and the others end. Who was known only from a past term is a guest there.
+10. `guests` needs `g_max` of 16 or more, and a genesis that names its validators' operators. Else nobody could vouch, or no guest could ever ask for anything.
+
+**The checks of §6** (`tests/test_guests.py`, 52 tests)
+
+6. Draws with 200 guests, for three sets of requirements, and with the third solver. On a chain, with replacements, too. Never two guests. With the rule off, the same pool gives two of them most of the time.
+7. Every refusal that the check lists, and some more: an old vouch sent again, a name with another key, an operator on trial, a second member of one owner. Vouches taken back while work is under way.
+8. 200 places full, with guests that leave, are idle or away. Known operators and those vouched for register as before. Guests' requests up to the quarter, and others' requests beside them.
+9. With `guests` off the state holds nothing of it, and the mock runs give the same results as before. A snapshot, a branch, and the rule voted in while work runs.
+
+There are also four random runs of 140 blocks. They check after each block that no two guests solve together, and a second machine computes the same state from the same blocks. On four CometBFT validators the guide was followed with `guests` on: the newcomer did a role as a guest, was vouched for, became a member and vouched for somebody.
+
+Eighty faults were put into the code. Fifteen weren't found at first. Two of these changed nothing that can happen, and the code got simpler there. For the other thirteen, tests were added. All are found now.
+
+**What the build found in the code that was there.** An operation that anybody can send stopped every node that it reached. It is corrected in ADR 0019 §19, in a commit of its own.
+
+**What to know**
+
+- **Two who vouch can be wrong, or be paid.** The ledger shows who it was, and nothing more.
+- **Guests can hinder each other.** One stranger can take all 200 places and the whole quarter. Then other newcomers need two who vouch, before they can do anything but read, apply as a member, or apply as a validator. This is what the design chose.
+- **Guests still cost something.** Finished work stays in every node's state for the retention period. Guests can fill their quarter again and again, so the quarter bounds how fast this grows, and not that it grows. Operations that are refused cost each node a check, too. That was so before.
+- **Nobody is known from a term that ended before `guests` was on,** unless it had vouched for somebody by then. Two others can vouch for it.
+- **The numbers 2, 5, 200 and a quarter are fixed in the code.** Changing one needs a new release. `guest_period` can be changed by a vote.
+- **All nodes of a network have to run the same release,** since the rules changed.
+
+**Tests.** The suite passes: 2,959 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.

@@ -152,6 +152,8 @@
                   "coin_transfers",
                   "constitution",
                   "declared_operators",
+                  "guest_period",
+                  "guests",
                   "max_beacon_rounds_per_block",
                   "max_comparisons_per_block",
                   "max_open_calibration_sets",

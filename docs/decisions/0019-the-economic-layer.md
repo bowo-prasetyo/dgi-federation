@@ -572,3 +572,17 @@ It gave no votes: each proposal needs more than two thirds of the power all the 
 **Tests.** `tests/test_one_owner.py` tries eight kinds, with a shared key and with a group, and two proposals that were open before. The return and the release of a node use the same code as suspension and containment. Nine faults were put into the code, among them the check left out at each of its places, and all were found.
 
 The suite found one mistake of §17: on a deep copy of a state, which has plain collections, asking for the owner raised an error. Only tests make such copies. It works now, and is tested. The suite passes: 2,803 tests and one skipped, and the 130 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. One of the 130 failed at first, because another program had taken a port that the test meant to use, and passed when run again.
+
+## 19. Correction: a registration with a key that isn't text stops no node
+
+**Status:** built on 2027-01-01. It was found by a test of ADR 0020's second step.
+
+**The gap.** Since step 4 (§15), a `registerWorkflow` is refused if its requester's key is one that an operator has replaced. The key was looked up before anything had asked whether it is text. With a list or an object in its place, the lookup raised an error that nothing expects, and a node stops on such an error (ADR 0007 §10.5). It needed a requester that the ledger doesn't know, and no valid signature.
+
+So **one operation, which anybody could send, stopped each node that it was sent to.** In a proposed block it would have stopped every validator. No public network ran this code.
+
+**Why no check had found it.** Every operation is tried with thousands of malformed copies (ADR 0007 §37), and each copy changes one thing. This needed two: for a requester that is known, a key that differs is refused before the lookup.
+
+**What was built.** Where the rules ask whether a key was replaced, they first refuse one that isn't text. The malformed copies now include those that change two things: somebody the state doesn't know, with a key that isn't one. Without the correction they find `registerWorkflow`, and no other operation.
+
+**All nodes of a network should take this release.** It refuses only what stopped a node before.

@@ -98,6 +98,7 @@ class PresenceRules:
         def commit() -> None:
             state, h = self.state, self._exec_height()  # type: ignore[attr-defined]
             state.operator_presence[op] = {"number": number, "away_since": h}
+            state.operators_served.pop(op, None)  # what it vouches for ends with the block (ADR 0020 §3.2)
             for key in mine:
                 self._exit_validator(key, h)  # type: ignore[attr-defined]
             aid = state.validator_applicants.get(op, {}).get("open")

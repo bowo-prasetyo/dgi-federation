@@ -3,7 +3,8 @@ them (ADR 0007 §37 item 4).
 
 A copy changes one thing in a payload the state machine would apply: a value anywhere in it is
 replaced by one of another type or value, a field is deleted, an object gains a field, or a text gains
-a final newline, which a pattern ending in ``$`` would let through in Python (ADR 0007 §42). Every
+a final newline, which a pattern ending in ``$`` would let through in Python (ADR 0007 §42). One kind changes two
+(ADR 0019 §19, :func:`_strangers`). Every
 copy is valid canonical JSON, so the orderer's structure check lets it through to the state machine.
 Each must be refused with a ``RegistryError``; any other exception would stop the node (§10.5), and
 in a block, every validator.
@@ -79,6 +80,20 @@ def mutants(payload: Any) -> Iterator[tuple[str, Any]]:
             yield f"{where} with an extra field", _replaced(payload, path, {**here, "zz_extra": 1})
         if isinstance(here, str) and here:  # ADR 0007 §42
             yield f"{where} with a final newline", _replaced(payload, path, here + "\n")
+    yield from _strangers(payload)
+
+
+def _strangers(payload: Any) -> Iterator[tuple[str, Any]]:
+    """Two changes at once (ADR 0019 §19): somebody the state doesn't know, with a key that isn't one. For whoever it
+    knows, a key that differs from the recorded one is refused before anything looks at what it is."""
+    body = payload.get("body") if isinstance(payload, dict) else None
+    if not isinstance(body, dict):
+        return
+    keys = [k for k in body if "key" in k]
+    for who in [k for k in body if k == "subject" or k.endswith("_id")]:
+        for k in keys:
+            for new in REPLACEMENTS:
+                yield f"body/{who} unknown and body/{k} = {new!r}", {**payload, "body": {**body, who: "nobody-knows-it", k: new}}
 
 
 def check_fits(operation: str, payload: Any) -> None:

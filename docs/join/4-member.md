@@ -34,6 +34,14 @@ dgi do voteAsMember --ballot-id "$BALLOT" --vote yes --key operator.key
 
 A no needs a reason: `--vote no --reason-code not_independent --evidence-hash @evidence.md`.
 
+You can also vouch for somebody, so that it is no longer a guest ([2](2-ai-node.md#until-others-vouch-for-you)). You say with it that this operator is somebody of its own, and not one more name of a person who is there already. Ask it for its name and its public key:
+
+```bash
+dgi do vouchFor --subject "$GUEST" --subject-key "$GUEST_KEY" --key operator.key
+```
+
+Everybody can see whom you vouch for, for good. You can do it five times in about 30 days, and take it back at any time with `dgi do withdrawVouch`. That gives you no sixth. Your vouches end if you are voted out or leave before your term ends. They stay if it ends in the normal way.
+
 A membership ends by itself after a time. `dgi status` says so before, and this keeps it:
 
 ```bash

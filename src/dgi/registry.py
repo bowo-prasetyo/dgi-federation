@@ -70,6 +70,7 @@ from .consensus import (
     role_key,
 )
 from .gateways import GatewayRules
+from .guests import GuestRules
 from .incidents import IncidentRules
 from .membership import MemberRules
 from .nodes import NodeRules
@@ -255,6 +256,8 @@ ONE_TIME_KEYS: dict[str, str] = {
     "voteOnTreasuryGrant": "the number of the operator's votes on the grant, of which it must be the next",
     "transferCoins": "the number of the operator's transfers, of which it must be the next",
     "rotateOperatorKey": "the operator's key, which it replaces; the new key, never used before",
+    "vouchFor": "the number of the operator's vouches and withdrawals, of which it must be the next",
+    "withdrawVouch": "as vouchFor",
 }
 INCLUSION_REPORTS = "inclusionReports"
 # How many validations check() keeps for apply() to reuse. Dropping one is always safe:
@@ -332,7 +335,7 @@ def deadline_sensitive(operation: Any, payload: Any) -> bool:
 
 
 class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, SeatRules, NodeRules, IncidentRules, GatewayRules,
-                   PresenceRules, OperatorKeyRules, OfficeRules, StatementRules, TreasuryRules, PaymentRules, TransferRules, BeaconRules,
+                   PresenceRules, GuestRules, OperatorKeyRules, OfficeRules, StatementRules, TreasuryRules, PaymentRules, TransferRules, BeaconRules,
                    RoleRules, CommitRevealRules, CalibrationRules, SettlementRules):
     """The registry's state and rules, applied one ordered operation at a time (ADR 0007 §3.1).
 
@@ -408,6 +411,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._init_offices()
         self._init_treasury()
         self._bring_in([op for _, _, op, _ in validators] + list(self.state.governance_members))
+        self._run_guests()  # in a branch: only who holds a place in it goes on vouching
         self._block_start_total = self._latest_total()
         # Beacon round signatures the open block has had checked, valid or not, for the cap (ADR 0009
         # §11.10 item 1). Not state.
@@ -467,6 +471,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self._run_changes(self._block.height)  # and §3.2
         self._run_offices(self._block.height)  # ADR 0018 §3.1
         self._run_grants(self._block.height)  # ADR 0019 §3.2
+        self._run_guests()  # ADR 0020 §3.2
         self._check_namings(self._block.height)  # ADR 0009 §3 item 3
         self._settle(self._block.height)
         self._end_workflows()
@@ -498,6 +503,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
                 if status == "active":
                     wf.grant_status[gid] = "closed"
                     self.state.open_grants.pop(gid, None)
+            self.state.guest_work.pop(wid, None)
             self._work_ended(wf)  # ADR 0019 §3.3 item 12
             self.touched["workflows"].add(wid)
         self._ending = {}
@@ -666,6 +672,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
                 return Result(CODE_REJECTED, str(e))
         commit()
         self._touch(operation, payload)
+        self._seen(operation, payload)
         self._block_ids.add(used)
         if self._check_replay:
             self._refuses_replay(operation, payload)
@@ -788,6 +795,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
             **self._treasury_handlers(),
             **self._transfer_handlers(),
             **self._operator_key_handlers(),
+            **self._guest_handlers(),
         }
 
     def _touch(self, operation: str, payload: dict[str, Any]) -> None:
@@ -1022,6 +1030,7 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         self.check_statements()
         self.check_treasury()  # ADR 0019
         self.check_operator_keys()
+        self.check_guests()  # ADR 0020
         self.check_beacon()  # ADR 0009
         # Amendment 15: the kept beacon rounds are contiguous, numbered by their keys, in height order,
         # and above the last one pruned.

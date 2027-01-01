@@ -368,15 +368,17 @@ class NodeRules:
             raise _error(f"node {rec.node_id} has exited")
 
         def commit() -> None:  # accepted whatever its suspensions: no one can be made to stay (§36.3 item 6)
-            h = self._exec_height()  # type: ignore[attr-defined]
-            rec.status, rec.exited_at = "Exited", h
-            # Those in force say how it left; the validators' last one, what it can't be blamed for (ADR 0012).
-            rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h) or k == BY_VALIDATORS}
-            rec.containments.pop(BY_OPERATOR, None)
-            rec.model, rec.runtime, rec.infrastructure, rec.provenance_history = {}, {}, [], []
-            rec.operator_version += 1
-            self._change_node(rec)
+            self._exit_node(rec, self._exec_height())  # type: ignore[attr-defined]
         return commit
+
+    def _exit_node(self, rec: NodeRecord, h: int) -> None:
+        rec.status, rec.exited_at = "Exited", h
+        # Those in force say how it left; the validators' last one, what it can't be blamed for (ADR 0012).
+        rec.suspensions = {k: v for k, v in rec.suspensions.items() if in_force(v, h) or k == BY_VALIDATORS}
+        rec.containments.pop(BY_OPERATOR, None)
+        rec.model, rec.runtime, rec.infrastructure, rec.provenance_history = {}, {}, [], []
+        rec.operator_version += 1
+        self._change_node(rec)
 
     # -- approved proposals ------------------------------------------------------------------------
     def _apply_node_proposal(self, prop: dict[str, Any], height: int) -> None:
@@ -495,8 +497,11 @@ class NodeRules:
             raise RegistryError("model_provenance_id does not match model record")
         if hash_value(body["runtime"]) != body["runtime_provenance_id"]:
             raise RegistryError("runtime_provenance_id does not match runtime record")
+        make_room = self._node_place(operator_id, body["operator_public_key"])  # type: ignore[attr-defined]  (ADR 0020 §3.2 item 12)
 
         def commit() -> None:
+            for rec in make_room:
+                self._exit_node(rec, self._exec_height())  # type: ignore[attr-defined]
             self.state.operators.setdefault(operator_id, body["operator_public_key"])
             self.state.nodes[node_id] = NodeRecord(
                 node_id=node_id,
