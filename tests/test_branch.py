@@ -11,7 +11,7 @@ from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import pytest
-from branches import ASKED, DOCUMENT, PARAMS, Group, comes, federation, key
+from branches import ASKED, DOCUMENT, Group, comes, federation, key
 from test_calibration import _commit, _reveal
 from test_forced_inclusion import Scenario, cfg, tasks  # noqa: F401  (fixtures)
 from test_leaving import random_events
@@ -41,6 +41,7 @@ from dgi.branch import (
 )
 from dgi.config import build_federation, load_config
 from dgi.consensus import (
+    PUBLIC_LEAST,
     SIGN_BRANCH,
     Ancestor,
     Branch,
@@ -539,9 +540,9 @@ def test_what_cannot_be_planned_or_signed(net):
 def test_a_branch_that_calls_itself_public_has_no_gap_either(net):
     """ADR 0020 §3.3 item 14."""
     group, copy = Group(), read(net.s.net)
-    with pytest.raises(GenesisError, match="says that its network is public.*drand's quicknet.*checker_operators.*guests is off"):
+    with pytest.raises(GenesisError, match="says that its network is public.*drand's quicknet.*checker_operators.*guests is off.*rule_wait is 5"):
         branching.plan(copy, group.choices(public=True))
-    fit = {"public": True, "beacon": {"source": "drand", **quicknet().to_dict()}, "validator_criteria": ASKED, "params": {**PARAMS, "guests": True},
+    fit = {"public": True, "beacon": {"source": "drand", **quicknet().to_dict()}, "validator_criteria": ASKED, "params": {**PUBLIC_LEAST, "guests": True},
            "checker_operators": [{"operator_id": o, "public_key": key(o).public} for o in ("c0", "c1")]}
     done = group.genesis(copy, **fit)
     check_identity(done)

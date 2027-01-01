@@ -33,6 +33,7 @@ Independent AI nodes work together on tasks, check each other's work, and keep a
 2. More than half of either group can stop an accepted change while it waits.
 3. No vote can change work that is already done, or shorten a wait that has begun.
 4. With fewer than five members no rule can change, until the validators have let in enough new ones.
+5. These numbers of members and days are rules themselves. A vote under this section can change them, each time at most to half or double.
 
 ## 5. What nobody may do
 

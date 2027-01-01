@@ -666,6 +666,12 @@ def check_founding(genesis: Genesis) -> None:
 
 
 PUBLIC_VALIDATORS = 4  # operators of validators, so that one of them can fail
+# What a public network starts with at least (ADR 0020 §12.1): enough members to be a group, and time in which people can look,
+# object and leave. In blocks, each at its usual value; a vote can change them later, under the rules that they set.
+PUBLIC_LEAST = {
+    "min_members": 5, "member_term": 15_000_000, "application_notice": 100_000, "guest_period": 2_600_000,
+    "setting_notice": 86_400, "setting_voting": 604_800, "setting_wait": 259_200,
+    "rule_notice": 604_800, "rule_voting": 1_209_600, "rule_wait": 2_592_000}
 
 
 def public_gaps(genesis: Genesis) -> list[str]:
@@ -694,6 +700,7 @@ def public_gaps(genesis: Genesis) -> list[str]:
         out.append(f"its validators have {len(power)} operators, fewer than min_validator_operators ({p.min_validator_operators})")
     if power and 1000 * max(power.values()) > p.max_operator_power_permille * genesis.total_power:
         out.append(f"one operator has more of the voting power than max_operator_power_permille ({p.max_operator_power_permille}) allows")
+    out += [f"{name} is {getattr(p, name)}, and has to be {least} at least" for name, least in PUBLIC_LEAST.items() if getattr(p, name) < least]
     if not p.vote_extensions:
         out.append("vote_extensions is off, so a proposer could leave out somebody's work until it is too late")
     if not p.block_interval_ms:

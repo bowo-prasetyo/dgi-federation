@@ -15,6 +15,7 @@ from dgi.beacon import quicknet
 from dgi.canonical import hash_value
 from dgi.cli import main
 from dgi.consensus import (
+    PUBLIC_LEAST,
     SIGN_BRANCH,
     SIGN_GENESIS,
     Ancestor,
@@ -124,7 +125,7 @@ def test_everything_in_it_is_in_its_name(planned):
     g, f = planned.governance, planned.founding
     version = f.version
     for changed in (
-            with_params(planned, guest_period=77), replace(planned, public=False), replace(planned, validator_criteria=other),
+            with_params(planned, guest_period=2_600_001), replace(planned, public=False), replace(planned, validator_criteria=other),
             replace(planned, governance=Governance(g.members, other, g.constitution)),
             replace(planned, governance=Governance(g.members, g.member_criteria, other)),
             replace(planned, founding=replace(f, document_hash=other)), replace(planned, founding=replace(f, genesis_time="2027-06-02T12:00:00Z")),
@@ -167,6 +168,8 @@ GAPS = {
     "its validators have 3 operators, fewer than min_validator_operators (4)": three_owners,
     "one operator has more of the voting power than max_operator_power_permille (250) allows":
         lambda g: replace(g, validators=(replace(g.validators[0], power=2), *g.validators[1:])),
+    **{f"{name} is {least - 1}, and has to be {least} at least": lambda g, name=name, least=least: with_params(g, **{name: least - 1})
+       for name, least in PUBLIC_LEAST.items()},
     "checkpoints_without_grant is on": lambda g: with_params(g, checkpoints_without_grant=True),
     "local_mock_finality is on": lambda g: with_params(g, local_mock_finality=True),
 }
@@ -184,6 +187,24 @@ def test_a_public_genesis_with_one_gap_is_refused_for_it_alone(planned, gap):
         assert "calls itself" not in str(other) and "public" not in str(other)
     else:
         assert len(public_gaps(quiet)) == 1 + also and any("nothing is missing" not in w and gap in w for w in founding.worth_knowing(quiet))
+
+
+def test_a_public_network_starts_with_the_usual_periods_or_longer_ones(planned, choices, tmp_path):
+    """ADR 0020 §12.1. The numbers are fixed here, so that another default doesn't change which genesis is refused."""
+    assert PUBLIC_LEAST == {n: getattr(ConsensusParams(), n) for n in (
+        "min_members", "member_term", "application_notice", "guest_period", "setting_notice", "setting_voting", "setting_wait",
+        "rule_notice", "rule_voting", "rule_wait")}
+    assert public_gaps(with_params(planned, **{n: v + 1 for n, v in PUBLIC_LEAST.items() if n != "min_members"})) == []
+    one = {**choices, "members": choices["members"][:1], "params": {**choices["params"], "min_members": 1}}
+    with pytest.raises(GenesisError, match="min_members is 1, and has to be 5 at least"):
+        founding.plan(one, tmp_path)
+    with pytest.raises(GenesisError, match=r"at least min_members \(5\) members"):
+        founding.plan({**one, "params": choices["params"]}, tmp_path)
+    assert len(founding.plan({**one, "public": False}, tmp_path).governance.members) == 1  # a network of one's own may
+    short = {"rule_notice": 1, "rule_voting": 1, "rule_wait": 1, "setting_notice": 1, "setting_voting": 1, "setting_wait": 1}
+    with pytest.raises(GenesisError) as e:
+        founding.plan({**choices, "params": {**choices["params"], **short}}, tmp_path)
+    assert all(f"{n} is 1, and has to be" in str(e.value) for n in short)
 
 
 def test_all_gaps_are_named_at_once(planned):

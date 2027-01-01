@@ -4,6 +4,8 @@ This is for a group of people who start a network together. [Joining one](README
 
 **A network that calls itself public needs at least:** four people with a validator each, five members who have none, and two operators of checkers. They should not work for each other. No program can check that; each of you signs for it.
 
+It also keeps at least the usual times for looking, objecting, voting and waiting. Longer is allowed. `public` says how a network starts: later, votes can change most of this, in the open and under those same rules. A short trial isn't a public network, so leave `public` out there.
+
 Decide on [the texts](../texts/README.md) first. You also need a document that says who you are and why you start this.
 
 ## 1. Everybody makes their own keys

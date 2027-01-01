@@ -364,7 +364,7 @@ Eighty faults were put into the code. Fifteen weren't found at first. Two of the
 
 1. **Operators of checkers sign, too.** "Everybody it names" includes them. In a branch they still don't.
 2. **The genesis names its release.** So a node with other software stops before the first block, and nobody can sign with a release other than the one that is named. Before this, only a branch named one.
-3. **More gaps than the design lists.** A public genesis is also refused without vote extensions, with no pause between blocks, with `min_validator_operators` under 4, with one operator above the cap on power, and with the two switches for old ledgers on.
+3. **More gaps than the design lists.** A public genesis is also refused without vote extensions, with no pause between blocks, with `min_validator_operators` under 4, with one operator above the cap on power, with too few members or too short periods (§12.1), and with the two switches for old ledgers on.
 4. **The beacon has to be drand's quicknet.** Any other one is refused for a public network, since this code can't tell who runs it. Another beacon needs a new release.
 5. **A node compares the rest of CometBFT's file with what was signed**: the start time, the sizes and the evidence rules. Otherwise two people with the same signatures could have started different networks. After a recovery, the height and the state where it goes on may differ.
 6. **No key is used twice** in such a genesis, for two operators or for an operator and a validator.
@@ -393,3 +393,17 @@ Ninety-six faults were put into the code. Eight weren't found at first. One of t
 - **All nodes of a network have to run the same release,** since a genesis can say more than before.
 
 **Tests.** The suite passes: 3,027 tests and one skipped, and the 141 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.
+
+### 12.1 Correction: enough members, and enough time
+
+**Status:** built on 2027-01-01, at the owner's request, before step 3 was merged. The owner found that a public genesis could set `min_members` to 1 and name one member. That contradicted the guide and the draft constitution, which both say five. The one person would have been the whole second group.
+
+Trying it showed the same for time. A public genesis could let a rule change after three blocks, open an application for one block, end memberships at once, or let an owner vouch for five others every block.
+
+**Now a public genesis is refused with any of these below its usual value:** `min_members` (5), `member_term`, `application_notice`, `guest_period`, and the six periods for changing settings and rules. Each has its reason, and all are named at once. Longer periods are allowed. Networks that don't call themselves public may still choose anything that the rules take.
+
+- **The numbers are written down apart from the usual settings.** If those change in a later release, a genesis that was accepted stays accepted.
+- **Votes can still change all of this later.** One that lowers `min_members` from 5 to 3 passes, with more than two thirds of both groups, two reviews and the full wait. That is a decision in the open, and the draft constitution says so now. So `public` says how a network starts, and not what it stays.
+- **The trial (§3.4) can't call itself public.** A rule change takes 51 days at the usual periods and one second a block, and the trial lasts 30.
+
+Each of the ten limits has a test for the value just below it, and a genesis with one member is refused whether `min_members` is 1 or 5. Thirteen faults were put into the code. Three weren't found at first, because the tests took their list of limits from the code; now they name all ten, and all faults are found.
