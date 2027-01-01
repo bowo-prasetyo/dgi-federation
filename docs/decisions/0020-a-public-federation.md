@@ -265,3 +265,15 @@ Now the file is refused unless the last 32 bytes, `pub_key` and `address` all be
 - **A later version of CometBFT needs a release of DGI** that is made for it.
 
 **Tests.** The key file is tried with ten kinds of damage, and a file that CometBFT wrote is accepted. Programs that call themselves another version, and a rebuilt one, are tried with `dgi setup`, `dgi start` and the option. I also tried the real v0.38.19 by hand, with `dgi start` and without it: both are refused. Eleven faults were put into the code, and all are found. The suite passes: 2,895 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.
+
+### 10.2 Correction: a gateway that didn't stop when told to
+
+**Status:** built on 2027-01-01. CI found it on the pull request of step 1, which hadn't touched this code.
+
+**The gateway.** One run of CI told a gateway to stop (SIGTERM) and waited 20 seconds. The blocks of that run show that it went on recording its log on the ledger all that time. Its main thread waited without a time limit. Python runs the handler of a signal only in the main thread, and if the system gives the signal to another thread, such a wait sleeps on. Sent to another thread on purpose, the signal is lost every time. That this happened in CI is the likely cause and not a proven one: 33 ordinary stops on a busy machine here all took under 0.3 seconds. Now the main thread looks twice a second. The other programs that run on did so already.
+
+Nothing wrong was decided or recorded. An operator who stopped a gateway could have found it still running.
+
+**A test that was too early.** In the same run, a vote was refused because it came 0.1 seconds too soon: all nodes had stored the block after which votes count, and none had executed it yet. The ledger was right. The tests' `wait_height` now waits until the block is executed.
+
+**Tests.** One sends the signal to another thread; it hangs without the correction. The suite passes: 2,896 tests and one skipped, and the 139 that use CometBFT, but for `tests/test_round_attack.py`, which runs in CI.

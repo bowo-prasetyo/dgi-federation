@@ -344,7 +344,10 @@ class Service:
 
     def wait(self) -> BaseException | None:
         """Until the gateway stops; why, or None if it was told to."""
-        self.stopping.wait()
+        # Never without a time limit: Python runs a signal's handler in the main thread alone, and the system may hand the
+        # signal to another one. The main thread then wouldn't wake, and the gateway would go on after it was told to stop.
+        while not self.stopping.wait(0.5):
+            pass
         return self.server.failed
 
     def stop(self) -> None:

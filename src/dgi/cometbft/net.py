@@ -465,8 +465,10 @@ class LocalNet(Rpc):
                       f"validator {i} to catch up")
 
     def wait_height(self, height: int, *indices: int, timeout: float = 60) -> None:
+        """Until each validator named has executed the block at ``height``, and judges what comes next by it. That it has
+        stored the block isn't enough (:meth:`committed`)."""
         for i in indices or [k for k in range(len(self.nodes)) if self.nodes[k].running]:
-            self.wait(lambda i=i: self.height(i) >= height, timeout, f"validator {i} at height {height}")
+            self.wait(lambda i=i: self.committed(i) >= height, timeout, f"validator {i} at height {height}")
 
     def submit(self, tx: str, *indices: int) -> list[int]:
         """Send an operation to each validator named (all running ones by default), as a client
