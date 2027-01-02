@@ -3592,4 +3592,21 @@ What a rule has to read whole has no limit here but the block's: answers and the
 
 ### 48.4 What it doesn't cover
 
-How many operations someone may send, which only the mempool and the block limit, and in a network with a coin the price. Nor the reports and tools outside the state machine: those that read a contribution do it by rule 1.
+How many operations someone may send, which only the mempool and the block limit, and in a network with a coin the price. Nor the reports and tools outside the state machine: 48.5 has those.
+
+### 48.5 What a node signed is read in one way everywhere
+
+**Status: Proposed** (2027-01-02), built. The owner found the first fault after §48 was merged, and asked for the fix of all. It changes no rule of the ledger.
+
+**The faults.** §47 and 48.2 say how the state machine reads a contribution. Four places outside it still read one in their own way:
+
+1. **Checks run again** (`reproduce_checks`). An answer that is no text, or that UTF-8 can't hold, was given to the check as it was. The ledger says that there was no answer, so the report had a difference where there was none. A text that is no JSON object stopped the whole report, so one solver could keep everybody from checking a ledger that way.
+2. **The audit of sealed answers** (`dgi.calibration.audit`): the same.
+3. **The reviewer's node.** It failed on a hypothesis that is no JSON object, or no UTF-8. Behind a gateway it then gave its role up as one without an answer, which counts against its own record, and so would each node that took its place. The solver's record had nothing of it.
+4. **A checker's own run** (`dgi.asking`) gave the right result, by its own rules.
+
+**The rule.** `dgi.operations.read_contribution` reads every contribution. A reviewer is shown the answer as the ledger has it, and the rationale if that is a text (`shown_to_reviewer`). If there is no answer, it is shown that there is none. The prompt for an ordinary hypothesis is the same as before, to the letter. The provider behind it is no longer given the task's id, the model that answered and the error, which no provider here read.
+
+**The checks.** `tests/test_reading_contributions.py` has solvers sign eight such texts, and for the reviewer also bytes that are no UTF-8. Checks run again find no difference, the audit passes, and the review is recorded with nobody replaced, through a gateway. Before the fix, each of 1 to 3 failed there. Another test looks through the source for code that parses a contribution itself. It finds the four places as they were, but would miss one that is written differently.
+
+**The suite.** In processes: 3,283 passed, 1 skipped and 1 failed, `test_reviewer_never_sees_reference_answers`, which listed the fields that a provider is no longer given. It passes since it lists the two that are left. With CometBFT: 263 passed and 1 failed in its setup, since validator 0 didn't answer. That test passed twice when run alone. The likely cause is older than this fix: the test network frees the ports it has chosen before its validators take them. A validator whose port is taken ends at once, and `wait_ready` passes over it. The failed run's own log was gone, so this was shown only by taking a port on purpose.

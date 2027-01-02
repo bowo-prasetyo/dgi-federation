@@ -18,10 +18,10 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-from .canonical import hash_value, parse_json
+from .canonical import hash_value
 from .gateway import GatewayRefused
 from .keys import KeyPair
-from .operations import build_attestation
+from .operations import build_attestation, read_contribution
 from .registry import RegistryError, check_result_dict
 from .rules.commit_reveal import MAX_ATTESTED_TEXT
 from .selection import SelectionConfig
@@ -249,11 +249,7 @@ class Checker:
         wf = self.registry.workflow(wid)
         verifier, out = self.registry.machine.verifier_of(wf), {}
         for role in wf.checks["attest_roles"]:
-            try:
-                said = parse_json(wf.checks["answers"][role]["text"])
-            except ValueError:
-                said = None
-            out[role] = checked_apart(verifier, said.get("answer") if isinstance(said, dict) else None, self.allow_code)
+            out[role] = checked_apart(verifier, read_contribution(wf.checks["answers"][role]["text"])["answer"], self.allow_code)
         return out
 
     def step(self) -> int:

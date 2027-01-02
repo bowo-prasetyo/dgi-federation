@@ -38,6 +38,7 @@ from typing import Any
 
 from .canonical import hash_value
 from .keys import KeyPair
+from .operations import read_contribution
 from .tasks import Task
 
 MAX_SET_SIZE = 10_000
@@ -208,7 +209,7 @@ def audit(registry: Any, store: Any, tasks: list[Task], set_id: str) -> dict[str
         checks = {c["subject"]: c for c in first["record"]["objective_checks"]}
         settled = {r: rec_mod.definitive(checks[r]) for r in ("hypothesis", "derivation")}
         for role in ("hypothesis", "derivation"):
-            answer = json.loads(store.get(first["inputs"][role]["content_hash"])).get("answer")
+            answer = read_contribution(store.get(first["inputs"][role]["content_hash"]).decode("utf-8"))["answer"]
             sealed, harness = wf.sealed_score[role], scorer.is_correct(task, answer)
             if settled[role] is not None:
                 totals["settled_by_synthesis"] += 1
