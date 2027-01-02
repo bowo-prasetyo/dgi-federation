@@ -117,6 +117,21 @@ def test_a_reference_answer_must_be_readable_as_the_declared_type():
         _task({"type": "none", "answer_type": "date"})
 
 
+@pytest.mark.parametrize("verifier", [YEAR, {"type": "none"}])
+@pytest.mark.parametrize("accepted", [None, 0, False, 0.0, "", {}, [], 5, "1969", {"a": 1}, [1969], [None], [[]], ["1969", 1969]])
+def test_accepted_answers_in_any_other_form_are_refused(verifier, accepted):
+    """They would be passed over when an answer is scored (ADR 0007 §47)."""
+    task = {"task_id": "g-1", "kind": "general", "prompt": "When?", "verifier": verifier, "reference": {"answer": "1969"}}
+    assert Task.from_dict(task).reference == {"answer": "1969"}  # they can be left out
+    with pytest.raises(ValueError, match="task g-1: accepted_answers is a list of texts, and not empty"):
+        Task.from_dict({**task, "reference": {"answer": "1969", "accepted_answers": accepted}})
+
+
+def test_a_reference_answer_that_is_not_text_is_refused_as_a_value_error():
+    with pytest.raises(ValueError, match="task g-1: reference answer 1969 is not a year"):
+        Task.from_dict({"task_id": "g-1", "kind": "general", "prompt": "When?", "verifier": YEAR, "reference": {"answer": 1969}})
+
+
 def test_untyped_tasks_keep_the_phase1_comparison(task_map):
     """Every benchmark made before answer types declares none, so its records cannot change."""
     general = task_map["general-001"]

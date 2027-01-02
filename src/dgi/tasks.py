@@ -57,8 +57,11 @@ class Task:
         # Read with .get below: anything but an object is refused here, as a ValueError (ADR 0007 §41).
         if not isinstance(verifier, dict) or not isinstance(d.get("reference", {}), dict):
             raise ValueError(f"task {d.get('task_id')}: verifier and reference must be objects")  # noqa: TRY004
-        if not isinstance(d.get("reference", {}).get("accepted_answers") or [], list):
-            raise ValueError(f"task {d.get('task_id')}: accepted_answers is a list")  # noqa: TRY004
+        reference = d.get("reference", {})
+        if "accepted_answers" in reference:  # in any other form it would be passed over when an answer is scored
+            accepted = reference["accepted_answers"]
+            if not isinstance(accepted, list) or not accepted or not all(isinstance(a, str) for a in accepted):
+                raise ValueError(f"task {d.get('task_id')}: accepted_answers is a list of texts, and not empty")
         try:
             answers.validate(verifier)
         except ValueError as e:
@@ -68,7 +71,7 @@ class Task:
             # as it would score every answer wrong, so it is a mistake in the task.
             ref = d.get("reference", {})
             for a in ref.get("accepted_answers") or [ref.get("answer")]:
-                if a is not None and answers.canonical(verifier, a) is None:
+                if a is not None and (not isinstance(a, str) or answers.canonical(verifier, a) is None):
                     raise ValueError(f"task {d.get('task_id')}: reference answer {a!r} is not a "
                                      f"{verifier['answer_type']}")
         return cls(
