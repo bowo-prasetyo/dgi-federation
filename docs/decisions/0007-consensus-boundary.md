@@ -3588,7 +3588,7 @@ What a rule has to read whole has no limit here but the block's: answers and the
 - **Every test looks for more.** The copies of §37 and §41, made of the first operation of each kind in each test module, now also have a text of 20,000 characters in the place of each text, behind it, in each list, and as a field and a field's name in each object. No such copy may be accepted. Before this fix, the suite found the places of 48.1 item 4 that way, and nothing else.
 - It can't see a text whose hash stands beside it in the same payload, such as a node's model. The size of item 3 covers those, and has its own test.
 - **Found on the way:** `tests/test_trial_report.py` took one operator for the newcomer whose node does work. Who is drawn follows from the network's name, and the name from the hash of the source, so a change of the source could fail it by chance, as it did once here. It now takes a node that was drawn.
-- **The suite.** RESULTS
+- **The suite.** In processes: 3,249 passed and 1 skipped. With CometBFT: 264 passed.
 
 ### 48.4 What it doesn't cover
 
