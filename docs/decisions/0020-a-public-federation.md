@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held; step 5 is not built.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held. Distance, loss and cuts are tested in CI (§14, which the owner has not yet accepted). Step 5 is not built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -456,7 +456,7 @@ Until now no network had tasks or checkers of strangers, so nothing was harmed.
 - **Nothing on the ledger says why work waits for checkers.** The rules give them no deadline (ADR 0007 §7.4). `dgi ask` gives up waiting and says so, the report counts such work as lost, and it ends once two checkers are back. A deadline would be a change of the rules. I recommend to see in the trial whether it is needed.
 - **After a recovery nobody can join from the first block.** A newcomer needs a snapshot made later. So the plan does the recovery last.
 - **Two checkers can disagree about a formula that is almost too slow.** One reaches the limit and the other doesn't.
-- **Distance in CI (item 21) isn't built.**
+- **Distance in CI (item 21) isn't built.** It is since then: §14.
 
 **Checks**
 
@@ -470,3 +470,36 @@ Until now no network had tasks or checkers of strangers, so nothing was harmed.
 Sixty-two faults were put into the code. Ten weren't found at first, and for those tests were added or repaired. One of these tests had never reached the third solver that it was meant for. One more fault changed nothing, because the check that it took out was not needed, and that check was removed. All the others are found now.
 
 **Tests.** The suite passes: 3,110 tests and one skipped, and 263 in the two parts that run with CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.
+
+## 14. Build record: distance, loss and cuts in CI
+
+**Status:** built on 2027-01-02, for item 21. Not yet accepted by the owner.
+
+**What runs in CI now.** `tests/test_cometbft_far.py` starts four validators whose every pair is joined by a line of its own (`tests/far.py`). Each line takes 80 to 120 ms each way and loses one packet in a hundred. A federation registers, draws its roles and does its work over them, and meanwhile the lines are cut:
+
+| Cut | What has to hold, and does |
+|---|---|
+| **Two and two**, for 18 seconds | Neither half makes a block. Each half is given another result for the same role. After the cut one of them counts, and it is the same one on all four. Nobody loses a role, because deadlines are counted in blocks |
+| **One alone**, its connections ended | The other three go on. The one alone makes no block, then catches up. A result that only it was given still gets onto the ledger |
+| **Six short cuts**, each along other lines, once with all four apart | The chain goes on after them |
+
+At the end all four have the same blocks with the same results, from the first to the last, and no validator was accused or suspended. In one run, 7 of 46 blocks took more than one round, and blocks were back about 10 seconds after the long cut.
+
+**What it found: after a long cut, nodes could stay apart for about as long again.** CometBFT doubles or triples the pause between two tries to reach a peer, and its usual settings put no limit on that. [`spikes/public/reconnect.py`](../../spikes/public/reconnect.py) cuts four validators in half for 20 minutes and lists every try:
+
+| Longest pause | Longest time without a try | So a line that is back 12 minutes after the cut is used |
+|---|---|---|
+| no limit, as CometBFT has it | more than 495 s: none after 705 s, until the cut ended at 1,200 s | after more than 8 minutes |
+| 10 s, as `dgi setup` sets it now | 28 s | within half a minute |
+
+With two halves of a network, no block is made in all that time. **`dgi setup` now sets `persistent_peers_max_dial_period` to 10 seconds.** CometBFT looks every 30 seconds, so that is the real limit. It is a setting of each node, and no rule changed. It only works while `pex` is on, as it is by default. A node that was set up before needs the line in its `config.toml` by hand, or a restart after a cut, which tries at once.
+
+**What the lines are, and are not**
+
+- **They are made by a program, not by a network.** A lost packet isn't lost to CometBFT, since TCP sends it again. So the line delays it, and all that comes after it, by the pause that TCP would make. Against real loss, made with the system's packet filter, the line is clearly worse: at 1% loss, 6.5% of messages were more than 50 ms late, and none with the real one. That was measured without a delay, where real TCP notices a loss soonest.
+- **The cut that lasts is short in CI,** and the long one was measured once, by hand. CI checks that `dgi setup` writes the setting, not what it does.
+- **Still not shown:** narrow lines, more than four validators, slow disks, clocks that differ, and lines that work in one direction only. The trial is for what nobody thought of.
+
+**Checks.** The lines have eight tests of their own (`tests/test_far.py`). Three faults were put in: a cut that cuts nothing, a half that has enough votes to go on, and a line that doesn't come back. The test found all three.
+
+**Tests.** The suite passes: 3,118 tests and one skipped, and 264 in the two parts that run with CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The new test takes two and a half minutes. Three copies of it at once, on four cores, passed too.

@@ -25,6 +25,9 @@ from .net import BINARY_ENV, write_settings
 
 ENGINE_FILE = "engine.json"  # which CometBFT program this node runs with
 MAX_SOCKET = 107  # bytes of a Unix socket's path
+# The longest pause between two tries to reach a peer again. CometBFT doubles it each time, without a limit of its own, and then
+# nodes stay apart after a cut for up to as long as it took (ADR 0020 §14). It looks every 30 seconds, so that is the real limit.
+REDIAL = "10s"
 
 
 class HomeError(ValueError):
@@ -114,6 +117,7 @@ def setup(home: Path, genesis: Path, *, binary: Path, genesis_hash: str | None =
         ("rpc", "laddr"): json.dumps(f"tcp://127.0.0.1:{rpc_port}"),  # its questions and answers are its operator's alone
         ("p2p", "laddr"): json.dumps(f"tcp://{listen}"),
         ("p2p", "persistent_peers"): json.dumps(",".join(peers)),
+        ("p2p", "persistent_peers_max_dial_period"): json.dumps(REDIAL),
         ("consensus", "timeout_commit"): json.dumps(f"{parsed.params.block_interval_ms}ms")}
     if external:
         settings["p2p", "external_address"] = json.dumps(external)
