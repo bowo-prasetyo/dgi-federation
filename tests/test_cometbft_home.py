@@ -62,6 +62,7 @@ def test_a_directory_is_made_as_the_genesis_needs_it(genesis, tmp_path, capsys):
     made = tomllib.loads((home / "config" / "config.toml").read_text())
     assert made["rpc"]["laddr"] == "tcp://127.0.0.1:9001" and made["proxy_app"] == f"unix://{home}/run/app.sock"
     assert made["p2p"]["persistent_peers"] == "a@h:1,b@h:2" and made["p2p"]["external_address"] == "me.example:26656"
+    assert made["p2p"]["persistent_peers_max_dial_period"] == "10s" and made["p2p"]["pex"] is True  # which is what heeds it
     assert made["consensus"]["timeout_commit"] == f"{load_genesis(genesis).params.block_interval_ms}ms"
     assert made["statesync"] | {"enable": True, "trust_height": 500, "trust_hash": hash_, "rpc_servers": "x:1,y:2"} == made["statesync"]
     assert home.stat().st_mode & 0o777 == 0o700
