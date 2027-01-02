@@ -1,5 +1,5 @@
-"""Validators that are far from each other, for the tests (ADR 0020 §3.4 item 21): a network whose every pair of nodes is joined
-by a line of its own, with a delay, lost packets and cuts. All of it runs on one machine.
+"""Lines between nodes that are far from each other, for the tests (ADR 0020 §3.4 item 21): one for each pair, with a delay, lost
+packets and cuts. All of it runs on one machine.
 
 A line carries a TCP connection, so a lost packet doesn't lose anything for CometBFT: it arrives late, and holds up all that was sent
 after it. A line does what TCP does: what is lost is sent again after a pause, which doubles each time. It always waits for that
@@ -12,11 +12,6 @@ import asyncio
 import random
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-
-from faulty import FaultyNet
-
-from dgi.cometbft.net import Node
 
 PACKET = 1448  # bytes of data in a packet, on most lines
 PAUSE, LONGEST = 0.2, 120.0  # seconds before the first new try, over the time there and back, and at most: Linux's
@@ -138,23 +133,3 @@ class Lines:
         finally:
             for t in tasks:
                 t.cancel()
-
-
-@dataclass
-class FarNet(FaultyNet):
-    """A network whose nodes reach each other over ``lines`` alone: each pair has one connection, which the first of the two opens."""
-
-    lines: Lines = field(default_factory=Lines)
-
-    def _configure(self, node: Node, peers: str, extra: dict[tuple[str, str], str] | None = None) -> None:
-        super()._configure(node, peers, extra)
-        if extra is None:
-            far = ",".join(f"{self._node_id(o)}@127.0.0.1:{self.lines.between(node.index, o.index, o.p2p)}"
-                           for o in self.nodes if o.index > node.index)
-            super()._configure(node, "", {("p2p", "persistent_peers"): f'"{far}"',
-                                          ("p2p", "pex"): "false",  # else they tell each other their real addresses
-                                          ("consensus", "peer_gossip_sleep_duration"): '"100ms"'})  # as between machines
-
-    def close(self) -> None:
-        super().close()
-        self.lines.close()

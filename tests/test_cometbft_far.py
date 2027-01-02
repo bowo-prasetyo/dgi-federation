@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -15,14 +16,36 @@ if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
 import test_cometbft
-from far import FarNet, Lines
+from far import Lines
+from faulty import FaultyNet
 from test_cometbft import Chain, cfg, tasks  # noqa: F401  (fixtures)
 
+from dgi.cometbft.net import Node
 from dgi.consensus import ConsensusParams
 from dgi.registry import CODE_APPLIED
 
 ALL = range(4)
 DELAY, JITTER, LOSS = 0.08, 0.04, 0.01  # seconds each way, as between continents, and one packet in a hundred
+
+
+@dataclass
+class FarNet(FaultyNet):
+    """A network whose nodes reach each other over ``lines`` alone: each pair has one connection, which the first of the two opens."""
+
+    lines: Lines = field(default_factory=Lines)
+
+    def _configure(self, node: Node, peers: str, extra: dict[tuple[str, str], str] | None = None) -> None:
+        super()._configure(node, peers, extra)
+        if extra is None:
+            far = ",".join(f"{self._node_id(o)}@127.0.0.1:{self.lines.between(node.index, o.index, o.p2p)}"
+                           for o in self.nodes if o.index > node.index)
+            super()._configure(node, "", {("p2p", "persistent_peers"): f'"{far}"',
+                                          ("p2p", "pex"): "false",  # else they tell each other their real addresses
+                                          ("consensus", "peer_gossip_sleep_duration"): '"100ms"'})  # as between machines
+
+    def close(self) -> None:
+        super().close()
+        self.lines.close()
 
 
 def _heights(net) -> list[int]:
