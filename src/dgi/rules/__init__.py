@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..canonical import hash_value
+from ..canonical import canonical_bytes, hash_value
 
 GRANT_TTL = 10_000  # ledger heights a role grant stays valid (protocol-defined expiry, ADR 0001 §5)
 MAX_SEED_DELAY = 16
@@ -52,3 +52,15 @@ def operation_id(operation: Any, payload: Any) -> str:
 # \Z, not $: in Python, $ also matches before a final newline (ADR 0007 §42).
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+
+# What a registration and a synthesis may say at most in the texts that no rule reads (ADR 0007 §48).
+MAX_WORKFLOW_TYPE = 128  # characters
+MAX_ENVIRONMENT_BYTES = 4_096  # of a checker's environment in canonical JSON
+
+
+def check_environment(env: Any, who: str) -> None:
+    """A checker's environment names its software and dependencies, and is no place to keep other things."""
+    if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
+        raise RegistryError(f"{who} names its environment (software_hash, dependencies)")
+    if len(canonical_bytes(env)) > MAX_ENVIRONMENT_BYTES:
+        raise RegistryError(f"a checker's environment is longer than {MAX_ENVIRONMENT_BYTES} bytes (ADR 0007 §48)")

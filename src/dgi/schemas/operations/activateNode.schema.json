@@ -4,9 +4,10 @@
   "title": "activateNode",
   "description": "Activate a registered node, signed by its operator (ADR 0007 \u00a736).",
   "type": "object",
-  "additionalProperties": true,
+  "additionalProperties": false,
   "required": [
     "body",
+    "operation",
     "operator_signature"
   ],
   "properties": {
@@ -27,11 +28,10 @@
       }
     },
     "operation": {
-      "description": "Not read by the state machine; clients write the operation's name."
+      "const": "activateNode"
     },
     "operator_signature": {
       "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"
     }
-  },
-  "$comment": "The state machine reads only body and operator_signature: other fields are not read."
+  }
 }

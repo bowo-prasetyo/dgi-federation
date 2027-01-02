@@ -527,6 +527,8 @@ class NodeRules:
 
     def _validate_activate(self, payload: dict[str, Any]):
         body = payload.get("body")
+        if set(payload) != {"operation", "body", "operator_signature"} or payload["operation"] != "activateNode":
+            raise RegistryError("malformed activation")
         if not isinstance(body, dict) or not isinstance(body.get("node_id"), str):
             raise RegistryError("an activation carries a body naming its node")
         if set(body) != {"network_id", "node_id"}:  # as its schema says (ADR 0007 §41)

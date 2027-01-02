@@ -348,15 +348,17 @@ def test_any_member_can_reproduce_the_synthesis_and_it_is_recorded_once(pool_con
     other_env = build_synthesis(fed.registry.network_id, r.workflow_id, again["inputs"], again["record"],
                                 {**env, "dependencies": {**env["dependencies"], "sympy": "0.0-other"}},
                                 again["contents"])
-    fed.registry.submit_synthesis(other_env)
-    assert len(wf.syntheses) == 2  # recorded, environment named
-    assert fed.registry.state.records == records_before  # but not counted twice
+    assert fed.registry.submit_synthesis(other_env) is None  # the same record in another environment: one is enough (ADR 0007 §48)
+    assert wf.syntheses == [again] and fed.registry.state.records == records_before
 
 
-def test_synthesis_must_cite_the_assigned_contributions(pool_config, math_tasks):
+def test_synthesis_must_cite_the_assigned_contributions(pool_config, math_tasks, monkeypatch):
     fed = build_federation(pool_config, math_tasks[:2])
-    r = fed.workflow.run(math_tasks[0])
-    good = fed.registry.workflow(r.workflow_id).syntheses[0]
+    sent = []
+    with monkeypatch.context() as patch:
+        patch.setattr(fed.registry, "submit_synthesis", sent.append)  # not recorded yet: a workflow has one synthesis
+        fed.workflow.run(math_tasks[0])
+    [good] = sent
     bad = copy.deepcopy(good)
     bad["inputs"]["derivation"]["content_hash"] = bad["inputs"]["hypothesis"]["content_hash"]
     with pytest.raises(RegistryError, match="content hash does not match"):
@@ -367,8 +369,9 @@ def test_synthesis_must_cite_the_assigned_contributions(pool_config, math_tasks)
     with pytest.raises(RegistryError, match="not produced by the node holding that role"):
         fed.registry.submit_synthesis(swapped)
     no_env = {**copy.deepcopy(good), "checker_environment": {}}
-    with pytest.raises(RegistryError, match="checker environment"):
+    with pytest.raises(RegistryError, match="names its environment"):
         fed.registry.submit_synthesis(no_env)
+    fed.registry.submit_synthesis(good)
 
 
 # ---------------------------------------------------------------------------

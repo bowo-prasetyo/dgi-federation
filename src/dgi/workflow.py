@@ -421,8 +421,8 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
 
 def reproduce_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task, workflow_id: str, *,
                         allow_code_execution: bool, checker_environment: dict[str, Any]) -> dict[str, Any]:
-    """What any member would submit for a recorded workflow: the same payload if
-    the checker environment matches, so submitting it records nothing new."""
+    """What any member would submit for a recorded workflow: the same record, in this member's environment. A
+    workflow has one synthesis, so submitting it records nothing new (ADR 0007 §48)."""
     wf = registry.workflow(workflow_id)
     if not wf.syntheses:
         raise ValueError(f"workflow {workflow_id} has no recorded synthesis to reproduce")

@@ -98,7 +98,7 @@ def test_the_check_finds_a_handler_that_raises_on_a_malformed_copy(fed, monkeypa
 
     def careless(p):
         body = p.get("body")
-        if not isinstance(body, dict) or "n" not in body:
+        if set(p) != {"body"} or not isinstance(body, dict) or set(body) != {"network_id", "n"} or body["network_id"] != m.network_id:
             raise RegistryError("refused")
         if body["n"] + 1 != 2:  # raises TypeError when n is not a number
             raise RegistryError("refused")
@@ -107,6 +107,27 @@ def test_the_check_finds_a_handler_that_raises_on_a_malformed_copy(fed, monkeypa
     monkeypatch.setattr(m, "handlers", lambda: {"activateNode": careless})
     monkeypatch.setenv("DGI_CHECK_SCHEMAS", "0")  # this made-up payload fits no schema: check crashes alone
     with pytest.raises(AssertionError, match=r"activateNode with body/n = .* raised TypeError"):
+        check_malformed(m, "activateNode", payload)
+
+
+@pytest.mark.parametrize(("payload", "takes", "where"), [
+    ({"body": {"note": "x"}}, lambda p: set(p) == {"body"} and isinstance(p["body"], dict) and set(p["body"]) == {"note"}
+     and isinstance(p["body"]["note"], str), "body/note = "),
+    ({"body": {"list": ["x"]}}, lambda p: set(p) == {"body"} and isinstance(p["body"], dict) and set(p["body"]) == {"list"}
+     and isinstance(p["body"]["list"], list) and p["body"]["list"][:1] == ["x"], "body/list with "),
+    ({"body": {"n": 1}}, lambda p: set(p) == {"body"} and isinstance(p["body"], dict) and p["body"].get("n") == 1
+     and type(p["body"]["n"]) is int, "body with ")])
+def test_the_check_finds_a_text_without_a_limit(fed, monkeypatch, payload, takes, where):
+    """ADR 0007 §48: a handler that doesn't look at how long a text is, how much is in a list, or what else an object holds."""
+    def careless(p):
+        if not takes(p):
+            raise RegistryError("refused")
+        return lambda: None
+
+    m = fed.registry.machine
+    monkeypatch.setattr(m, "handlers", lambda: {"activateNode": careless})
+    monkeypatch.setenv("DGI_CHECK_SCHEMAS", "0")
+    with pytest.raises(AssertionError, match=f"activateNode with {where}a large text.* is accepted: what it says there has no limit"):
         check_malformed(m, "activateNode", payload)
 
 

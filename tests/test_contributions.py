@@ -229,10 +229,6 @@ def test_an_answer_counts_when_it_was_given_and_again_when_it_was_judged(cfg):
     ended = f.reg.height
     at = {what: [p["from"] for p in shows(f.fed, 1)["periods"] if work_of(p)["hypothesis", what]] for what in ("done", "passed")}
     assert at == {"done": [given], "passed": [judged]} and given < judged < ended
-    f.fed.workflow.checker_environment = {**f.fed.workflow.checker_environment, "software_hash": "sha256:" + "1" * 64}
-    f.reg.advance(3)
-    f.submit()  # a second synthesis, by another checker, judges nothing again
-    assert len(f.wf.syntheses) == 2
     assert [p["from"] for p in shows(f.fed, 1)["periods"] if work_of(p)["review", "right"]] == [ended]
 
 

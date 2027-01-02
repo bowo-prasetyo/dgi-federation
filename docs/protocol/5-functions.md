@@ -200,6 +200,8 @@ A contribution is a text that its node signed by its hash. It is read as JSON, h
 and its numbers' length; else any JSON that Python's `json` reads is fine, and for a key that is there twice, the last counts. What isn't a JSON
 object counts as `{}`.
 
+A text counts only if UTF-8 can hold it: one with half a surrogate pair (`"\ud800"`) is none. A whole pair is its character.
+
 `answer`, `error`, `own_answer`, `served_model` are texts, else null. `verdict` is `accept`, `reject` or `unclear`, else `unclear`.
 `concerns` is the list without what isn't a text, and `[]` if it isn't a list.
 

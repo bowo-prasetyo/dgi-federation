@@ -3560,3 +3560,36 @@ Some answers that agree are now recorded as undecided. On a task with a complete
 - **A search for more.** Each field of each operation that the tests of 21 modules apply, those inside signed bodies included and signed again, was replaced by 13 large or costly values (lists of 4,000, texts of 200,000 characters, towers of powers), and each validation was timed. Nothing else failed or hung. The slowest took 2.3 seconds, for 200,000 characters as a sealed task's `accepted_answers`, now refused. After that, time grew with the size of the operation. This was done once and isn't in CI, since it measures time.
 - It covers what one operation costs to validate. It doesn't cover how many operations someone may send, which only a mempool's size limits, and it isn't an audit.
 - **The suite.** In processes: 3,203 passed, 1 skipped, and 2 failed, run four at a time. One failed because this fix had changed a message of the tests' own check; it passes since that was put right. The other is a time budget (252 ms against 250 ms) that passes on its own. With CometBFT: 264 passed.
+
+## 48. Fix: a text that UTF-8 can't hold stops no node, and nobody fills the state for nothing
+
+**Status: Proposed** (2027-01-02), built. The owner asked for the three fixes on 2027-01-02. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes Amendment 13 (§30.8 item 2): a workflow has one synthesis. No network that matters is running.
+
+### 48.1 The faults
+
+1. **An answer that UTF-8 can't hold stopped every node.** JSON can write half of a surrogate pair, `"\ud800"`, in plain ASCII. So a node could sign such an answer, and the operation that carried it was valid. Read as JSON (§47), the answer became a text that has no UTF-8 encoding. Two checkers had to let it pass, and its requester had to miss the synthesis. `missedSynthesis` then put the answer itself into the state, and no node could work out the block's app hash. In the state machine in processes, the node stopped there. It would stop again each time, since the block holds the operation. Where the genesis names no checker operators, the two checkers can be anyone.
+2. **A workflow took any number of syntheses.** `recordSynthesis` needs no signature, and its `checker_environment` could hold anything. Each copy with another environment was recorded, even after the workflow had ended. Twenty copies of 1 MB each were kept in the state until the workflow retired.
+3. **A registration took a text of any length.** With guests, a stranger with a new key registered a workflow whose `workflow_type` was 1 MB long, and the state kept it. One of 20 MB passed the check.
+4. **So did other places.** A search (48.3) found them: a checkpoint's `format`, `content_location`, `artifact_type`, `nonce`, `agent_id`, `method_reference` and `workflow_type`; a node's infrastructure; a checker's environment; a registration's `comparison` and `fixed_roles`; a synthesis's `method_reference` and `inputs`; and what the envelopes of `activateNode` and `registerWorkflow` said beside what was signed. A node's infrastructure is copied into the pool of every workflow.
+
+### 48.2 The rules
+
+1. **A text with half a surrogate pair counts as not given,** wherever a contribution is read (`dgi.operations.read_contribution`). An answer that has one is no answer, and fails its check. A whole pair is the character that it stands for, as before.
+2. **A workflow has one synthesis.** A second is refused, whatever it names. Amendment 13 kept the ids of all syntheses, so that one from another environment could be recorded beside the first (ADR 0001 §8). Since §11.5.2, the state machine recomputes the record itself, so the second could differ in nothing but the environment that it names. The state no longer has `synthesis_ids`. A member that submits the same record later, or at the same time as another, is told that it is there and not that it failed.
+3. **Five operations have a largest size,** 8,192 bytes of their payload in canonical JSON: `registerNode`, `updateProvenance`, `registerChecker`, `registerWorkflow` and `recordCheckpoint`. They have the texts that describe something and that no rule reads. The largest registration in any config here has 1,802.
+4. **Of these, two are shorter still:** `workflow_type` has at most 128 characters, and a checker's environment, in `registerChecker` and in `recordSynthesis`, at most 4,096 bytes.
+5. **Nothing is taken that nobody reads:** a synthesis's `method_reference` is the method's own, each of its `inputs` has exactly its two fields, and `activateNode` and `registerWorkflow` have exactly their fields, `operation` being the operation's name.
+
+What a rule has to read whole has no limit here but the block's: answers and the other contents, the checks of a task, sealed tasks. A node, a requester with an operator or a supplier has to have bound itself to each by its hash.
+
+### 48.3 The checks
+
+- `tests/test_free_text.py`: the answer of fault 1, in the whole state machine; one synthesis, also when two members submit at once; each limit, at its edge and one over it.
+- **Every test looks for more.** The copies of §37 and §41, made of the first operation of each kind in each test module, now also have a text of 20,000 characters in the place of each text, behind it, in each list, and as a field and a field's name in each object. No such copy may be accepted. Before this fix, the suite found the places of 48.1 item 4 that way, and nothing else.
+- It can't see a text whose hash stands beside it in the same payload, such as a node's model. The size of item 3 covers those, and has its own test.
+- **Found on the way:** `tests/test_trial_report.py` took one operator for the newcomer whose node does work. Who is drawn follows from the network's name, and the name from the hash of the source, so a change of the source could fail it by chance, as it did once here. It now takes a node that was drawn.
+- **The suite.** RESULTS
+
+### 48.4 What it doesn't cover
+
+How many operations someone may send, which only the mempool and the block limit, and in a network with a coin the price. Nor the reports and tools outside the state machine: those that read a contribution do it by rule 1.

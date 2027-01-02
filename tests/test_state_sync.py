@@ -148,7 +148,6 @@ def test_a_restored_node_and_a_replaying_node_agree_on_every_later_block(run, re
 def test_every_collection_round_trips_with_its_types():
     s = populated()
     s.workflows["wf-1"].withdrawn_operators = {"op-1", "op-2"}
-    s.workflows["wf-1"].synthesis_ids = {"syn-1"}
     s.workflows["wf-1"].grants = {"g-1": {"node_id": "node-1"}}
     meta, chunks = make_snapshot(s, chain_id="c", genesis_hash="g", height=7, block_hash=GENESIS_HASH)
     assert all(getattr(s, name) for name in COLLECTIONS)  # every collection holds something

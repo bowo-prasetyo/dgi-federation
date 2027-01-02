@@ -50,15 +50,11 @@ states what is read and no more.
 
 | Operation | Field | What the state machine reads |
 | --- | --- | --- |
-| `activateNode` | the payload's other fields, `operation` | only `body` and `operator_signature` |
-| `registerWorkflow` | `operation` | that it is present, not its value |
-| `registerChecker` | `environment` | that it names `software_hash` and `dependencies`, not their values (the body is signed) |
-| `recordSynthesis` | `checker_environment` | that it names `software_hash` and `dependencies`, not their values |
-| `recordSynthesis` | `method_reference` | that it is present, not its value |
-| `recordSynthesis` | each of `inputs` | its `checkpoint_id` and `content_hash`; other fields are ignored |
+| `registerChecker` | `environment` | that it names `software_hash` and `dependencies`, not their values (the body is signed), and its size |
+| `recordSynthesis` | `checker_environment` | that it names `software_hash` and `dependencies`, not their values, and its size |
 
-The state machine makes no decision on any of them, and records them as sent. Tightening any of
-them would be a rule change, so it is left for a decision.
+The state machine makes no decision on them, and records them as sent. ADR 0007 §48 limited their size and closed the other
+places that were listed here. It also limits the size of five whole payloads, which a schema can't say.
 
 ## How they were made, and what they don't cover
 

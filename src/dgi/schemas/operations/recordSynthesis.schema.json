@@ -17,7 +17,7 @@
   ],
   "properties": {
     "checker_environment": {
-      "description": "The checker environment the synthesis names. The state machine checks only that it names software_hash and dependencies, not their values.",
+      "description": "The checker environment the synthesis names, at most 4,096 bytes in canonical JSON (ADR 0007 §48). The state machine checks only its size and that it names software_hash and dependencies, not their values.",
       "type": "object",
       "additionalProperties": true,
       "required": [
@@ -51,7 +51,7 @@
       "properties": {
         "corroboration": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "required": [
             "checkpoint_id",
             "content_hash"
@@ -64,11 +64,11 @@
               "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
             }
           },
-          "description": "The role's checkpoint and its content hash; other fields are not read."
+          "description": "The role's checkpoint and its content hash."
         },
         "derivation": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "required": [
             "checkpoint_id",
             "content_hash"
@@ -81,11 +81,11 @@
               "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
             }
           },
-          "description": "The role's checkpoint and its content hash; other fields are not read."
+          "description": "The role's checkpoint and its content hash."
         },
         "hypothesis": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "required": [
             "checkpoint_id",
             "content_hash"
@@ -98,11 +98,11 @@
               "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
             }
           },
-          "description": "The role's checkpoint and its content hash; other fields are not read."
+          "description": "The role's checkpoint and its content hash."
         },
         "review": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "required": [
             "checkpoint_id",
             "content_hash"
@@ -115,12 +115,12 @@
               "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/sha256"
             }
           },
-          "description": "The role's checkpoint and its content hash; other fields are not read."
+          "description": "The role's checkpoint and its content hash."
         }
       }
     },
     "method_reference": {
-      "description": "The synthesis method's reference; required, but not read."
+      "const": "dgi.workflow.synthesize@dgi-phase1/hypothesis-review-derivation-synthesis@0.2"
     },
     "network_id": {
       "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"

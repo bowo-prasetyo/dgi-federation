@@ -15,7 +15,7 @@ from ..keys import verify
 from ..operations import checks_commitment, read_contribution
 from ..state import WorkflowState
 from ..verification import CheckResult, comparison_task
-from . import _IDENTIFIER, GRANT_TTL, RegistryError
+from . import _IDENTIFIER, GRANT_TTL, RegistryError, check_environment
 
 # Commit and reveal (ADR 0007 §7, §11.3 to §11.5). A salt shorter than this is refused: a check
 # on mistakes, not on entropy (§11.5.1 item 6).
@@ -254,8 +254,7 @@ class CommitRevealRules:
         if self.checker_operators and self.key_of_operator(op) != okey:  # type: ignore[attr-defined]
             raise RegistryError(f"operator {op} is listed with a different key (Amendment 10)")
         env = body["environment"]
-        if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
-            raise RegistryError("a checker names its environment (software_hash, dependencies)")
+        check_environment(env, "a checker")
         if not isinstance(okey, str) or not verify(okey, self.network_id, "registerChecker", body,
                                                    payload["operator_signature"]):
             raise RegistryError("invalid operator signature")
