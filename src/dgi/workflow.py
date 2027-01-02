@@ -53,11 +53,12 @@ from . import acceptance, schemas, selection
 from .affiliations import UNDECLARED
 from .artifacts import ArtifactStore, SignedArtifact, artifact_of
 from .beacon import DRAW, POINTS, build_round, relayable_rounds
-from .canonical import hash_value, parse_json
+from .canonical import hash_value
 from .gateway import Collected, GatewayRefused
 from .incidents import STOPPED, open_work_stopped
 from .keys import KeyPair
 from .node import METHOD_REFERENCE, WORKFLOW_TYPE, FederationNode
+from .operations import read_contribution
 from .registry import (
     LocalRegistry,
     RegistryError,
@@ -80,12 +81,14 @@ from .tasks import Task
 from .transport import LocalBus, TransportError
 from .verification import (
     CheckResult,
-    answers_equivalent,
+    agreement,
+    can_differ,
     check,
     check_is_derivable,
     comparison_spec,
     comparison_task,
 )
+from .verification.bounded import Beacon
 
 SYNTHESIS_METHOD = "dgi.workflow.synthesize@" + METHOD_REFERENCE
 UNREADABLE = "unavailable"  # a contribution could not be read from any gateway (ADR 0013 §3.2 item 10)
@@ -124,7 +127,8 @@ class WorkflowResult:
 SELF_CONTRADICTION = "self_contradiction"
 
 
-def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str | None) -> dict[str, Any]:
+def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str | None, *,
+                     beacon: Beacon | None = None) -> dict[str, Any]:
     """The verdict the protocol records, and the model's own verdict, with the rule that changed it, if any.
 
     The review prompt asks the reviewer to work the task out before comparing
@@ -138,7 +142,7 @@ def effective_review(task: Task, review: dict[str, Any], hypothesis_answer: str 
     verdict = review.get("verdict", "unclear")
     own = review.get("own_answer") or None
     out = {"verdict": verdict, "model_verdict": verdict, "rule": None}
-    if verdict == "reject" and own is not None and answers_equivalent(task, own, hypothesis_answer) is True:
+    if verdict == "reject" and own is not None and agreement(task.verifier, own, hypothesis_answer, beacon=beacon) is True:
         out.update(verdict="unclear", rule=SELF_CONTRADICTION)
     return out
 
@@ -155,7 +159,8 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
                acceptance_policy: dict[str, str] | None = None,
                corroboration: dict[str, Any] | None = None, corroboration_asked: bool = False,
                third_reasons: list[str] | None = None,
-               outcomes: dict[str, dict[str, Any]] | None = None, validate: bool = True) -> dict[str, Any]:
+               outcomes: dict[str, dict[str, Any]] | None = None, validate: bool = True,
+               beacon: Beacon | None = None) -> dict[str, Any]:
     """Apply the Phase 1 status rules. Pure function: same inputs, same record.
 
     ``derivation_independence`` is :func:`dgi.diversity.independence` for the
@@ -185,13 +190,17 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
 
     ``outcomes`` says how each check outcome was settled (ADR 0007 §6.3): derived, recomputed by
     the state machine, or attested by checkers. It goes in the record as it is.
+
+    ``beacon``: the round that formulas with variables are compared with, if the workflow has one. Whether answers agree is
+    worked out in bounded work (:func:`dgi.verification.agreement`), so it can stay undecided. Two answers that passed a
+    partial check then support nothing: they may differ (ADR 0007 §47).
     """
     h, d = hypothesis.get("answer"), derivation.get("answer")
-    agrees = answers_equivalent(task, h, d)
+    agrees = agreement(task.verifier, h, d, beacon=beacon)
     dissent: list[str] = []
     limitations: list[str] = []
     accepted, accepted_from = None, None
-    eff = effective_review(task, review, h)
+    eff = effective_review(task, review, h, beacon=beacon)
     verdict = eff["verdict"]
     weakened = bool(role_assignment and role_assignment["weakened"])
 
@@ -199,6 +208,11 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         status = "disputed"
         dissent.append("hypothesis and independent derivation both passed a partial objective check but disagree; "
                        "the check cannot tell which (if either) is right")
+    elif hyp_check.outcome == "passed" and der_check.outcome == "passed" and agrees is None and not hyp_check.complete \
+            and can_differ(task.verifier):
+        status = "inconclusive"
+        limitations.append("hypothesis and independent derivation both passed a partial objective check, and whether they "
+                           "agree was not decided; the check cannot tell which (if either) is right")
     elif hyp_check.outcome == "passed":
         accepted, accepted_from = h, "hypothesis"
         status = "supported"
@@ -288,7 +302,7 @@ def synthesize(task: Task, *, hypothesis: dict[str, Any], derivation: dict[str, 
         third_answer = (corroboration or {}).get("answer")
         third_entry = {"answer": third_answer,
                        "agrees": bool(accepted is not None and third_answer is not None
-                                      and answers_equivalent(task, accepted, third_answer) is True)}
+                                      and agreement(task.verifier, accepted, third_answer, beacon=beacon) is True)}
         if third_reasons:  # one owner with a solver, since it was drawn: its agreement counts for nothing
             third_entry["not_independent"] = third_reasons
     decision = acceptance.entry(acceptance.DEFAULT if acceptance_policy is None else acceptance_policy,
@@ -381,7 +395,7 @@ def synthesis_from_contents(registry: LocalRegistry, wf: Any, task: Task, conten
         acceptance_policy=acceptance.policy_of(wf.requirements),
         corroboration=content.get(selection.CORROBORATION),
         corroboration_asked=wf.corroboration is not None, third_reasons=known.get("third"),
-        outcomes=registry.settlement_of(wf), validate=validate,
+        outcomes=registry.settlement_of(wf), validate=validate, beacon=registry.points_beacon(wf),
     )
 
 
@@ -395,7 +409,7 @@ def compute_synthesis(registry: LocalRegistry, store: ArtifactStore, task: Task,
     record names (ADR 0001 §8).
     """
     wf = registry.workflow(workflow_id)
-    content = {role: parse_json(text) for role, text in input_contents(store, inputs).items()}
+    content = {role: read_contribution(text) for role, text in input_contents(store, inputs).items()}
     if wf.checks is not None:  # a real check: the outcomes the ledger settled (ADR 0007 §11.5.2 item 4)
         settled = registry.settled_checks(wf)
         hyp_check, der_check = settled["hypothesis"], settled["derivation"]
@@ -674,9 +688,11 @@ class Workflow:
         if self.others_check:
             self._await_checkers(wid)
             return
+        if not self.checkers:
+            return
         outcomes = {}
         for role in cr["attest_roles"]:
-            answer = parse_json(cr["answers"][role]["text"]).get("answer")
+            answer = read_contribution(cr["answers"][role]["text"])["answer"]
             outcomes[role] = check_result_dict(check(task, answer, allow_code_execution=self.allow_code_execution))
         for checker_id, key in self.checkers:
             cr = self.registry.workflow(wid).checks
@@ -815,7 +831,7 @@ class Workflow:
                                        allow_code_execution=self.allow_code_execution)
         self.registry.submit_synthesis(build_synthesis(self.registry.network_id, wid, inputs, record,
                                                        self.checker_environment, input_contents(contents, inputs)))
-        content = {role: parse_json(contents.get(art.content_hash).decode("utf-8")) for role, (art, _) in arts.items()}
+        content = {role: read_contribution(contents.get(art.content_hash).decode("utf-8")) for role, (art, _) in arts.items()}
         return WorkflowResult(
             workflow_id=wid, task_id=task.task_id, record=record,
             checkpoint_ids=[cp for _, cp in arts.values()],

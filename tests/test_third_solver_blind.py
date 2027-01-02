@@ -305,6 +305,20 @@ def test_a_false_claim_charges_the_requester_and_no_node(nocheck):
     f.reg.verify_log()
 
 
+@pytest.mark.parametrize("answer", [5, None, ["x"]])
+def test_a_third_solver_that_signs_no_answer_disproves_nothing(nocheck, answer):
+    """Its answer is not text, or missing: it did not agree. The synthesis can still be recorded, so the claim is proved
+    (ADR 0007 §47). Before, every synthesis was refused, and the requester was charged with a claim it could not prove."""
+    flow = Flow(federation(nocheck[:1], right), nocheck[0])
+    flow.draw()
+    third = flow.third(answer)
+    flow.reg.record_checkpoint(third.checkpoint)
+    flow.reg.submit_synthesis(flow.synthesis(third))
+    record = flow.wf.syntheses[0]["record"]
+    assert record["corroboration"] == {"answer": None, "agrees": False} and record["accepted_answer"] is None
+    assert flow.wf.claim["outcome"] == "proved" and flow.tally == {"made": 1, "bad": 0}
+
+
 def test_a_claim_never_proved_charges_the_requester_and_no_node(nocheck):
     f = Flow(federation(nocheck[:1], right), nocheck[0])
     f.draw()

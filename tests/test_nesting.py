@@ -34,6 +34,7 @@ from dgi.snapshot import (
     make_snapshot,
     parse_metadata,
 )
+from dgi.workflow import compute_synthesis
 
 NET = "nesting-net"
 
@@ -167,18 +168,19 @@ def _sign_deep_answer(run, role, monkeypatch):
     assert run.text(role) == DEEP
 
 
-def test_a_deeply_nested_signed_answer_is_an_answer_no_comparison_covers(cfg, tasks, monkeypatch):  # noqa: F811
-    """As any text that is not a JSON object: it is published, and the comparison leaves it to the checkers."""
+def test_a_deeply_nested_signed_answer_is_no_answer(cfg, tasks, monkeypatch):  # noqa: F811
+    """As any text that is not a JSON object: it is published, and it says nothing (ADR 0007 §47)."""
     run = Run(cfg, tasks)
     run.solve("hypothesis")
     _sign_deep_answer(run, "derivation", monkeypatch)
     run.review()
     run.reveal(["hypothesis", "derivation"])
     run.reg.advance(3)
-    assert "derivation" in run.cr["attest_roles"]
+    assert "derivation" not in run.cr["attest_roles"]
+    assert run.cr["outcomes"]["derivation"]["result"]["detail"] == "no answer produced"
 
 
-def test_deeply_nested_contents_are_refused(cfg, tasks, monkeypatch):  # noqa: F811
+def test_deeply_nested_contents_say_nothing(cfg, tasks, monkeypatch):  # noqa: F811
     """The operations that carry signed contents: a synthesis, and the third solver's assignment."""
     run = Run(cfg, tasks, register=False)
     run.task = next(t for t in tasks if t.verifier["type"] == "none")
@@ -193,8 +195,11 @@ def test_deeply_nested_contents_are_refused(cfg, tasks, monkeypatch):  # noqa: F
     inputs = {role: {"checkpoint_id": cp, "content_hash": art.content_hash} for role, (art, cp) in run.arts.items()}
     contents = {role: run.text(role) for role in run.arts}
     machine = run.reg.machine
-    with pytest.raises(RegistryError, match="derivation content is not JSON"):
+    with pytest.raises(RegistryError, match="does not follow from the signed contents"):
         machine._check_substance(run.wf, {"inputs": inputs, "contents": contents, "record": {}})
+    record = compute_synthesis(run.reg, run.fed.store, run.task, run.wid, inputs, allow_code_execution=False)
+    assert record["status"] == "inconclusive" and record["derivation_agrees"] is None
+    machine._check_substance(run.wf, {"inputs": inputs, "contents": contents, "record": record})  # so the work can end
 
 
 def test_the_rules_parse_no_text_uncounted():

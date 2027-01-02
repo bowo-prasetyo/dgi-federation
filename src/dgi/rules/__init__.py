@@ -27,6 +27,16 @@ class CapError(RegistryError):
     same request may be submitted again once a role closes (§11.2 item 4)."""
 
 
+class Unforeseen(RegistryError):
+    """A rule met something in a payload that it did not expect, and failed on it (ADR 0007 §47). The operation is refused,
+    since validating it changed nothing. It is still a fault in the rule: the tests let none pass."""
+
+
+# What a rule can raise on a payload of an unexpected shape, and every validator alike. Not an error of the machine it runs on
+# (memory, recursion), nor a RuntimeError, by which the rules say that the state itself is wrong: those stop the node.
+UNFORESEEN = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError)
+
+
 # Operations that may carry only their request (§11.2), and the fields of the request.
 REQUEST_FIELDS = {
     "roleAssignment": {"network_id", "workflow_id"},

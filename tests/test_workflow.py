@@ -226,8 +226,10 @@ def test_skipped_check_never_supports(task_map):
 @pytest.mark.parametrize("task_id, hyp, review, verdict", [
     # Rejects [2, 3] while its own answer is [3, 2]: the same roots, so it contradicts itself.
     ("math-005", "[2, 3]", {"verdict": "reject", "own_answer": "[3, 2]"}, "unclear"),
-    # Antiderivatives are compared up to a constant.
-    ("math-001", "x*sin(x) + cos(x)", {"verdict": "reject", "own_answer": "x*sin(x) + cos(x) + 7"}, "unclear"),
+    # The same formula, written another way.
+    ("math-001", "x*sin(x) + cos(x)", {"verdict": "reject", "own_answer": "$x \\cdot \\sin(x)  + cos(x)$"}, "unclear"),
+    # They differ by a constant, which the state machine doesn't work out (ADR 0007 §47): the rejection stands.
+    ("math-001", "x*sin(x) + cos(x)", {"verdict": "reject", "own_answer": "x*sin(x) + cos(x) + 7"}, "reject"),
     # A wrong hypothesis that matches the reviewer's own (wrong) answer: still a contradiction.
     ("math-005", "[-2, -3]", {"verdict": "reject", "own_answer": "[-3, -2]"}, "unclear"),
     # Its own answer differs: the rejection stands, right or wrong.
@@ -373,9 +375,11 @@ def test_correlated_nodes_never_agree(tasks, task_map):
 # (PHASE1_DESIGN §4 as it stood before 'agreed'), whatever the review says.
 
 def _phase1_rule(hyp_check, der_check, agrees, independent):
-    """The status table before ADR 0002 Part B, for tasks with a check."""
+    """The status table before ADR 0002 Part B, for tasks with a check, and one row of ADR 0007 §47."""
     if hyp_check.outcome == der_check.outcome == "passed" and agrees is False and not hyp_check.complete:
         return "disputed", None
+    if hyp_check.outcome == der_check.outcome == "passed" and agrees is None and not hyp_check.complete:
+        return "inconclusive", None  # since ADR 0007 §47: they may differ
     if hyp_check.outcome == "passed":
         return ("reproduced" if der_check.outcome == "passed" and independent else "supported"), "hypothesis"
     if hyp_check.outcome == "failed":

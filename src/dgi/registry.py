@@ -116,8 +116,10 @@ from .rules import (  # noqa: F401 (re-exported: moved from here, ADR 0007 §3)
     MAX_SEED_DELAY,
     MIN_ATTESTATIONS,
     REQUEST_FIELDS,
+    UNFORESEEN,
     CapError,
     RegistryError,
+    Unforeseen,
     operation_id,
 )
 from .rules.calibration import (  # noqa: F401 (re-exported)
@@ -750,8 +752,13 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         handler = self._handler(operation)
         if not isinstance(payload, dict):
             raise RegistryError(f"the payload of {operation} is not an object")
-        commit = handler(payload)
-        self.not_away(operation, payload)
+        try:
+            commit = handler(payload)
+            self.not_away(operation, payload)
+        except RegistryError:
+            raise
+        except UNFORESEEN as e:
+            raise Unforeseen(f"malformed {operation}: {type(e).__name__}") from e
         return commit
 
     def _handler(self, operation: Any):

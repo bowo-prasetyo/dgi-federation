@@ -6,6 +6,7 @@ import json
 import re
 from functools import cache, lru_cache
 from importlib import resources
+from itertools import islice
 from typing import Any
 
 from jsonschema import Draft202012Validator, ValidationError, validators
@@ -13,6 +14,9 @@ from referencing import Registry, Resource
 
 SCHEMA_NAMES = ("checkpoint", "capability_grant", "node_registration", "provenance_update", "verification_record",
                 "operation_common", "gateway_request", "incident_record", "node_message", "message_collection", "copy_request")
+
+
+MAX_ERRORS = 20  # a large payload can have as many as it has items, and finding each takes time (ADR 0007 §47)
 
 
 class SchemaError(ValueError):
@@ -49,9 +53,17 @@ def _pattern(validator, pattern, instance, schema):
         yield ValidationError(f"{instance!r} does not match {pattern!r}")
 
 
+def _unique(validator, unique, instance, schema):
+    if unique and validator.is_type(instance, "array") and \
+            len({json.dumps(item, sort_keys=True) for item in instance}) != len(instance):
+        yield ValidationError("has an item twice")
+
+
+# ``uniqueItems`` is ours too: the stock one compares each item with each other, so an unsigned operation of 38 KB took a
+# validator 9 seconds, and one of ten times the size a hundred times as long (ADR 0007 §47).
 # Draft 2020-12, with ``pattern`` as the specification means it: Python's ``re`` lets ``$`` match before a
 # final newline, so the stock validator took ``"node-1\n"`` as an identifier (ADR 0007 §42).
-Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
+Validator = validators.extend(Draft202012Validator, {"pattern": _pattern, "uniqueItems": _unique})
 
 
 @lru_cache(maxsize=None)
@@ -70,8 +82,8 @@ def _validator(name: str) -> Draft202012Validator:
 
 
 def validate(name: str, payload: Any) -> None:
-    """Raise :class:`SchemaError` listing every violation, or return None."""
-    errors = sorted(_validator(name).iter_errors(payload), key=lambda e: list(e.absolute_path))
+    """Raise :class:`SchemaError` listing the first ``MAX_ERRORS`` violations, or return None."""
+    errors = sorted(islice(_validator(name).iter_errors(payload), MAX_ERRORS), key=lambda e: list(e.absolute_path))
     if errors:
         lines = [f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}" for e in errors]
         raise SchemaError(f"{name} payload invalid:\n  " + "\n  ".join(lines))

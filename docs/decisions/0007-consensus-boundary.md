@@ -346,7 +346,7 @@ Nothing from a block reaches disk until its `Commit`, and nothing from a block i
 Inside `FinalizeBlock` there are two kinds of failure, and they are handled differently.
 
 - **A `RegistryError`** is a rejection by a protocol rule. It is deterministic, so the operation is recorded as rejected with its code and has no effect (§3.4).
-- **Any other exception stops the node.** It is never recorded as a rejection, and nothing from the block is written. An unexpected error (a bug, memory running out, a library difference) need not happen on every validator. Recording it as a rejection would make validators disagree without anyone noticing. Stopping is visible, and the app-hash check (§10.3 item 5) catches anything else.
+- **Any other exception stops the node.** (§47.2 item 5 changes this for errors that a payload alone causes while it is validated.) It is never recorded as a rejection, and nothing from the block is written. An unexpected error (a bug, memory running out, a library difference) need not happen on every validator. Recording it as a rejection would make validators disagree without anyone noticing. Stopping is visible, and the app-hash check (§10.3 item 5) catches anything else.
 
 ### 10.6 Deadlines and the proposer (amends ADR 0004 §6)
 
@@ -1537,7 +1537,7 @@ Settlement, checkers, the bounded comparison, the identity test, records updatin
 ### 24.1 What is built
 
 1. **The bounded comparison** (§7.3, §11.5; `dgi.verification.bounded`). The state machine does not call today's `check` or sympy's solver. It has its own parser, evaluator and step counter:
-   - **What it covers.** `sympy_equivalent` (without a required form other than expanded) and `integer_condition`. Every other comparison type, and pytest, is left to attestation. An answer that is not text is left to attestation. An empty answer fails `exact`, as today's check fails it.
+   - **What it covers.** `sympy_equivalent` (without a required form other than expanded) and `integer_condition`. Every other comparison type, and pytest, is left to attestation. An answer that is not text is left to attestation (since §47: it is no answer, and fails). An empty answer fails `exact`, as today's check fails it.
    - **Input limits, before any work.** The text passes today's limits and allow-lists (`math_sympy.prepare`, split out of `safe_parse`). Then: literals of at most 40 digits; an exponent only as an integer literal, of absolute value at most 64; at most 512 nodes and depth 64; no implicit products (they are not covered, rather than guessed). An expression outside these is not covered, and left to attestation. One that today's check calls unparseable fails, with today's detail.
    - **Work counted in steps, not time.** Values are exact rationals, kept as unreduced pairs of integers. Each arithmetic operation costs steps by the bit lengths of its operands, and a power costs its square-and-multiply steps. At 10⁸ steps the comparison stops and the check is left to attestation, at the same step in every copy. A zero division, or a negative power of zero, is not covered either.
    - **The identity test** (§11.5.1). With variables, the comparison bounds the total degree D of the numerator of f − g (the table of §11.5.1 item 2, with `degree_bound`), refuses D above 2¹⁰, and evaluates both sides at t = 2 points of 64 bits each, drawn by SHA-256 from the network id, the workflow id, r\* and the point and variable indexes, each field length-prefixed. All points are evaluated before deciding. A difference at any point settles `exact` not equal; equality at every point settles `identity_test`, with D, t and log₂ ε = t·(log₂ D − 64) in the outcome; D = 0 settles `exact`. Without variables there are no points, and the comparison is `exact`.
@@ -3517,3 +3517,45 @@ The state and every app hash are the same as before. Only what CometBFT is told 
 - `Chain.consensus_takes` in `tests/test_validators.py` applies the updates of each block as CometBFT does, with both of its refusals, and compares what it then has with the state. It runs after every block in the tests of validators, admissions, seats, members, rule changes, nodes and leaving, random runs included.
 - `test_a_suspended_validator_that_exits…` (exit and removal), `test_a_new_key_that_exits_or_changes_again…`.
 - On real nodes: the double-sign test now goes on with the exit of the suspended validator, and `tests/test_cometbft_leaving.py` has a new key and a leaving in one block.
+
+## 47. Fix: nothing that others write stops a validator, by how long it takes to work out or by its shape
+
+**Status: Proposed** (2027-01-02), built with this record. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes what a synthesis says of some answers, and one decision of §10.5 (47.2 item 5). No network that matters is running.
+
+### 47.1 The faults
+
+1. **Whether two answers agree was worked out with sympy.** §11.5 bounded the comparison that *checks* an answer. The synthesis also compares the two answers with each other, and the reviewer's own answer with the hypothesis, and that still called sympy's parser and `simplify`, which nothing bounds. ADR 0006 has every validator repeat it. A reviewer that signed `9**9**9**9` as its own answer stopped every validator that saw the synthesis, and again each time it was started, once the operation was in a block. It needed one role in one workflow and no one's help.
+2. **A number was read at its exact value.** `1e100000000` as the answer to an ordinary question is 11 characters and a hundred million digits. Either solver could do it, without any check in the task.
+3. **The requester's checks were read at the end of a block as if they had the right shape.** Revealed checks without an `expression`, or with a number in its place, raised an error there, where no operation can be refused, and stopped every validator. The commitment had hidden them until then.
+4. **The schema library compares each item of a list with each other.** An unsigned `recordCheckpoint` of 38 KB took each validator 9 seconds, before any signature was looked at, and the time grew with the square of the size.
+5. **A contribution of an odd shape held up its workflow.** If a reviewer's concerns weren't a list of texts, or a solver's text wasn't a JSON object, every synthesis was refused. Without a check, such work never ended. With a third solver, the requester was charged with a claim that it couldn't prove.
+
+The tests of §37 and §41 change the shape of every field, but not what lies in a text that a node signed, and they give it no large values.
+
+Faults 1 and 3 were reproduced in the whole state machine, 2 and 4 in the function that it calls.
+
+### 47.2 The rules
+
+1. **Agreement is worked out in bounded work, without sympy** (`dgi.verification.agreement`):
+   - Two texts that are the same, once both are in one notation and without spaces that say nothing, agree.
+   - Formulas and integers are compared as §11.5 compares a check, with at most 10^7 steps instead of 10^8, and with the workflow's own round where they have variables. Without a round, that isn't decided.
+   - Lists of roots are compared as sets of exact values, at most 32 in each.
+   - Two antiderivatives can only be found equal. If they aren't, they may still differ by a constant, so that isn't decided.
+   - Everything else isn't decided: a function such as `sin(x)` written in two ways, a decimal in a formula, a root with a square root. The record says `derivation_agrees: null`, as it did for an answer that couldn't be read.
+2. **If both answers passed a partial check and whether they agree isn't decided, the status is `inconclusive`** and nothing is accepted. Before, such a pair was `supported` or `reproduced`. Where the check is complete, nothing changes, and programs are never compared, as before.
+3. **A number with an exponent above 1,000, either way, can't be read as a number.**
+4. **A contribution is read field by field** (`dgi.operations.read_contribution`). A field of another kind than it should be counts as not given, and a text that isn't a JSON object says nothing. An answer that isn't text is then no answer, and fails its check. The rule of §24.1 item 1 and §43 item 2, that it goes to the checkers, no longer holds. A third solver without an answer didn't agree. So every workflow can end.
+5. **A rule that fails on a payload refuses it.** If validating an operation raises a `TypeError`, `ValueError`, `LookupError`, `AttributeError` or `ArithmeticError`, the operation is refused with code 1. §10.5 had any such error stop the node, lest validators disagree and nobody notice. But validating changes nothing, these errors follow from the payload and the state alone, and if validators did disagree, the next block's results hash and app hash would show it. What says nothing about the payload still stops the node: too little memory, too deep a recursion, a `RuntimeError` of the rules, and any error while a validated change is made or at the end of a block. This is a net, not a way to write rules: the tests of §37 and §41 fail if an operation is caught in it.
+6. **Checks of the wrong shape are left to the checkers,** at the end of the block.
+7. **The schemas' `uniqueItems` looks at each item once,** and a schema check stops after 20 errors. `accepted_answers` of a sealed task is a list.
+
+### 47.3 What it costs
+
+Some answers that agree are now recorded as undecided. On a task with a complete check this changes neither the status nor what is accepted. It does mean that a reviewer who rejects an answer equal to its own isn't always found out (a rejection then stands that was `unclear` before), which counts in its record. On a task with a partial check of roots it can turn an accepted answer into `inconclusive`. Evaluations outside the state machine still compare with sympy.
+
+### 47.4 The checks
+
+- `tests/test_bounded_work.py`: each fault above, with sympy replaced by functions that fail; what is said of 23 pairs of answers; the net, and what passes through it.
+- `tests/test_third_solver_blind.py::test_a_third_solver_that_signs_no_answer_disproves_nothing`, and the two tests of signed answers in `tests/test_nesting.py`, which now expect rule 4.
+- **A search for more.** Each field of each operation that the tests of 21 modules apply, those inside signed bodies included and signed again, was replaced by 13 large or costly values (lists of 4,000, texts of 200,000 characters, towers of powers), and each validation was timed. Nothing else failed or hung. The slowest took 2.3 seconds, for 200,000 characters as a sealed task's `accepted_answers`, now refused. After that, time grew with the size of the operation. This was done once and isn't in CI, since it measures time.
+- It covers what one operation costs to validate. It doesn't cover how many operations someone may send, which only a mempool's size limits, and it isn't an audit.

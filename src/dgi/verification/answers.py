@@ -7,7 +7,8 @@ declare ``verifier.answer_type`` to say what kind of answer it asks for, and
 answers are then compared as that kind:
 
 - ``number``: exactly one number in the answer; integers, decimals, simple
-  fractions (``3/4``), scientific notation, and thousands separated by commas
+  fractions (``3/4``), scientific notation with an exponent of at most
+  ``MAX_EXPONENT`` either way, and thousands separated by commas
   in groups of three. Compared as exact values, so ``0.5`` equals ``1/2``.
   Words, units and a percent sign around it are ignored, so the task's answer
   format must fix the unit.
@@ -39,6 +40,7 @@ from typing import Any
 
 ANSWER_TYPES = ("number", "year", "choice", "name")
 MAX_LEN = 200
+MAX_EXPONENT = 1000  # of a number in scientific notation: its exact value is worked out (ADR 0007 §47)
 
 # One number: a sign, then thousands in groups of three or plain digits, then decimals, an exponent,
 # or a denominator. Digits that touch letters ("x2", "1960s") are not a number, and neither are digits
@@ -107,6 +109,8 @@ def _number(text: str) -> Fraction | None:
         return None
     m = found[0]
     digits = (m.group("int") or "0").replace(",", "")
+    if m.group("exp") and abs(int(m.group("exp")[1:])) > MAX_EXPONENT:
+        return None  # ``1e100000000`` would take every validator for ever (ADR 0007 §47)
     try:
         if m.group("den"):
             den = int(m.group("den")[1:])

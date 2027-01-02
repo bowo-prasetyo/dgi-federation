@@ -57,6 +57,8 @@ class Task:
         # Read with .get below: anything but an object is refused here, as a ValueError (ADR 0007 §41).
         if not isinstance(verifier, dict) or not isinstance(d.get("reference", {}), dict):
             raise ValueError(f"task {d.get('task_id')}: verifier and reference must be objects")  # noqa: TRY004
+        if not isinstance(d.get("reference", {}).get("accepted_answers") or [], list):
+            raise ValueError(f"task {d.get('task_id')}: accepted_answers is a list")  # noqa: TRY004
         try:
             answers.validate(verifier)
         except ValueError as e:

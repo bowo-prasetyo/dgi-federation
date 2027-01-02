@@ -12,7 +12,7 @@ from .. import records
 from ..beacon import POINTS
 from ..canonical import content_hash
 from ..keys import verify
-from ..operations import checks_commitment
+from ..operations import checks_commitment, read_contribution
 from ..state import WorkflowState
 from ..verification import CheckResult, comparison_task
 from . import _IDENTIFIER, GRANT_TTL, RegistryError
@@ -363,7 +363,7 @@ class CommitRevealRules:
         checks = self.settled_checks(wf)
         contents: dict[str, dict[str, Any]] = {"review": {"verdict": "none", "concerns": []}}
         for role in records.SOLVING_ROLES:
-            contents[role] = self._answer_content(cr["answers"][role]["text"]) or {} if role in cr["answers"] else {}
+            contents[role] = read_contribution(cr["answers"][role]["text"]) if role in cr["answers"] else {}
             checks.setdefault(role, CheckResult("skipped", "withheld_answer",
                                                 "the answer was not on the ledger by its deadline"))
         record = synthesis_from_contents(self, wf, task, contents, checks["hypothesis"], checks["derivation"],

@@ -7,9 +7,9 @@ from __future__ import annotations
 from typing import Any
 
 from .. import calibration, records, selection
-from ..canonical import content_hash, parse_json
+from ..canonical import content_hash
 from ..keys import verify
-from ..operations import task_key
+from ..operations import read_contribution, task_key
 from ..tasks import Task
 from . import _IDENTIFIER, _SHA256, RegistryError
 
@@ -213,11 +213,7 @@ class CalibrationRules:
             if not isinstance(text, str) or \
                     content_hash(text.encode("utf-8")) != first["inputs"][role]["content_hash"]:
                 raise RegistryError(f"the {role} answer is not the one its node signed in the ledger")
-            try:
-                answer = parse_json(text).get("answer")
-            except (ValueError, AttributeError) as e:
-                raise RegistryError(f"the {role} answer is not a JSON object") from e
-            score[role] = calibration.score_answer(task, answer)
+            score[role] = calibration.score_answer(task, read_contribution(text)["answer"])
         verdict = first["record"]["review"]["verdict"]
         checks = {c["subject"]: c for c in first["record"]["objective_checks"]}
         settled = {role: records.definitive(checks[role]) for role in ("hypothesis", "derivation")}
