@@ -26,20 +26,38 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str) and _SURROGATE.search(value) is None
 
 
+def _said(text: str) -> dict[str, Any]:
+    try:
+        said = parse_json(text)
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
 def read_contribution(text: str) -> dict[str, Any]:
     """What a contribution says, whatever its node signed (ADR 0007 §47). A field of another kind than it should be counts
     as not given, and so does everything in a text that is not a JSON object. So every contribution can be used, and a node
     that signs nonsense holds up nobody: it gave no answer, or no verdict. A text with half a surrogate pair, which JSON can
-    write (``"\\ud800"``) but UTF-8 can't, counts as not given too: in the state, it stopped every node (§48)."""
-    try:
-        said = parse_json(text)
-    except ValueError:
-        said = None
-    said = said if isinstance(said, dict) else {}
+    write (``"\\ud800"``) but UTF-8 can't, counts as not given too: in the state, it stopped every node (§48).
+
+    Nothing else reads one, in the state machine or outside it: a report that reads an answer otherwise differs from the
+    ledger where nothing is wrong (§48.5)."""
+    said = _said(text)
     out = {k: v if _is_text(v := said.get(k)) else None for k in ("answer", "error", "own_answer", "served_model")}
     concerns = said.get("concerns")
     return {**out, "verdict": said.get("verdict") if said.get("verdict") in acceptance.VERDICTS else "unclear",
             "concerns": [c for c in concerns if _is_text(c)] if isinstance(concerns, list) else []}
+
+
+def shown_to_reviewer(data: bytes) -> dict[str, Any]:
+    """What a reviewer is shown of a hypothesis: the answer as the ledger has it, and the rationale. Whatever its solver stored,
+    there is something to review, and a reviewer doesn't look silent for what another has signed (ADR 0007 §48.5)."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:  # never on the ledger, so there is no answer
+        text = ""
+    rationale = _said(text).get("rationale")
+    return {"answer": read_contribution(text)["answer"], "rationale": rationale if _is_text(rationale) else ""}
 
 
 def build_registration(network_id: str, spec: NodeSpec, operator_key: KeyPair, node_key: KeyPair) -> dict[str, Any]:

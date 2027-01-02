@@ -119,7 +119,7 @@ def test_reviewer_never_sees_reference_answers(mock_config, tasks, task_map):
     fed, providers = scripted_fed(mock_config, tasks, hyp="[2, 3]", der="[2, 3]")
     fed.workflow.run(task_map["math-005"])
     shown = providers["node-b"].seen_hypotheses[0]
-    assert set(shown) == {"task_id", "answer", "rationale", "served_model", "error"}
+    assert shown == {"answer": "[2, 3]", "rationale": shown["rationale"]}  # and nothing else (ADR 0007 §48.5)
 
 
 def test_synthesis_record_in_ledger_matches_result(fed, task_map):

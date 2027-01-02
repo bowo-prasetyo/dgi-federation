@@ -44,7 +44,6 @@ artifacts (:func:`reproduce_synthesis`). The central rules:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -448,7 +447,7 @@ def reproduce_checks(registry: LocalRegistry, tasks: dict[str, Task], *,
         recorded = {c["subject"]: c for c in first["record"]["objective_checks"]}
         settled = {role: o["result"] for role, o in wf.checks["outcomes"].items()} if wf.checks else {}
         for role in ("hypothesis", "derivation"):
-            answer = json.loads(first["contents"][role]).get("answer")
+            answer = read_contribution(first["contents"][role])["answer"]  # as the state machine reads it (§48.5)
             got = check(task, answer, allow_code_execution=allow_code_execution)
             for source, outcome in (("record", recorded[role]), ("settled", settled.get(role))):
                 if outcome is not None and (got.outcome, got.complete) != (outcome["outcome"],
