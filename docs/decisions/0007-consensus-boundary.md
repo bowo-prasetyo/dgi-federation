@@ -3596,7 +3596,7 @@ How many operations someone may send, which only the mempool and the block limit
 
 ### 48.5 What a node signed is read in one way everywhere
 
-**Status: Proposed** (2027-01-02), built. The owner found the first fault after §48 was merged, and asked for the fix of all. It changes no rule of the ledger.
+**Status: Accepted** (2027-01-02), by the owner, as written and built. Proposed 2027-01-02. The owner found the first fault after §48 was merged, and asked for the fix of all. It changes no rule of the ledger.
 
 **The faults.** §47 and 48.2 say how the state machine reads a contribution. Four places outside it still read one in their own way:
 
