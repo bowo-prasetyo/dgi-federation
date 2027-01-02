@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held. Distance, loss and cuts are tested in CI (§14, which the owner has not yet accepted). Step 5 is not built.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held. Distance, loss and cuts are tested in CI (§14, accepted too). Step 5 is not built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -473,7 +473,7 @@ Sixty-two faults were put into the code. Ten weren't found at first, and for tho
 
 ## 14. Build record: distance, loss and cuts in CI
 
-**Status:** built on 2027-01-02, for item 21. Not yet accepted by the owner.
+**Status:** accepted by the owner on 2027-01-02, and built the same day, for item 21.
 
 **What runs in CI now.** `tests/test_cometbft_far.py` starts four validators whose every pair is joined by a line of its own (`tests/far.py`). Each line takes 80 to 120 ms each way and loses one packet in a hundred. A federation registers, draws its roles and does its work over them, and meanwhile the lines are cut:
 
