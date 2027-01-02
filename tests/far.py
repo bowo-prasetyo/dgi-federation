@@ -76,6 +76,8 @@ class Lines:
                 return
             there, back = await asyncio.open_connection("127.0.0.1", port)
             ends.add(back)
+            if self._cut.get(pair):  # cut while it was being opened
+                return
             self._open.setdefault(pair, set()).update(ends)
             await asyncio.gather(self._carry(pair, reader, back), self._carry(pair, there, writer))
         except OSError:  # nobody listens there yet, or an end has gone

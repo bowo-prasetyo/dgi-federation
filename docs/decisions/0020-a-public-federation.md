@@ -500,6 +500,6 @@ With two halves of a network, no block is made in all that time. **`dgi setup` n
 - **The cut that lasts is short in CI,** and the long one was measured once, by hand. CI checks that `dgi setup` writes the setting, not what it does.
 - **Still not shown:** narrow lines, more than four validators, slow disks, clocks that differ, and lines that work in one direction only. The trial is for what nobody thought of.
 
-**Checks.** The lines have eight tests of their own (`tests/test_far.py`). Three faults were put in: a cut that cuts nothing, a half that has enough votes to go on, and a line that doesn't come back. The test found all three.
+**Checks.** The lines have nine tests of their own (`tests/test_far.py`). Three faults were put in: a cut that cuts nothing, a half that has enough votes to go on, and a line that doesn't come back. The test found all three.
 
-**Tests.** The suite passes: 3,118 tests and one skipped, and 264 in the two parts that run with CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The new test takes two and a half minutes. Three copies of it at once, on four cores, passed too.
+**Tests.** The suite passes: 3,119 tests and one skipped, and 264 in the two parts that run with CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The new test takes two and a half minutes. Three copies of it at once, on four cores, passed too.

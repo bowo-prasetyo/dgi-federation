@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
 import time
@@ -114,6 +115,23 @@ def test_a_broken_cut_ends_connections_and_refuses_new_ones(joined):
     one, other = again()
     one.sendall(b"again")
     assert _whole(other, 5) == b"again"
+
+
+def test_a_broken_cut_ends_a_connection_that_is_just_being_opened(joined, monkeypatch):
+    opened = asyncio.open_connection
+
+    async def slowly(*args):
+        ends = await opened(*args)
+        await asyncio.sleep(0.5)
+        return ends
+    monkeypatch.setattr(asyncio, "open_connection", slowly)
+    lines, again = joined()
+    one, other = again()  # the other end has accepted it, and the line doesn't know that yet
+    lines.cut([0], [1], broken=True)
+    for s in (one, other):
+        with pytest.raises(ConnectionError):
+            if not s.recv(1):
+                raise ConnectionError
 
 
 def test_a_cut_leaves_the_lines_within_each_part(joined):
