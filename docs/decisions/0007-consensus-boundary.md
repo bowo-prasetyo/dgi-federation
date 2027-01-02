@@ -3520,7 +3520,7 @@ The state and every app hash are the same as before. Only what CometBFT is told 
 
 ## 47. Fix: nothing that others write stops a validator, by how long it takes to work out or by its shape
 
-**Status: Proposed** (2027-01-02), built with this record. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes what a synthesis says of some answers, and one decision of §10.5 (47.2 item 5). No network that matters is running.
+**Status: Accepted** (2027-01-02), by the owner, as written and built, the change to §10.5 included. Proposed 2027-01-02. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes what a synthesis says of some answers, and one decision of §10.5 (47.2 item 5). No network that matters is running.
 
 ### 47.1 The faults
 
