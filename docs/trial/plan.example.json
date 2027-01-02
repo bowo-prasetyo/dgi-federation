@@ -1,0 +1,19 @@
+{
+  "from_height": 57600,
+  "until_height": 1900800,
+  "stops": [
+    {"from": "2027-06-26T12:00:00Z", "until": "2027-06-26T18:00:00Z", "why": "all stop, and recover"}
+  ],
+  "exercises": {
+    "validator_away": {"by": "ada"},
+    "provider_off": {"by": "bo", "provider": "two.example", "from": "2027-06-20T12:00:00Z", "until": "2027-06-20T14:00:00Z"},
+    "newcomer": {"by": "nia", "operator_id": "nia", "note": "by the guide alone, nobody helped"},
+    "key_replaced": {"by": "cy"},
+    "validator_admitted": {"by": "nia"},
+    "validator_removed": {"by": "di", "note": "agreed before"},
+    "rule_changed": {"by": "bea"},
+    "new_release": {"by": "ada"},
+    "incident": {"by": "bo"},
+    "recovery": {"by": "ada"}
+  }
+}

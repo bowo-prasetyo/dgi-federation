@@ -653,7 +653,8 @@ def _cmd_node_serve(args: argparse.Namespace) -> int:
 
     try:
         service = open_node(args.node_id, load_config(Path(args.config), least=1), genesis=Path(args.genesis), rpc=args.rpc,
-                            key=unlock(args.key), tasks=load_tasks(Path(args.tasks)) if args.tasks else ())
+                            key=unlock(args.key), tasks=load_tasks(Path(args.tasks)) if args.tasks else (),
+                            ledger=Path(args.ledger) if args.ledger else None)
     except ModuleNotFoundError as e:
         print(f"error: {e}: install the cometbft extra (pip install -e '.[cometbft]')", file=sys.stderr)
         return 1
@@ -669,6 +670,77 @@ def _cmd_node_serve(args: argparse.Namespace) -> int:
         print(f"node {args.node_id} stopped: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def _until_told(stopping: Any) -> None:
+    import signal
+
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: stopping.set())
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    """Have a network's nodes do tasks (ADR 0020 §13). 1 if the checks of some still wait for checkers."""
+    def run() -> int:
+        import signal
+
+        from .asking import Asker, open_registry, selection_of
+        from .do import unlock
+
+        tasks = [t for t in load_tasks(Path(args.tasks)) if not args.task_id or t.task_id in args.task_id]
+        if not tasks:
+            raise ValueError(f"{args.tasks} has no such task")
+        selection, key = selection_of(Path(args.config) if args.config else None), unlock(args.key)
+        asker = Asker(open_registry(Path(args.genesis), args.rpc, Path(args.ledger) if args.ledger else None), args.requester_id, key, selection)
+        signal.signal(signal.SIGTERM, signal.default_int_handler)  # at once, wherever it is: started again it goes on from there
+        try:
+            return 1 if asker.run(tasks, Path(args.out), args.every) else 0
+        except KeyboardInterrupt:
+            print("stopped: the same command goes on with what was begun", file=sys.stderr)
+            return 1
+        finally:
+            asker.close()
+    return _errors(run)
+
+
+def _cmd_checker_serve(args: argparse.Namespace) -> int:
+    """Run one registered checker (ADR 0020 §13), until it is told to stop or can't go on."""
+    def run() -> int:
+        from . import environment
+        from .asking import Checker, open_registry
+        from .do import unlock
+
+        environment.check_checker()
+        config, key = load_config(Path(args.config), least=0), unlock(args.key)
+        registry = open_registry(Path(args.genesis), args.rpc, Path(args.ledger) if args.ledger else None)
+        checker = Checker(registry, args.checker_id, key, config)
+        _until_told(checker.stopping)
+        print(f"checker {args.checker_id} follows {registry.network_id} at height {registry.height}", flush=True)
+        checker.run(args.every)
+        registry.orderer.close()
+        return 0
+    return _errors(run)
+
+
+def _cmd_trial(args: argparse.Namespace) -> int:
+    """What a trial has shown (ADR 0020 §3.4), or this node's word for it."""
+    def run() -> int:
+        from .cometbft.app import load_genesis
+        from .orderer import BlockStore
+        from .trial_report import read_plan, trial, witness
+
+        genesis, blocks = load_genesis(Path(args.genesis)), Path(args.blocks)
+        plan = read_plan(json.loads(Path(args.plan).read_text(encoding="utf-8")))
+        if not blocks.is_file():
+            raise ValueError(f"no {blocks}")
+        if args.trial_command == "witness":
+            print(json.dumps(witness(genesis, blocks, plan["until"], args.operator_id), indent=2))
+            return 0
+        said = [json.loads(Path(w).read_text(encoding="utf-8")) for w in args.witness]
+        report = trial(genesis, BlockStore(blocks, genesis.chain_id, "application", genesis.start).records(), plan, said)
+        print(json.dumps(report, indent=2))
+        return 1 if report["flags"] else 0
+    return _errors(run)
 
 
 def _cmd_beacon_relay(args: argparse.Namespace) -> int:
@@ -1046,6 +1118,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return _errors(run)
 
 
+def _ledger_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--ledger", metavar="FILE", help="keep the blocks in this file, which no other process uses: without it they "
+                                                    "stay in memory, and each start reads the whole chain again")
+
+
 def _own_parsers(sub: Any, command: str | None) -> None:
     """What an operator needs for its key, its node and what it says (ADR 0020 §3.1)."""
     from . import do
@@ -1318,9 +1395,46 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the RPC address of the node's own full CometBFT "
                                                                    "node, which it trusts")
     p.add_argument("--key", required=True, help="the file with the node's key")
+    _ledger_option(p)
     p.add_argument("--every", type=float, default=1.0, help="seconds between two looks for work")
     p.add_argument("--tasks", help="for the mock provider only: the task file with its canned answers")
     p.set_defaults(func=_cmd_node_serve)
+
+    for name, about, func in (
+            ("ask", "have a network's AI nodes do tasks, as a registered requester (ADR 0020 §13)", _cmd_ask),
+            ("checker", "a registered checker, as a process of its own (ADR 0020 §13)", _cmd_checker_serve)):
+        p = sub.add_parser(name, help=about)
+        if name == "checker":
+            p = p.add_subparsers(dest="checker_command", required=True).add_parser(
+                "serve", help="attest the checks that the ledger can't decide by itself")
+            p.add_argument("--checker-id", required=True, help="its id on the ledger")
+            p.add_argument("--config", required=True, help="the file that it was registered with: whether it runs code, and where")
+            p.add_argument("--every", type=float, default=1.0, help="seconds between two looks")
+        else:
+            p.add_argument("--requester-id", required=True, help="its id on the ledger")
+            p.add_argument("--tasks", required=True, help="the tasks, one in JSON on each line. Everybody can read them")
+            p.add_argument("--task-id", action="append", help="only this one; may be given again")
+            p.add_argument("--config", help="a TOML file whose [selection] says how nodes are drawn, and how many blocks each has")
+            p.add_argument("--out", required=True, help="one line for each task that is done. A task with a line isn't asked again")
+            p.add_argument("--every", type=float, default=0.0, help="seconds from the start of one task to that of the next, at least")
+        p.add_argument("--genesis", required=True, help="the network's genesis.json")
+        p.add_argument("--rpc", default="http://127.0.0.1:26657", help="the RPC address of one's own full node, which is trusted")
+        p.add_argument("--key", required=True, help="the file with its key")
+        _ledger_option(p)
+        p.set_defaults(func=func)
+
+    p = sub.add_parser("trial", help="what a trial has shown, from the blocks (ADR 0020 §3.4)").add_subparsers(dest="trial_command", required=True)
+    for name, about in (("report", "whether it passed, and what is missing; exits with 1 if anything is"),
+                        ("witness", "the last block that this node has, for the report: each who ran a node gives one")):
+        q = p.add_parser(name, help=about)
+        q.add_argument("--genesis", required=True, help="the network's genesis.json, with its recoveries")
+        q.add_argument("--blocks", required=True, help="a stopped node's application.sqlite, or a copy of it")
+        q.add_argument("--plan", required=True, help="what was planned and done, as docs/trial says")
+        if name == "report":
+            q.add_argument("--witness", nargs="*", default=[], help="the files that dgi trial witness wrote")
+        else:
+            q.add_argument("--operator-id", required=True, help="whose node it is")
+        q.set_defaults(func=_cmd_trial)
 
     p = sub.add_parser("branch", help="go on separately from a network's ledger, by rules of one's own (ADR 0017)")
     p = p.add_subparsers(dest="branch_command", required=True)

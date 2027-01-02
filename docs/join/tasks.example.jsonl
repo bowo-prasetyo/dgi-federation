@@ -1,0 +1,1 @@
+{"task_id": "my-first-question", "kind": "general", "prompt": "How many sides does a square have?", "answer_format": "One digit.", "verifier": {"type": "none"}}

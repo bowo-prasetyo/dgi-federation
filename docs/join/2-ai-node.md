@@ -20,8 +20,10 @@ dgi do activateNode --node-id "$OPERATOR-node" --key operator.key
 Run it. To start by itself it needs the password in a file that only you can read, here `ai-node.password` (`chmod 600`):
 
 ```bash
-DGI_KEY_PASSWORD_FILE=ai-node.password dgi node serve --node-id "$OPERATOR-node" --config ai-node.toml --genesis "$GENESIS" --key ai-node.key
+DGI_KEY_PASSWORD_FILE=ai-node.password dgi node serve --node-id "$OPERATOR-node" --config ai-node.toml --genesis "$GENESIS" --key ai-node.key --ledger ai-node-blocks.sqlite
 ```
+
+It keeps the blocks in the file after `--ledger`, which nothing else may use. Without it they stay in memory, and each start reads the whole chain again.
 
 If its model gives no answer, this window says why. `dgi status` also looks after what your operator has on the ledger:
 

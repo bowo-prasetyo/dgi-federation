@@ -16,7 +16,7 @@ pytest.importorskip("google.protobuf")
 if not os.environ.get("DGI_COMETBFT_BIN"):
     pytest.skip("DGI_COMETBFT_BIN is not set: no CometBFT binary to run", allow_module_level=True)
 
-from test_cometbft_guide import GUIDE, STAYS, Newcomer, blocks
+from test_cometbft_guide import GUIDE, STAYS, WORD, Newcomer, blocks
 from test_gateway_network import HOST, hold_ports
 
 from dgi.beacon import quicknet
@@ -26,6 +26,7 @@ from dgi.do import file_hash
 from dgi.keys import public_of
 
 PAGE = GUIDE / "starting-a-network.md"
+TRIAL, RECOVERY = GUIDE.parent / "trial/README.md", GUIDE.parent / "trial/recovery.md"
 VALIDATORS, MEMBERS, CHECKERS = ["ada", "bo", "cy", "di"], ["m0", "m1", "m2", "m3", "m4"], ["k0", "k1"]
 TEXTS = ("document.md", "constitution.md", "member-criteria.md", "validator-criteria.md")
 
@@ -38,9 +39,54 @@ def wait(what: str, predicate, timeout: float = 90):
     return found
 
 
+def _stop_and_recover(people, run, at, logs, answers, run_checker) -> None:
+    """``docs/trial/recovery.md``, word for word, by four validators and somebody who reads along."""
+    stop_point, restart, clear, vote, certificate, install, again = blocks(RECOVERY)
+    everybody, ada = (*VALIDATORS, "k0"), people["ada"]
+    for o in everybody:
+        people[o].close()
+        people[o].running.clear()
+    for _ in range(3):  # the page: if they differ, start again for a while, and stop again
+        for o in VALIDATORS:
+            run(o, stop_point)
+        points = {o: (people[o].dir / "stop-point.json").read_text() for o in VALIDATORS}
+        if len(set(points.values())) == 1:
+            break
+        for o in VALIDATORS:
+            people[o].leave_running(again)
+        time.sleep(8)
+        for o in VALIDATORS:
+            people[o].close()
+            people[o].running.clear()
+    assert len(set(points.values())) == 1, points
+    height = json.loads(points["ada"])["height"]
+    run("ada", restart)
+    (ada.dir / "votes").mkdir()
+    code, said = ada.run(vote)
+    assert code == 1 and "CometBFT store is present" in said
+    for o in VALIDATORS:
+        if o != "ada":
+            (people[o].dir / "restart.json").write_bytes((ada.dir / "restart.json").read_bytes())
+        run(o, clear)
+        run(o, vote)
+        (ada.dir / "votes" / f"{o}.json").write_bytes((people[o].dir / f"{o}.vote.json").read_bytes())
+    run("ada", certificate)
+    run("k0", clear)
+    for o in everybody:
+        for name in ("restart.json", "recovery.json"):
+            (people[o].dir / name).write_bytes((ada.dir / name).read_bytes())
+        run(o, install)
+        logs[o] = people[o].leave_running(again)
+    nodes = {o: wait(f"blocks at {o} after the recovery", lambda o=o: (n := answers(o)) and n.committed(0) >= height + 4 and n) for o in everybody}
+    assert len({n.rpc(0, "block", height=str(height + 3))["block"]["header"]["app_hash"] for n in nodes.values()}) == 1
+    checking = people["k0"].leave_running(f"{run_checker.replace('genesis.json', 'restart.json').rstrip()} --rpc http://{HOST}:{at['k0'][1]}\n")
+    wait("the checker, with the blocks it had", lambda: any(int(h) >= height + 3 for h in re.findall(r"at height (\d+)", checking.read_text())), 30)
+    assert people["k0"].close()[0] == 0
+
+
 # A short name: it is part of the path of each node's socket, which may have 107 bytes.
 def test_a_group_starts(tmp_path):
-    make, make_validators, plan, sign, collect, check, setup, start = blocks(PAGE)  # every command of the page, in its order
+    make, make_validators, plan, sign, collect, check, setup, start, register_checker, run_checker = blocks(PAGE)  # every command of the page, in its order
     assert STAYS.search(start) and not any(STAYS.search(b) for b in (make, make_validators, plan, sign, collect, check, setup))
     people = {o: Newcomer(tmp_path / o, {"OPERATOR": o, "BLOCK_MS": "1500"}) for o in (*VALIDATORS, *MEMBERS, *CHECKERS)}
 
@@ -92,7 +138,7 @@ def test_a_group_starts(tmp_path):
         published = re.search(r"sha256:[0-9a-f]{64}", run("m0", collect))[0]
         genesis = (first.dir / "genesis.json").read_bytes()
         assert published == file_hash(str(first.dir / "genesis.json"))
-        ports, ids = hold_ports(2 * len(VALIDATORS)), {}
+        ports, held, ids = hold_ports(2 * len(VALIDATORS)), hold_ports(2), {}
         at = {o: (ports[2 * i].getsockname()[1], ports[2 * i + 1].getsockname()[1]) for i, o in enumerate(VALIDATORS)}
         for o, (p2p, rpc) in at.items():
             p = people[o]
@@ -135,6 +181,30 @@ def test_a_group_starts(tmp_path):
         logs["cy"] = people["cy"].leave_running("dgi start --home node")
         top = int(nodes["ada"].rpc(0, "status")["sync_info"]["latest_block_height"])
         wait("blocks after it is back", lambda: (n := answers("cy")) and int(n.rpc(0, "status")["sync_info"]["latest_block_height"]) > top)
+
+        # Somebody who only reads along, and a checker that asks its node.
+        (p2p, rpc), reader, word = (s.getsockname()[1] for s in held), people["k0"], "checker.password"
+        for s in held:
+            s.close()
+        at["k0"] = (p2p, rpc)
+        reader.env |= {"GENESIS_HASH": published, "PEER": ",".join(f"{ids[x]}@{HOST}:{at[x][0]}" for x in VALIDATORS)}
+        (reader.dir / "genesis.json").write_bytes(genesis)
+        (reader.dir / word).write_text(WORD + "\n")
+        (reader.dir / word).chmod(0o600)
+        (reader.dir / "checker.toml").write_text((GUIDE / "checker.example.toml").read_text().replace("THE-NETWORKS-ID", made.chain_id))
+        run("k0", f'dgi setup --home node --genesis genesis.json --genesis-hash "$GENESIS_HASH" --peer "$PEER" --listen {HOST}:{p2p} --rpc-port {rpc}\n')
+        write_settings(reader.dir / "node" / "config" / "config.toml", {("p2p", "allow_duplicate_ip"): "true", ("p2p", "addr_book_strict"): "false"})
+        logs["k0"] = reader.leave_running(start)
+        wait("the reader", lambda: answers("k0"))
+        url = f"http://{HOST}:{rpc}"
+        run("k0", f"{register_checker.rstrip()} --node {url}\n")
+        checking = reader.leave_running(f"{run_checker.rstrip()} --rpc {url}\n")
+        wait("the checker", lambda: "follows" in checking.read_text())
+        # What the trial asks of each validator's operator on the first day.
+        people["bo"].env |= {"PROVIDER": "two.example", "COUNTRY": "de"}
+        (day_one,) = blocks(TRIAL)
+        run("bo", f"{day_one.rstrip()} --node http://{HOST}:{at['bo'][1]}\n")
+        _stop_and_recover(people, run, at, logs, answers, run_checker)
     finally:
         for p in people.values():
             p.close()

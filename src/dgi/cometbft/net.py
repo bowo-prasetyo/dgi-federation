@@ -211,6 +211,19 @@ class Rpc:
             raise RuntimeError(response.get("log", "query failed"))
         return json.loads(base64.b64decode(response["value"]))
 
+    def wait(self, predicate, timeout: float = 60, what: str = "condition") -> Any:
+        end = time.monotonic() + timeout
+        last: Exception | None = None
+        while time.monotonic() < end:
+            try:
+                value = predicate()
+                if value:
+                    return value
+            except (OSError, RuntimeError, ValueError) as e:  # a node starting up or catching up
+                last = e
+            time.sleep(0.1)
+        raise TimeoutError(f"timed out waiting for {what}" + (f" (last error: {last})" if last else ""))
+
 
 class FullNode(Rpc):
     """One node that runs already, by its RPC address, for :class:`dgi.cometbft.orderer.NetworkOrderer`. It is
@@ -444,19 +457,6 @@ class LocalNet(Rpc):
 
     def close(self) -> None:
         self.stop()
-
-    def wait(self, predicate, timeout: float = 60, what: str = "condition") -> Any:
-        end = time.monotonic() + timeout
-        last: Exception | None = None
-        while time.monotonic() < end:
-            try:
-                value = predicate()
-                if value:
-                    return value
-            except (OSError, RuntimeError, ValueError) as e:  # a node starting up or catching up
-                last = e
-            time.sleep(0.1)
-        raise TimeoutError(f"timed out waiting for {what}" + (f" (last error: {last})" if last else ""))
 
     def wait_ready(self, *indices: int, timeout: float = 60) -> None:
         """Until each validator named (every running one by default) answers and has caught up."""

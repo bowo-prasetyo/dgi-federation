@@ -1,6 +1,6 @@
 # ADR 0020: A public federation, which strangers can join without being trusted
 
-- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted); steps 4 and 5 are not.
+- **Status:** **Accepted** (2027-01-01), by the owner, as a design, with the recommended answers to the seven decisions of §8. Proposed on 2027-01-01. Steps 1 to 3 are built (§10 to §12, build records that the owner accepted). Step 4 is prepared (§13, accepted too), and the trial hasn't been held; step 5 is not built.
 - **Depends on:** [ADR 0001](0001-task-scoped-role-assignment.md) (the draw), [ADR 0007](0007-consensus-boundary.md) (validators on CometBFT), [ADR 0009](0009-randomness-beacon.md) (the beacon), [ADR 0014](0014-operator-dependencies.md) (one owner counts as one), [ADR 0015](0015-validator-admission-and-terms.md) and [ADR 0016](0016-changing-the-rules.md) (validators and members), [ADR 0017](0017-leaving-and-branching.md) (a signed genesis)
 - **Date:** 2027-01-01
 - **Spec sections:** §9.3, §9.4, §15, §16, §18, §19 (Phase 7), §22
@@ -417,3 +417,56 @@ Each of the ten limits has a test for the value just below it, and a genesis wit
 `tests/test_cometbft_home.py` changes a node's genesis in six ways: one signature missing, all missing, somebody else's, garbage, the signed record taken out, and `public` with it. `dgi start` refuses each, for a new node and for one with a ledger.
 
 This is against mistakes and a genesis that was swapped. Somebody who can change files on the machine can change the program as well.
+
+## 13. Build record: step 4, the trial is prepared
+
+**Status:** accepted by the owner on 2027-01-01, and built the same day. **The trial itself hasn't been held.** That takes people, whom only the owner can find.
+
+**What there is now**
+
+- **A plan** ([`docs/trial`](../trial/README.md)): who is needed, the settings, what happens on which day, how each exercise of item 19 is done, and what shows that it worked.
+- **Settings for it** ([`genesis-choices.json`](../trial/genesis-choices.json)). A rule changes in 4¾ days at 1.5 seconds a block, instead of 51. The network doesn't call itself public.
+- **`dgi trial report`** says from the blocks whether the trial passed, and names all that is missing. Each who ran a validator gives its word on the last block with `dgi trial witness`.
+- **[All stop, and recover](../trial/recovery.md)**, as commands. Before, this was described only for somebody who knows the code.
+
+**What was missing, and is built**
+
+1. **No released program could ask a network for work.** Only tests did. `dgi ask` is one, for a registered requester. It can be stopped or killed at any point, and then goes on with the same workflow. Nothing is done twice. If it is killed in the moment between a result and writing it down, that task is asked again.
+2. **No released program could run a checker.** So every task with a check that the ledger can't do would have waited for ever. `dgi checker serve` does it.
+3. **Everything that follows a network kept the whole chain in memory, and read it again at each start.** That is about 4 KB and 1.25 ms a block, as measured on a real node. After 30 days it would be 7 GB and 35 minutes, for each AI node, gateway, checker and requester. Now they can keep the blocks in a file (`--ledger`), and a gateway always does. Reading them again from there takes about five minutes after 30 days. Two programs can't use one file.
+
+**What the build found in the code that was there**
+
+- **A stranger's task could write a file anywhere that the checker could.** The name of the module in a task with tests became a path, unchecked. Now it has to be a name.
+- **A stranger's formula could stop a checker.** `9**9**9` never ends. Each check of a formula now has a process of its own, with 60 seconds and 2 GB, and without what the checker was started with.
+- **A program with only a full node's address couldn't wait for blocks.** That part existed only for networks that tests start.
+
+Until now no network had tasks or checkers of strangers, so nothing was harmed.
+
+**Where the build says more than the design, or something else**
+
+1. **Four people aren't enough. It takes at least eight** who don't work for each other. Members can't have a validator, at least three are needed for a change of a rule, and the newcomer must be somebody who wasn't there. The four of item 18 are those with the validators.
+2. **Providers and countries are what the validators say of themselves** on the ledger. Nothing checks that.
+3. **The last block is only announced.** Nothing stops the network there. Everybody does.
+4. **An exercise counts if the ledger shows it and somebody says that it was done.** Neither is enough alone.
+5. **A new release has to be made for the trial.** This one knows a single version of the rules, so there is nothing to take over yet.
+
+**What is open, and not decided here**
+
+- **Nothing on the ledger says why work waits for checkers.** The rules give them no deadline (ADR 0007 §7.4). `dgi ask` gives up waiting and says so, the report counts such work as lost, and it ends once two checkers are back. A deadline would be a change of the rules. I recommend to see in the trial whether it is needed.
+- **After a recovery nobody can join from the first block.** A newcomer needs a snapshot made later. So the plan does the recovery last.
+- **Two checkers can disagree about a formula that is almost too slow.** One reaches the limit and the other doesn't.
+- **Distance in CI (item 21) isn't built.**
+
+**Checks**
+
+- **All ten exercises on one ledger** (`tests/test_trial_report.py`), in miniature and without CometBFT: the report finds each, and nothing is missing. Without any one of them, only that one is missing. What was before the first block that counts doesn't count.
+- **Asking, killed after each of its steps in turn** (`tests/test_asking.py`): one workflow, no step twice, and the same result.
+- **On CometBFT with real programs** (`tests/test_cometbft_asking.py`): the requester is killed halfway, a checker is away and comes back.
+- **The pages, word for word** (`tests/test_cometbft_guide.py`, `tests/test_cometbft_founding.py`): a newcomer asks for work, a checker starts, and then four validators and a reader stop and recover.
+
+**All of it ran on one machine, with models that always say the same, and without the real beacon.**
+
+Sixty-two faults were put into the code. Ten weren't found at first, and for those tests were added or repaired. One of these tests had never reached the third solver that it was meant for. One more fault changed nothing, because the check that it took out was not needed, and that check was removed. All the others are found now.
+
+**Tests.** The suite passes: 3,110 tests and one skipped, and 263 in the two parts that run with CometBFT, but for `tests/test_round_attack.py`, which runs in CI. The mock runs give the same results as before.

@@ -40,7 +40,7 @@ def test_no_file_is_in_both_parts_of_the_cometbft_job():
 @pytest.mark.parametrize("paths, tested", [
     (["README.md"], False), (["docs/decisions/0014-operator-dependencies.md", "README.md"], False),
     (["docs/a b é.md"], False), (["docs/join/4-member.md"], True), (["README.md", "docs/join/README.md"], True),
-    (["SECURITY.md", "CONTRIBUTING.md"], False), (["docs/joins.md"], False), ([], True), (["docs/x.md", "src/dgi/cli.py"], True), (["src/dgi/cli.py", "docs/x.md"], True),
+    (["SECURITY.md", "CONTRIBUTING.md"], False), (["docs/joins.md"], False), (["docs/trial/recovery.md"], True), (["docs/trials.md"], False), ([], True), (["docs/x.md", "src/dgi/cli.py"], True), (["src/dgi/cli.py", "docs/x.md"], True),
     (["docs/x.py"], True), (["docs/schema.json"], True), (["benchmarks/README.md"], True), (["src/docs/x.md"], True),
     (["tests/test_ci_lists.py"], True), ([".github/workflows/ci.yml"], True), (["pyproject.toml"], True)])
 def test_only_a_change_of_documents_alone_goes_untested(paths, tested):
@@ -50,7 +50,7 @@ def test_only_a_change_of_documents_alone_goes_untested(paths, tested):
 
 
 def test_no_code_reads_a_document():
-    """Else a change to that document would need the tests, as one of the guide for joining does, whose commands a test runs."""
-    reads = re.compile(r"""/ ["'](docs(?!["'] / ["']join["'])|README)|(open|Path|read_text|joinpath)\(["'](docs/(?!join/)|README)""")
+    """Else a change to that document would need the tests, as one of the guide for joining or of the trial's plan does, whose commands tests run."""
+    reads = re.compile(r"""/ ["'](docs(?!["'] / ["'](?:join|trial)["'])|README)|(open|Path|read_text|joinpath)\(["'](docs/(?!(?:join|trial)/)|README)""")
     code = [p for d in ("src", "tests", ".github") for p in (ROOT / d).rglob("*") if p.suffix in (".py", ".sh", ".yml")]
     assert [str(p) for p in code if p.name != Path(__file__).name and reads.search(p.read_text())] == []

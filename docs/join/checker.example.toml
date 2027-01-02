@@ -1,0 +1,4 @@
+# A checker (docs/join/starting-a-network.md). Change what is in capitals.
+
+network_id = "THE-NETWORKS-ID"
+allow_code_execution = false  # true: it also runs the tests of code tasks, in a sandbox

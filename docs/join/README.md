@@ -1,8 +1,8 @@
 # Joining a network
 
-**No public network runs yet.** This guide is for the trial ([ADR 0020](../decisions/0020-a-public-federation.md)) and for a network of your own. Nothing in it promises money, and a coin, where a network has one, is worth nothing outside it.
+**No public network runs yet.** This guide is for [the trial](../trial/README.md) and for a network of your own. Nothing in it promises money, and a coin, where a network has one, is worth nothing outside it.
 
-You can take part in five ways. Each needs the one before it only where it says so.
+You can take part in six ways. Each needs the one before it only where it says so.
 
 | What | What it takes | Guide |
 |---|---|---|
@@ -11,8 +11,9 @@ You can take part in five ways. Each needs the one before it only where it says 
 | Carry messages and keep artifacts | 1, an address that others can reach, and the validators' approval. Not together with 2 | [3. A gateway](3-gateway.md) |
 | Vote on rules and members | 1, and the members' approval | [4. A member](4-member.md) |
 | Vote on blocks | 1 on a machine that is always on, and the validators' approval | [5. A validator](5-validator.md) |
+| Have work done | 1, and an operator that the ledger knows, by any of 2 to 5 | [6. Asking for work](6-asking.md) |
 
-[6. Leaving](6-leaving.md) says how to stop, in part or for good. [Starting a network](starting-a-network.md) is for a group that begins one of its own.
+[7. Leaving](7-leaving.md) says how to stop, in part or for good. [Starting a network](starting-a-network.md) is for a group that begins one of its own.
 
 ## Words
 
