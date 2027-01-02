@@ -3563,7 +3563,7 @@ Some answers that agree are now recorded as undecided. On a task with a complete
 
 ## 48. Fix: a text that UTF-8 can't hold stops no node, and nobody fills the state for nothing
 
-**Status: Proposed** (2027-01-02), built. The owner asked for the three fixes on 2027-01-02. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes Amendment 13 (§30.8 item 2): a workflow has one synthesis. No network that matters is running.
+**Status: Accepted** (2027-01-02), by the owner, as written and built. Proposed 2027-01-02. Found while describing the protocol for [ADR 0020](0020-a-public-network.md) item 22. It changes Amendment 13 (§30.8 item 2): a workflow has one synthesis. No network that matters is running.
 
 ### 48.1 The faults
 
