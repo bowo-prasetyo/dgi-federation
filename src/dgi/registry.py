@@ -59,7 +59,7 @@ from typing import Any
 from . import selection, versions
 from .admission import AdmissionRules
 from .beacon import DRAND, DRAW, BeaconRules, DrandChain
-from .canonical import hash_value
+from .canonical import canonical_bytes, hash_value
 from .consensus import (
     Branch,
     ConsensusParams,
@@ -181,6 +181,11 @@ CODE_AT_CAP = 4  # a draw that would raise the roles with a deadline above G_max
 DUPLICATE_MESSAGE = "duplicate operation (replay)"
 CHECK_REPLAY_ENV = "DGI_CHECK_REPLAY"
 
+# The operations with texts that describe something and that no rule reads, such as a node's infrastructure or a
+# checkpoint's format. The state keeps them, so each of these operations has a largest size (ADR 0007 §48).
+DESCRIPTIVE = frozenset(("registerNode", "updateProvenance", "registerChecker", "registerWorkflow", "recordCheckpoint"))
+MAX_DESCRIPTIVE_BYTES = 8_192  # of its payload in canonical JSON
+
 # The one-time key each operation uses up (ADR 0007 Amendment 13, §30.2): once an operation is
 # applied, its handler refuses the same request, so no set of used operation ids is kept. An
 # operation is admitted only with its key named here; tests/test_replay_protection.py checks the table covers
@@ -197,7 +202,7 @@ ONE_TIME_KEYS: dict[str, str] = {
     "roleAssignment": "the workflow's assignment, made once",
     "recordWithdrawal": "the role's grant, which leaves the issued status once",
     "assignCorroboration": "the workflow's third solver, drawn once",
-    "recordSynthesis": "the synthesis's operation id, kept per workflow",
+    "recordSynthesis": "the workflow's synthesis, recorded once",
     "commitCalibration": "the set id, never removed",
     "revealCalibration": "the set's reveal, made once",
     "scoreCalibration": "the workflow's score, made once",
@@ -752,6 +757,8 @@ class StateMachine(ValidatorRules, AdmissionRules, MemberRules, ChangeRules, Sea
         handler = self._handler(operation)
         if not isinstance(payload, dict):
             raise RegistryError(f"the payload of {operation} is not an object")
+        if operation in DESCRIPTIVE and len(canonical_bytes(payload)) > MAX_DESCRIPTIVE_BYTES:
+            raise RegistryError(f"{operation} is longer than {MAX_DESCRIPTIVE_BYTES} bytes (ADR 0007 §48)")
         try:
             commit = handler(payload)
             self.not_away(operation, payload)

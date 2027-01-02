@@ -152,9 +152,10 @@ def _everything(c: Chain, patch) -> dict:
     begins = c.height
     # Work, and somebody who was not there at the start.
     fed = c.federation(patch)
-    for task in c.tasks:
-        assert fed.workflow.run(task).ran
-    node = min(fed.nodes)
+    done = [fed.workflow.run(task) for task in c.tasks]
+    assert all(r.ran for r in done)
+    # One that was drawn. Who is drawn follows from the network's name, which every change of the source changes.
+    node = min(n for r in done for n in r.roles.values())
     newcomer = fed.nodes[node].spec.operator_id
     # A key is replaced.
     c.does(("rotateOperatorKey", build_operator_key_rotation(n, operator_id=newcomer, operator_key=fed.operator_keys[newcomer], new_key=key("newer"))))

@@ -78,9 +78,7 @@ class WorkflowState:
     # its expiry keeps its status: expiry is read from its constraints.
     grant_status: dict[str, str] = field(default_factory=dict)
     contributed: dict[str, int] = field(default_factory=dict)  # role -> height its contribution was recorded
-    syntheses: list[dict[str, Any]] = field(default_factory=list)
-    # The operation ids of the syntheses recorded, the one-time key of ``recordSynthesis`` (Amendment 13).
-    synthesis_ids: set[str] = field(default_factory=set)
+    syntheses: list[dict[str, Any]] = field(default_factory=list)  # one at most (ADR 0007 §48)
     calibration_set: str | None = None  # set once its calibration set is revealed (ADR 0001 §17)
     corroboration: dict[str, Any] | None = None  # the third-solver draw, once asked for (ADR 0005)
     # The requester's claim that the answers agree, on which the draw was made (ADR 0005 §6): "operator_id",

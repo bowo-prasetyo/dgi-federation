@@ -30,7 +30,7 @@
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/public_key"
         },
         "environment": {
-          "description": "The checker's environment. The state machine checks only that it names software_hash and dependencies; the body is signed, so what is sent is what the operator signed.",
+          "description": "The checker's environment, at most 4,096 bytes in canonical JSON (ADR 0007 §48). The state machine checks only its size and that it names software_hash and dependencies; the body is signed, so what is sent is what the operator signed.",
           "type": "object",
           "additionalProperties": true,
           "required": [

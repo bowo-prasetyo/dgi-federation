@@ -36,10 +36,11 @@ from . import (
     _SHA256,
     GRANT_TTL,
     MAX_SEED_DELAY,
+    MAX_WORKFLOW_TYPE,
     MIN_ATTESTATIONS,
     REQUEST_FIELDS,
     RegistryError,
-    operation_id,
+    check_environment,
 )
 
 # A checkpoint names a committed height, final under §6.1 (Amendment 19, §36.3 item 8). Ledgers written
@@ -514,7 +515,7 @@ class RoleRules:
         keys = {"comparison", "network_id", "register_by", "requester_id", "requester_public_key", "requirements",
                 "seed_delay", "task_hash", "task_id", "workflow_id", "workflow_type"}
         if not isinstance(body, dict) or set(body) - {"checks_commitment", "pay_at_most"} != keys \
-                or set(payload) != {"operation", "body", "requester_signature"}:
+                or set(payload) != {"operation", "body", "requester_signature"} or payload["operation"] != "registerWorkflow":
             raise RegistryError("malformed workflow registration")
         if body["network_id"] != self.network_id:
             raise RegistryError("workflow registration for a different network")
@@ -542,8 +543,8 @@ class RoleRules:
             raise RegistryError("task_hash is a sha256: hash of 64 lowercase hexadecimal digits")
         if not isinstance(tid, str) or not _IDENTIFIER.match(tid):
             raise RegistryError("task_id is not a valid identifier")
-        if not isinstance(body["workflow_type"], str):
-            raise RegistryError("workflow_type is text")
+        if not isinstance(body["workflow_type"], str) or len(body["workflow_type"]) > MAX_WORKFLOW_TYPE:
+            raise RegistryError(f"workflow_type is text of at most {MAX_WORKFLOW_TYPE} characters (ADR 0007 §48)")
         rid, rkey = body["requester_id"], body["requester_public_key"]
         if not isinstance(rid, str) or not _IDENTIFIER.match(rid) or rid in self.state.nodes:
             raise RegistryError("requester_id must be an identifier that is not a node id")
@@ -888,8 +889,8 @@ class RoleRules:
             raise RegistryError("synthesis for a different network")
         wf = self.workflow(str(payload["workflow_id"]))
         self.still_running(wf)
-        if operation_id("recordSynthesis", payload) in wf.synthesis_ids:
-            raise RegistryError(f"this synthesis is already recorded for workflow {wf.workflow_id}")
+        if wf.syntheses:  # one, whatever environment another names (ADR 0007 §48)
+            raise RegistryError(f"the synthesis of workflow {wf.workflow_id} is already recorded")
         if wf.assignment is None or wf.outcome == "insufficient":
             raise RegistryError(f"workflow {wf.workflow_id} has no active role assignment")
         if wf.claim is not None and wf.claim["outcome"] == "unproved":
@@ -909,7 +910,7 @@ class RoleRules:
                                 "only after they are (ADR 0007 §7.1 item 4)")
         if cr is not None and cr["missed_synthesis"] is not None:
             raise RegistryError(f"workflow {wf.workflow_id} missed its synthesis (ADR 0007 §11.5.2 item 4)")
-        if cr is not None and not wf.syntheses and self._exec_height() >= cr["synthesis_deadline"]:
+        if cr is not None and self._exec_height() >= cr["synthesis_deadline"]:
             raise RegistryError(f"the synthesis deadline of workflow {wf.workflow_id} was {cr['synthesis_deadline']}")
         try:
             schemas.validate("verification_record", payload["record"])
@@ -922,9 +923,12 @@ class RoleRules:
         problem = acceptance.recheck(payload["record"], acceptance.policy_of(wf.requirements))
         if problem:
             raise RegistryError(f"synthesis acceptance (ADR 0003): {problem}")
-        env = payload["checker_environment"]
-        if not isinstance(env, dict) or not {"software_hash", "dependencies"} <= set(env):
-            raise RegistryError("synthesis must name its checker environment (software_hash, dependencies)")
+        check_environment(payload["checker_environment"], "a synthesis")
+        # Imported lazily: workflow imports this module.
+        from ..workflow import SYNTHESIS_METHOD
+
+        if payload["method_reference"] != SYNTHESIS_METHOD:
+            raise RegistryError(f"the method_reference of a synthesis is {SYNTHESIS_METHOD} (ADR 0007 §48)")
         inputs = payload["inputs"]
         roles = set(selection.ROLES) | ({selection.CORROBORATION} & set(inputs if isinstance(inputs, dict) else {}))
         if not isinstance(inputs, dict) or set(inputs) != roles:
@@ -936,7 +940,9 @@ class RoleRules:
         holders = {}
         for role in sorted(roles, key=lambda r: (r not in selection.ROLES, r)):
             ref = inputs[role]
-            cid = ref.get("checkpoint_id") if isinstance(ref, dict) else None
+            if not isinstance(ref, dict) or set(ref) != {"checkpoint_id", "content_hash"}:
+                raise RegistryError(f"{role} input has exactly checkpoint_id and content_hash")
+            cid = ref["checkpoint_id"]
             cp = self.state.checkpoints.get(cid) if isinstance(cid, str) else None
             if cp is None or cp["workflow"]["workflow_id"] != wf.workflow_id:
                 raise RegistryError(f"{role} input is not a checkpoint of workflow {wf.workflow_id}")
@@ -950,22 +956,17 @@ class RoleRules:
         holders.pop(selection.CORROBORATION, None)  # the third solver enters no quality record (ADR 0005)
         self._check_substance(wf, payload)
 
-        synthesis_id = operation_id("recordSynthesis", payload)
-
         def commit() -> None:
-            first = not wf.syntheses
             wf.syntheses.append(payload)
-            wf.synthesis_ids.add(synthesis_id)
-            if first and wf.claim is not None:  # the record was recomputed from what the nodes signed
+            if wf.claim is not None:  # the record was recomputed from what the nodes signed
                 record = payload["record"]
                 holds = record["derivation_agrees"] is True and record["review"]["verdict"] != "reject"
                 self._settle_claim(wf, "proved" if holds else "false")
-            if first:  # the workflow ends, at the end of the block (Amendment 4, §15.2 item 1)
-                self._ending.setdefault(wf.workflow_id, False)
-            if first and cr is not None:  # the solvers were counted at settlement (§11.5.2 item 3)
+            self._ending.setdefault(wf.workflow_id, False)  # it ends, at the end of the block (Amendment 4, §15.2 item 1)
+            if cr is not None:  # the solvers were counted at settlement (§11.5.2 item 3)
                 records.apply_review(self.state.records, task_kind=wf.requirements["task_kind"],
                                      reviewer=holders["review"], record=payload["record"])
-            elif first:  # a repeat submission (other environment, or a fault) is recorded but not counted twice
+            else:
                 records.apply_synthesis(self.state.records, task_kind=wf.requirements["task_kind"],
                                         holders=holders, record=payload["record"])
 

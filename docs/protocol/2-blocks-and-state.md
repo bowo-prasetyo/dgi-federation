@@ -87,15 +87,23 @@ Code 3, a full mempool, is never in a block. A log text may go with a code. It i
 
 **The codes are part of consensus.** CometBFT's next header holds a hash of every result's code, so an implementation that
 refuses with 1 what others refuse with 2 or 4 leaves the network. Within code 1 the reason makes no difference, so the order of
-checks doesn't either. The order between the codes is: 2 first; then, for `beaconRound`, the cap of §7.4 (1); then 1 before 4,
-since the cap is checked last, unless a page says otherwise.
+checks doesn't either. The order between the codes is:
+
+1. a duplicate: 2;
+2. for a `beaconRound`, the cap of §7.4: 1;
+3. the operation's own rules: 1;
+4. the cap on roles with a deadline, and the guests' share of it (§8.4): 4;
+5. the sender has left the network (§6.6): 1.
 
 **An operation is applied completely or not at all.** An unknown operation name and a payload that isn't an object are refused
 with 1. `inclusionReports` is no operation that anybody sends (§3.4): it has code 0 if it is the first of a block that carries
 reports and they are valid, else 1, and no entry.
 
-**Signed by somebody who has left:** §6.6 says which operations an absent operator may still send. It is checked after the
-operation's own rules.
+A rule that can't be applied to a payload, as a field has another type than it should, refuses it with 1. No payload
+may stop an implementation.
+
+**Signed by somebody who has left:** §6.6 says which operations an absent operator may still send. It is checked last, so an
+operator that has left gets 4, not 1, for work above the cap.
 
 **Nothing is applied twice.** Each operation uses up something that the state keeps: a number that must be the next, an id, a
 status that changes one way. §14 names it for each. So no list of old operation ids is needed, and there is none.

@@ -207,12 +207,13 @@
           "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/identifier"
         },
         "workflow_type": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 128
         }
       }
     },
     "operation": {
-      "description": "Required; its value is not read. Clients write the operation's name."
+      "const": "registerWorkflow"
     },
     "requester_signature": {
       "$ref": "https://dgi-federation.invalid/schemas/operation_common.schema.json#/$defs/signature"

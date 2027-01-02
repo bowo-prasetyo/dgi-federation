@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .registry import BlockContext, Context, Result, StateMachine
-from .rules import RegistryError, operation_id
+from .rules import RegistryError
 from .state import NodeRecord, RegistryState, WorkflowState
 from .verification import CheckResult
 from .verification.bounded import Beacon
@@ -211,12 +211,20 @@ class LocalRegistry:
         return self.machine.points_beacon(wf)
 
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Record a synthesis. An identical submission already in the ledger is recorded
-        once (same content, same op_id): returns None and changes nothing."""
-        wf = self.state.workflows.get(payload.get("workflow_id")) if isinstance(payload, dict) else None
-        if wf is not None and operation_id("recordSynthesis", payload) in wf.synthesis_ids:
+        """Record a synthesis. A workflow has one (ADR 0007 §48). If somebody has recorded the same record already,
+        in whatever environment, returns None and changes nothing."""
+        if self._same_synthesis(payload):
             return None
-        return self._append("recordSynthesis", payload)
+        try:
+            return self._append("recordSynthesis", payload)
+        except RegistryError:
+            if self._same_synthesis(payload):  # somebody else's came first
+                return None
+            raise
+
+    def _same_synthesis(self, payload: Any) -> bool:
+        wf = self.state.workflows.get(payload.get("workflow_id")) if isinstance(payload, dict) else None
+        return wf is not None and bool(wf.syntheses) and wf.syntheses[0]["record"] == payload.get("record")
 
     # -- time (ADR 0007 §4) -----------------------------------------------------------
     def advance(self, blocks: int = 1) -> None:

@@ -120,7 +120,7 @@ def test_a_provenance_update_replayed_is_refused_by_state(tmp_path):
     assert "updateProvenance" in replayed_after(fed)
 
 
-def test_a_synthesis_is_refused_once_recorded_and_another_is_recorded_not_counted(mock_config, tasks):
+def test_a_synthesis_is_refused_once_recorded_and_so_is_another(mock_config, tasks):
     fed = build_federation(mock_config, tasks[:1])
     fed.workflow.run(tasks[0])
     reg = fed.registry
@@ -131,21 +131,19 @@ def test_a_synthesis_is_refused_once_recorded_and_another_is_recorded_not_counte
     again = reg.submit("recordSynthesis", first)
     assert again.code == CODE_REJECTED and "already recorded" in again.log
     other = copy.deepcopy(first)
-    other["method_reference"] = first["method_reference"] + "-again"
-    assert reg.submit("recordSynthesis", other).applied
-    assert len(wf.syntheses) == 2 and len(wf.synthesis_ids) == 2
-    assert json.dumps(reg.state.records, sort_keys=True) == records  # recorded, not counted twice
-    assert reg.submit_synthesis(other) is None  # the facade's own check: already recorded
+    other["checker_environment"]["software_hash"] = "sha256:" + "1" * 64  # by another checker (ADR 0007 §48)
+    again = reg.submit("recordSynthesis", other)
+    assert again.code == CODE_REJECTED and "already recorded" in again.log
+    assert wf.syntheses == [first] and json.dumps(reg.state.records, sort_keys=True) == records
+    assert reg.submit_synthesis(other) is None  # the facade's own check: the same record is there
 
 
-def test_two_copies_in_one_block_are_a_duplicate_and_a_later_copy_is_refused_by_state(mock_config, tasks):
+def test_two_copies_in_one_block_are_a_duplicate_and_a_later_copy_is_refused_by_state(mock_config, tasks, monkeypatch):
     fed = build_federation(mock_config, tasks[:1])
+    reg, sent = fed.registry, []
+    monkeypatch.setattr(reg, "submit_synthesis", sent.append)  # the runner's own is not submitted
     fed.workflow.run(tasks[0])
-    reg = fed.registry
-    wf = next(w for w in reg.state.workflows.values() if w.syntheses)
-    other = copy.deepcopy(wf.syntheses[0])
-    other["method_reference"] += "-copy"
-    tx = encode_operation(reg.network_id, "recordSynthesis", other)
+    tx = encode_operation(reg.network_id, "recordSynthesis", sent[0])
     node = reg.orderer
     assert isinstance(node, SingleValidatorOrderer)
     _, results = node._make([tx, tx])

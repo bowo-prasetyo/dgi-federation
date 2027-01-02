@@ -3,7 +3,8 @@ them (ADR 0007 §37 item 4).
 
 A copy changes one thing in a payload the state machine would apply: a value anywhere in it is
 replaced by one of another type or value, a field is deleted, an object gains a field, or a text gains
-a final newline, which a pattern ending in ``$`` would let through in Python (ADR 0007 §42). One kind changes two
+a final newline, which a pattern ending in ``$`` would let through in Python (ADR 0007 §42), or something gains
+a large text, which no operation may carry where nothing reads it (ADR 0007 §48). One kind changes two
 (ADR 0019 §19, :func:`_strangers`). Every
 copy is valid canonical JSON, so the orderer's structure check lets it through to the state machine.
 Each must be refused with a ``RegistryError``; any other exception would stop the node (§10.5), and
@@ -33,6 +34,8 @@ from dgi.registry import RegistryError, Unforeseen, deadline_sensitive, used_id
 # Every JSON type, and values at the edges: no float, which the orderer refuses before the state machine.
 REPLACEMENTS: tuple[Any, ...] = (None, True, 0, -1, 2 ** 64, "", "x", [], ["x"], {}, {"x": 1},
                                 json.loads("[" * MAX_NESTING + "]" * MAX_NESTING))
+BIG = "x" * 20_000  # more than any limit of §48, and no more than that, since there are many copies
+LARGE = "a large text"  # how a copy with BIG in it is named
 LIST_ITEMS = 3  # the items of a list whose copies are made; the rest are like them
 
 
@@ -80,6 +83,14 @@ def mutants(payload: Any) -> Iterator[tuple[str, Any]]:
             yield f"{where} with an extra field", _replaced(payload, path, {**here, "zz_extra": 1})
         if isinstance(here, str) and here:  # ADR 0007 §42
             yield f"{where} with a final newline", _replaced(payload, path, here + "\n")
+        if isinstance(here, str):  # ADR 0007 §48
+            yield f"{where} = {LARGE}", _replaced(payload, path, BIG)
+            yield f"{where} followed by {LARGE}", _replaced(payload, path, here + BIG)
+        if isinstance(here, list):
+            yield f"{where} with {LARGE} added", _replaced(payload, path, [*here, BIG])
+        if isinstance(here, dict):
+            yield f"{where} with {LARGE} as a field", _replaced(payload, path, {**here, "zz_extra": BIG})
+            yield f"{where} with {LARGE} as a field's name", _replaced(payload, path, {**here, BIG: "x"})
     yield from _strangers(payload)
 
 
@@ -102,6 +113,12 @@ def check_fits(operation: str, payload: Any) -> None:
         schemas.validate_operation(operation, payload)
     except schemas.SchemaError as e:
         raise AssertionError(f"the state machine accepts a payload its schema refuses: {e}") from e
+
+
+def check_bounded(operation: str, how: str) -> None:
+    """No copy that the state machine accepts has a large text in it (ADR 0007 §48). One that a rule has to read whole, such
+    as an answer, is bound by a hash, so a copy of it is refused anyway."""
+    assert LARGE not in how, f"{operation} with {how} is accepted: what it says there has no limit (ADR 0007 §48)"
 
 
 def check_malformed(machine: Any, operation: str, payload: Any) -> int:
@@ -127,6 +144,7 @@ def check_malformed(machine: Any, operation: str, payload: Any) -> int:
                                  "(a malformed payload must be refused, ADR 0007 §37)") from e
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
             check_fits(operation, copy_)  # accepted, so it must fit the schema
+        check_bounded(operation, how)
     return n
 
 
@@ -264,6 +282,7 @@ def check_resigned(machine: Any, operation: str, payload: Any) -> int:
                                  "(a malformed payload must be refused, even signed, ADR 0007 §41)") from e
         if os.environ.get("DGI_CHECK_SCHEMAS") == "1":
             check_fits(operation, copy_)
+        check_bounded(operation, how)
     return n
 
 
