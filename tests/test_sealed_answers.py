@@ -136,6 +136,18 @@ def test_the_reveal_must_unseal_the_committed_answers(fed, tasks):
     _reveal(fed.registry, secret, key)
 
 
+def test_a_reveal_with_accepted_answers_in_another_form_is_refused(fed, tasks):
+    """Every validator reads the sealed tasks (ADR 0007 §47)."""
+    secret, key = _commit(fed, tasks[:1])
+    fed.workflow.run(tasks[0])
+    (h, task), = secret["sealed_tasks"].items()
+    for accepted in (0, False, "", None, {}, [], [5]):
+        odd = {h: {**task, "reference": {"accepted_answers": accepted}}}
+        with pytest.raises(RegistryError, match="is not a valid task: .*accepted_answers is a list of texts"):
+            _reveal(fed.registry, secret, key, sealed_tasks=odd)
+    _reveal(fed.registry, secret, key)
+
+
 def test_tasks_with_a_check_are_not_scored_twice(tasks):
     math = load_tasks(ROOT / "benchmarks" / "math-120.jsonl")[:1]
     fed = build_federation(load_config(CONFIG), math)
