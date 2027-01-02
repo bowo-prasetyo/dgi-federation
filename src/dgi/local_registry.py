@@ -10,6 +10,7 @@ from .registry import BlockContext, Context, Result, StateMachine
 from .rules import RegistryError, operation_id
 from .state import NodeRecord, RegistryState, WorkflowState
 from .verification import CheckResult
+from .verification.bounded import Beacon
 
 # ---------------------------------------------------------------------------
 # The client interface (ADR 0007 §3.3)
@@ -205,6 +206,9 @@ class LocalRegistry:
 
     def settlement_of(self, wf: WorkflowState) -> dict[str, dict[str, Any]]:
         return self.machine.settlement_of(wf)
+
+    def points_beacon(self, wf: WorkflowState) -> Beacon | None:
+        return self.machine.points_beacon(wf)
 
     def submit_synthesis(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Record a synthesis. An identical submission already in the ledger is recorded

@@ -9,8 +9,8 @@ from typing import Any
 
 from .. import acceptance, records, selection
 from ..beacon import DRAW, POINTS
-from ..canonical import hash_value, parse_json
-from ..operations import _result, check_result_dict
+from ..canonical import hash_value
+from ..operations import _result, check_result_dict, read_contribution
 from ..state import WorkflowState
 from ..verification import CheckResult, bounded
 from . import GRANT_TTL, MIN_ATTESTATIONS, RegistryError
@@ -18,7 +18,7 @@ from . import GRANT_TTL, MIN_ATTESTATIONS, RegistryError
 # No identity test under the stand-in beacon (§11.5.1 item 9): a network that names the stand-in has
 # no beacon round r* to draw points from, so a comparison of expressions with variables is not
 # covered and falls back to attestation. A network whose genesis names drand runs the test on the
-# round r* its reveal named (ADR 0009 §3 item 7; :meth:`StateMachine._points_beacon`).
+# round r* its reveal named (ADR 0009 §3 item 7; :meth:`StateMachine.points_beacon`).
 IDENTITY_TEST_BEACON = None
 
 
@@ -252,32 +252,23 @@ class SettlementRules:
         """Whether a comparison of the workflow needs the identity test, so its round r*."""
         verifier = self.verifier_of(wf)
         for role in self._uncompared(wf):
-            content = self._answer_content(wf.checks["answers"][role]["text"])
-            if content is None:
-                continue
             try:
-                bounded.recompute(verifier, content.get("answer"), beacon=None, raise_needs_beacon=True)
+                bounded.recompute(verifier, read_contribution(wf.checks["answers"][role]["text"])["answer"], beacon=None,
+                                  raise_needs_beacon=True)
             except bounded.NeedsBeacon:
                 return True
         return False
 
-    def _points_beacon(self, wf: WorkflowState) -> bounded.Beacon | None:
+    def points_beacon(self, wf: WorkflowState) -> bounded.Beacon | None:
+        """The round that formulas in the workflow's answers are compared with, if it has one."""
         if self.beacon is None:
             return IDENTITY_TEST_BEACON
-        r = wf.checks.get("beacon")
+        r = None if wf.checks is None else wf.checks.get("beacon")
         return None if r is None else bounded.Beacon(self.network_id, wf.workflow_id, r["value"])
 
     def verifier_of(self, wf: WorkflowState) -> dict[str, Any]:
         """A revealed workflow's full verifier: its registered comparison and its revealed checks."""
         return {**wf.body["comparison"], **wf.checks["revealed"]["checks"]}
-
-    @staticmethod
-    def _answer_content(text: str) -> dict[str, Any] | None:
-        try:
-            content = parse_json(text)
-        except ValueError:
-            return None
-        return content if isinstance(content, dict) else None
 
     @staticmethod
     def _uncompared(wf: WorkflowState) -> list[str]:
@@ -301,9 +292,8 @@ class SettlementRules:
         verifier = self.verifier_of(wf)
         high_stakes = acceptance.name_of(acceptance.policy_of(wf.requirements)) == "high_stakes"
         for role in roles:
-            content = self._answer_content(cr["answers"][role]["text"])
-            found = None if content is None else bounded.recompute(
-                verifier, content.get("answer"), beacon=self._points_beacon(wf), identity_test=not high_stakes)
+            found = bounded.recompute(verifier, read_contribution(cr["answers"][role]["text"])["answer"],
+                                      beacon=self.points_beacon(wf), identity_test=not high_stakes)
             if found is None:
                 cr["attest_roles"].append(role)
             else:
@@ -363,8 +353,7 @@ class SettlementRules:
         self._delivered_settled(wf)  # type: ignore[attr-defined]  (ADR 0019 §3.3 item 12)
         cr["synthesis_deadline"] = height + self._window(wf, "synthesis_deadline")
         holders = {role: cr["answer_roles"][role]["node_id"] for role in cr["outcomes"]}
-        errors = {role for role in cr["outcomes"]
-                  if (self._answer_content(cr["answers"][role]["text"]) or {}).get("error")}
+        errors = {role for role in cr["outcomes"] if read_contribution(cr["answers"][role]["text"])["error"]}
         records.apply_settlement(self.state.records, task_kind=wf.requirements["task_kind"], holders=holders,
                                  checks={role: o["result"] for role, o in cr["outcomes"].items()}, errors=errors)
 

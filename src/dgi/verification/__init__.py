@@ -10,11 +10,11 @@ from __future__ import annotations
 from typing import Any
 
 from ..tasks import Task
-from . import answers, math_sympy
+from . import answers, bounded, math_sympy
 from .base import CheckResult
 from .code_pytest import run_tests
 
-__all__ = ["CheckResult", "check", "answers_equivalent"]
+__all__ = ["CheckResult", "agreement", "answers_equivalent", "check"]
 
 
 def check(task: Task, answer: str | None, *, allow_code_execution: bool) -> CheckResult:
@@ -81,11 +81,37 @@ def check_is_derivable(spec: dict[str, Any]) -> bool:
     return spec.get("type", "none") == "none"
 
 
+def agreement(spec: dict[str, Any], a: Any, b: Any, *, beacon: bounded.Beacon | None = None) -> bool | None:
+    """Whether two answers agree, as a synthesis records it. ``None``: that isn't decided.
+
+    Every validator works this out of texts that nodes wrote, so it takes bounded work and calls no sympy (ADR 0007 §47).
+    Outside the state machine, :func:`answers_equivalent` decides more, in time that nothing bounds.
+    """
+    if not isinstance(a, str) or not isinstance(b, str):
+        return None
+    vtype = spec.get("type", "none")
+    if vtype in bounded.AGREE_TYPES:
+        return bounded.agree(vtype, a, b, beacon=beacon)
+    if vtype == "pytest":
+        return None  # two programs cannot be compared for equivalence in general
+    if spec.get("answer_type"):
+        try:
+            return answers.equivalent(spec, a, b)
+        except (ValueError, TypeError, AttributeError):
+            return None  # the requester registered a type or choices that mean nothing
+    return _normalize(a) == _normalize(b)
+
+
+def can_differ(spec: dict[str, Any]) -> bool:
+    """Could :func:`agreement` tell that two answers differ? Never for programs."""
+    return spec.get("type", "none") != "pytest"
+
+
 def answers_equivalent(task: Task, a: str | None, b: str | None) -> bool | None:
     """Whether two candidate answers agree. ``None`` means agreement cannot be determined.
 
     Agreement is recorded as a signal; it is never treated as evidence of truth.
-    If comparing the two raises, agreement cannot be determined.
+    If comparing the two raises, agreement cannot be determined. Not for the state machine: :func:`agreement`.
     """
     try:
         return _equivalent(task, a, b)

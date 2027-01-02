@@ -43,6 +43,8 @@ MAX_NODES = 512
 MAX_DEPTH = 64
 MAX_DEGREE = 2 ** 10  # D above this is not covered (§11.5.1 item 2)
 STEP_LIMIT = 10 ** 8  # bit operations, as §11.5.1 item 7 charges them
+AGREE_STEP_LIMIT = 10 ** 7  # for whether two answers agree: an operation asks up to three times (§47)
+MAX_ROOTS = 32  # the values in one answer whose agreement is worked out
 POINTS = 2  # t (§11.5.1 item 3)
 DOMAIN_BITS = 64  # |S| = 2^64
 IDENTITY_TEST_DOMAIN = "dgi-identity-test-v2"
@@ -398,6 +400,64 @@ def log2_epsilon(degree_bound: int, points: int, domain_bits: int = DOMAIN_BITS,
 
 
 # ---------------------------------------------------------------------------
+# Whether two answers agree (§47)
+# ---------------------------------------------------------------------------
+
+AGREE_TYPES = ("sympy_equivalent", "integer_condition", "sympy_antiderivative", "sympy_roots")
+
+
+# Spaces that say nothing: at either side of an operator, a comma or a bracket's inside. Others stay: ``1 2`` is not ``12``.
+_SPACE = re.compile(r"(?<![\w.)\]])\s+|\s+(?![\w.(\[])")
+
+
+def _unlisted(text: str) -> str:
+    """``text`` without the brackets around all of it: a list of one value is read as that value."""
+    text = text.strip()
+    while len(text) > 1 and text[0] == "[" and text[-1] == "]":
+        text = text[1:-1].strip()
+    return text
+
+
+def _tree(text: str) -> Node:
+    return _Parser(_tokens(text)).parse()
+
+
+def _roots(text: str, steps: Steps) -> list[tuple[int, int]]:
+    parts = _unlisted(text).split(",")
+    if len(parts) > MAX_ROOTS:
+        raise NotCovered(f"more than {MAX_ROOTS} values")
+    trees = [_tree(part) for part in parts]
+    if any(variables(tree) for tree in trees):
+        raise NotCovered("a value with variables")
+    return [evaluate(tree, {}, steps) for tree in trees]
+
+
+def agree(vtype: str, a: str, b: str, *, beacon: Beacon | None = None) -> bool | None:
+    """Whether two answers to a task of type ``vtype`` say the same, in bounded work; None where that isn't decided.
+
+    Two answers with the same text, once both are rewritten in one notation, agree. Otherwise formulas are compared as
+    :func:`compare` does, lists of roots as sets of exact values, and antiderivatives can only be found equal: two that
+    differ may still differ by a constant. This is what the state machine works out of texts that nodes wrote, so nothing
+    here may call sympy (ADR 0007 §47)."""
+    if vtype not in AGREE_TYPES:
+        return None
+    steps = Steps(AGREE_STEP_LIMIT)
+    try:
+        a, b = (_unlisted(_SPACE.sub("", prepare(t))) for t in (a, b))
+        if not a or not b:
+            return None
+        if a == b:
+            return True
+        if vtype == "sympy_roots":
+            one, other = _roots(a, steps), _roots(b, steps)
+            return all(any(same_value(x, y, steps) for y in ys) for xs, ys in ((one, other), (other, one)) for x in xs)
+        equal = compare(_tree(a), _tree(b), beacon=beacon, steps=steps).equal
+    except (UnsafeExpression, NotCovered):
+        return None
+    return equal or (None if vtype == "sympy_antiderivative" else False)
+
+
+# ---------------------------------------------------------------------------
 # Recomputing a check
 # ---------------------------------------------------------------------------
 
@@ -441,7 +501,11 @@ def recompute(verifier: dict[str, Any], answer: Any, *, beacon: Beacon | None = 
         return None  # today's check reads str() of it, or fails on it: attested
     steps = steps or Steps()
     try:
+        # The requester wrote the checks, so nothing about their shape is known. This runs at the end of a block, where
+        # an error stops every validator: what is not as it should be is left to the checkers (§47).
         if vtype == "sympy_equivalent":
+            if not isinstance(verifier.get("expression"), str):
+                return None
             return _equivalent(verifier, answer, beacon, identity_test, steps)
         if vtype == "integer_condition":
             return _integer_condition(verifier, answer, steps)
@@ -458,7 +522,7 @@ def _equivalent(verifier: dict[str, Any], answer: str, beacon: Beacon | None, id
                 steps: Steps) -> Recomputed | None:
     method = "sympy:symbolic-equivalence"
     form = verifier.get("form")
-    if form not in (None, "", "expanded"):
+    if form is not None and form not in ("", "expanded"):
         return None
     try:
         f = parse(answer)
@@ -492,6 +556,8 @@ def _integer_condition(verifier: dict[str, Any], answer: str, steps: Steps) -> R
     if not 0 < value <= upper:
         return Recomputed(CheckResult("failed", method, f"answer is outside 1..{upper}"), EXACT)
     variable = verifier.get("variable", "n")
+    if not isinstance(variable, str):
+        return None
     conditions = verifier.get("conditions")
     if not isinstance(conditions, list) or not all(isinstance(c, str) for c in conditions):
         return None

@@ -8,8 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import environment, selection
-from .canonical import hash_value
+from . import acceptance, environment, selection
+from .canonical import hash_value, parse_json
 from .keys import KeyPair
 from .provenance import NodeSpec, provenance_differences
 from .state import NodeRecord
@@ -17,6 +17,21 @@ from .tasks import Task
 from .verification import COMPARISON_KEYS, CheckResult
 
 CHECKS_COMMITMENT = "dgi-checks-commitment-v1"
+
+
+def read_contribution(text: str) -> dict[str, Any]:
+    """What a contribution says, whatever its node signed (ADR 0007 §47). A field of another kind than it should be counts
+    as not given, and so does everything in a text that is not a JSON object. So every contribution can be used, and a node
+    that signs nonsense holds up nobody: it gave no answer, or no verdict."""
+    try:
+        said = parse_json(text)
+    except ValueError:
+        said = None
+    said = said if isinstance(said, dict) else {}
+    out = {k: v if isinstance(v := said.get(k), str) else None for k in ("answer", "error", "own_answer", "served_model")}
+    concerns = said.get("concerns")
+    return {**out, "verdict": said.get("verdict") if said.get("verdict") in acceptance.VERDICTS else "unclear",
+            "concerns": [c for c in concerns if isinstance(c, str)] if isinstance(concerns, list) else []}
 
 
 def build_registration(network_id: str, spec: NodeSpec, operator_key: KeyPair, node_key: KeyPair) -> dict[str, Any]:

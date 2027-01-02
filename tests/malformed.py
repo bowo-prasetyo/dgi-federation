@@ -28,7 +28,7 @@ from typing import Any
 from dgi import schemas
 from dgi.canonical import MAX_NESTING, CanonicalizationError, canonical_bytes
 from dgi.keys import KeyPair
-from dgi.registry import RegistryError, deadline_sensitive, used_id
+from dgi.registry import RegistryError, Unforeseen, deadline_sensitive, used_id
 
 # Every JSON type, and values at the edges: no float, which the orderer refuses before the state machine.
 REPLACEMENTS: tuple[Any, ...] = (None, True, 0, -1, 2 ** 64, "", "x", [], ["x"], {}, {"x": 1},
@@ -117,7 +117,10 @@ def check_malformed(machine: Any, operation: str, payload: Any) -> int:
             deadline_sensitive(operation, copy_)
             machine.role_of(operation, copy_)
             machine._validate(operation, copy_)
-        except RegistryError:
+        except RegistryError as e:
+            if isinstance(e, Unforeseen):  # refused, but by the net under the rules (ADR 0007 §47)
+                raise AssertionError(  # noqa: TRY004
+                    f"{operation} with {how} raised {type(e.__cause__).__name__}: {e.__cause__} (only the net of ADR 0007 §47 refused it)") from e
             continue
         except Exception as e:
             raise AssertionError(f"{operation} with {how} raised {type(e).__name__}: {e} "
@@ -251,7 +254,10 @@ def check_resigned(machine: Any, operation: str, payload: Any) -> int:
             deadline_sensitive(operation, copy_)
             machine.role_of(operation, copy_)
             machine._validate(operation, copy_)
-        except RegistryError:
+        except RegistryError as e:
+            if isinstance(e, Unforeseen):  # refused, but by the net under the rules (ADR 0007 §47)
+                raise AssertionError(  # noqa: TRY004
+                    f"{operation} with {how} raised {type(e.__cause__).__name__}: {e.__cause__} (only the net of ADR 0007 §47 refused it)") from e
             continue
         except Exception as e:
             raise AssertionError(f"{operation} with {how} raised {type(e).__name__}: {e} "

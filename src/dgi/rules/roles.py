@@ -11,12 +11,17 @@ from typing import Any
 from .. import acceptance, records, schemas, selection
 from ..affiliations import GUESTS, evidence_level, independence_now, pool_now
 from ..beacon import DRAW
-from ..canonical import canonical_bytes, content_hash, hash_value, parse_json
+from ..canonical import canonical_bytes, content_hash, hash_value
 from ..gateways import copies_needed
 from ..incidents import barred_from, open_work_stopped, work_stopped_between
 from ..keys import verify
 from ..nodes import BY_OPERATOR, LEDGER_REASONS
-from ..operations import checkpoint_signing_body, register_by_of, task_key
+from ..operations import (
+    checkpoint_signing_body,
+    read_contribution,
+    register_by_of,
+    task_key,
+)
 from ..state import WorkflowState
 from ..tasks import Task
 from ..verification import (
@@ -747,10 +752,7 @@ class RoleRules:
         for role, text in contents.items():
             if not isinstance(text, str) or content_hash(text.encode("utf-8")) != inputs[role]["content_hash"]:
                 raise RegistryError(f"the {role} content is not the one its node signed")
-            try:
-                parsed[role] = parse_json(text)
-            except ValueError as e:
-                raise RegistryError(f"the {role} content is not JSON") from e
+            parsed[role] = read_contribution(text)
         record = payload["record"]
         try:
             task = comparison_task(wf.body["task_id"], wf.requirements["task_kind"], wf.body["comparison"])
@@ -927,12 +929,10 @@ class RoleRules:
         roles = set(selection.ROLES) | ({selection.CORROBORATION} & set(inputs if isinstance(inputs, dict) else {}))
         if not isinstance(inputs, dict) or set(inputs) != roles:
             raise RegistryError("synthesis inputs must name one checkpoint per role")
-        # ADR 0005: a third solver's answer is in the record exactly when one was asked for, and is an
-        # input exactly when one was given.
+        # ADR 0005: a third solver's entry is in the record exactly when one was asked for. What it says follows from
+        # the inputs: :meth:`_check_substance`.
         if (wf.corroboration is not None) != ("corroboration" in payload["record"]):
             raise RegistryError("the record has a third solver's answer exactly when one was drawn")
-        if selection.CORROBORATION in inputs and payload["record"]["corroboration"]["answer"] is None:
-            raise RegistryError("a third solver's input with no answer in the record")
         holders = {}
         for role in sorted(roles, key=lambda r: (r not in selection.ROLES, r)):
             ref = inputs[role]
